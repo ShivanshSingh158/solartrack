@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useMemo } from "react";
 import { View, Text, Animated, StyleSheet, TextStyle, StyleProp } from "react-native";
 
-// Tripled digit bank [0..9, 0..9, 0..9] enables smooth upward OR downward wrap-around transitions
-// (e.g. increasing 9 -> 0 rolls downward into bank 2 then silently resets to resting bank 1).
 const DIGITS_3X = [
   "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
   "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
@@ -14,7 +12,7 @@ interface DigitWheelProps {
   digitHeight: number;
   textStyle: TextStyle;
   delayMs: number;
-  trendDir: number; // +1 increasing, -1 decreasing, 0 unchanged
+  trendDir: number;
 }
 
 const DigitWheel: React.FC<DigitWheelProps> = React.memo(
@@ -50,13 +48,10 @@ const DigitWheel: React.FC<DigitWheelProps> = React.memo(
       }
       prevDigitRef.current = digit;
 
-      // Determine smooth shortest / trend-aligned odometer slot inside the 3x bank
       let visualTargetSlot = 10 + digit;
       if (trendDir >= 0 && digit < prevDigit) {
-        // Number increased and this digit wrapped up (e.g. 9 -> 1)
         visualTargetSlot = 20 + digit;
       } else if (trendDir < 0 && digit > prevDigit) {
-        // Number decreased and this digit wrapped down (e.g. 1 -> 9)
         visualTargetSlot = digit;
       }
 
@@ -88,7 +83,7 @@ const DigitWheel: React.FC<DigitWheelProps> = React.memo(
               <Text
                 style={[
                   textStyle,
-                  styles.digitText,
+                  styles.cleanGlyph,
                   {
                     height: digitHeight,
                     lineHeight: digitHeight,
@@ -115,16 +110,17 @@ interface RollingNumberProps {
 }
 
 /**
- * Apple Stocks / Health style direction-aware vertical odometer rolling number display.
- * Works fluidly for small inline numbers (12-16px) and hero readouts (40-56px),
- * rolling smoothly up on increases and down on decreases without clipping or JS timer lag.
+ * Apple-style direction-aware rolling numeric readout with consistent Android
+ * fontPadding stripping and optical baseline alignment between value and suffix.
  */
 export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
   ({ value, style, prefix = "", suffix = "", suffixStyle }) => {
     const flatStyle = useMemo(() => StyleSheet.flatten(style) || {}, [style]);
+    const flatSuffixStyle = useMemo(() => StyleSheet.flatten(suffixStyle) || {}, [suffixStyle]);
     const fontSize = flatStyle.fontSize || 20;
+    const suffixFontSize = flatSuffixStyle.fontSize || fontSize;
     const digitHeight = useMemo(
-      () => Math.ceil(flatStyle.lineHeight || fontSize * (fontSize <= 17 ? 1.28 : 1.18)),
+      () => Math.ceil(flatStyle.lineHeight || fontSize * (fontSize <= 17 ? 1.24 : 1.15)),
       [flatStyle.lineHeight, fontSize]
     );
 
@@ -151,15 +147,58 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
     const chars = useMemo(() => fullStr.split(""), [fullStr]);
     const staggerStep = fontSize <= 17 ? 18 : 26;
 
-    // Static fallback when placeholder like "--" has no numeric digits
+    // Match baseline cleanly whether suffix is same size (e.g. "saved") or smaller unit ("kWh", "kW")
+    const isEqualSizeSuffix = Math.abs(fontSize - suffixFontSize) <= 1.5;
+    const suffixTopAdjust = isEqualSizeSuffix
+      ? 0
+      : Math.max(1, Math.round((fontSize - suffixFontSize) * 0.24));
+
+    const renderedSuffix = suffix ? (
+      isEqualSizeSuffix ? (
+        <Text
+          style={[
+            flatSuffixStyle,
+            styles.cleanGlyph,
+            styles.suffixSpacing,
+            {
+              height: digitHeight,
+              lineHeight: digitHeight,
+              fontVariant: ["tabular-nums"],
+            },
+          ]}
+        >
+          {suffix.trimStart()}
+        </Text>
+      ) : (
+        <View style={[styles.suffixWrap, { height: digitHeight, paddingTop: suffixTopAdjust }]}>
+          <Text
+            style={[
+              flatSuffixStyle,
+              styles.cleanGlyph,
+              styles.suffixSpacing,
+              { lineHeight: Math.ceil(suffixFontSize * 1.15), fontVariant: ["tabular-nums"] },
+            ]}
+          >
+            {suffix.trimStart()}
+          </Text>
+        </View>
+      )
+    ) : null;
+
     const hasDigits = /\d/.test(formatted);
     if (!hasDigits) {
       return (
         <View style={[styles.row, { minHeight: digitHeight }]}>
-          <Text style={[flatStyle, { lineHeight: digitHeight, fontVariant: ["tabular-nums"] }]}>
+          <Text
+            style={[
+              flatStyle,
+              styles.cleanGlyph,
+              { height: digitHeight, lineHeight: digitHeight, fontVariant: ["tabular-nums"] },
+            ]}
+          >
             {fullStr}
           </Text>
-          {suffix ? <Text style={[styles.suffixSpacing, suffixStyle]}>{suffix}</Text> : null}
+          {renderedSuffix}
         </View>
       );
     }
@@ -168,7 +207,6 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
       <View style={[styles.row, { height: digitHeight }]}>
         {chars.map((ch, idx) => {
           const isDigit = ch >= "0" && ch <= "9";
-          // Key from right side so growing/shrinking integer widths slide seamlessly
           const posKey = chars.length - idx;
           if (!isDigit) {
             return (
@@ -176,7 +214,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
                 key={`sep_${posKey}_${ch}`}
                 style={[
                   flatStyle,
-                  styles.staticChar,
+                  styles.cleanGlyph,
                   {
                     height: digitHeight,
                     lineHeight: digitHeight,
@@ -199,7 +237,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
             />
           );
         })}
-        {suffix ? <Text style={[styles.suffixSpacing, suffixStyle]}>{suffix}</Text> : null}
+        {renderedSuffix}
       </View>
     );
   }
@@ -217,13 +255,12 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  digitText: {
+  cleanGlyph: {
     includeFontPadding: false,
     textAlignVertical: "center",
   },
-  staticChar: {
-    includeFontPadding: false,
-    textAlignVertical: "center",
+  suffixWrap: {
+    justifyContent: "center",
   },
   suffixSpacing: {
     marginLeft: 3,

@@ -19,12 +19,9 @@ import {
   CloudLightning,
   CloudRain,
   CloudSun,
-  Droplets,
   Moon,
   Snowflake,
-  Sparkles,
   Sun,
-  Wind,
 } from "lucide-react-native";
 import { OverviewWeatherHud } from "../api/solarClient";
 import {
@@ -181,7 +178,10 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
     const { lang, copy } = useAppLanguage();
     const gCopy = copy.gauge;
     const skyText = SKY_LABELS_BY_LANG[lang][mode];
+    const rawCondLower = String(weather?.condition || "").toLowerCase();
     const effectiveCondition = isPreview
+      ? skyText.defaultCondition
+      : mode === "hazy" && (!rawCondLower || rawCondLower.includes("clear") || rawCondLower.includes("sunny"))
       ? skyText.defaultCondition
       : localizeWeatherCondition(weather?.condition, lang) || skyText.defaultCondition;
 
@@ -365,40 +365,40 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
       const aqi = weather?.usAqi;
       if (aqi == null) {
         return {
-          dot: "#9CA3AF",
-          text: isDarkTheme ? "#CBD5E1" : "#4B5563",
-          bg: isDarkTheme ? "rgba(255,255,255,0.08)" : "rgba(17,24,39,0.06)",
+          dot: "#94A3B8",
+          text: isDarkTheme ? "#CBD5E1" : "#475569",
+          bg: isDarkTheme ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.055)",
         };
       }
       if (aqi <= 80) {
         return {
           dot: "#10B981",
           text: isDarkTheme ? "#6EE7B7" : "#065F46",
-          bg: isDarkTheme ? "rgba(16,185,129,0.16)" : "rgba(16,185,129,0.14)",
+          bg: isDarkTheme ? "rgba(16,185,129,0.16)" : "rgba(16,185,129,0.12)",
         };
       }
       if (aqi <= 160) {
         return {
-          dot: "#F59E0B",
+          dot: "#D97706",
           text: isDarkTheme ? "#FCD34D" : "#92400E",
-          bg: isDarkTheme ? "rgba(245,158,11,0.16)" : "rgba(245,158,11,0.16)",
+          bg: isDarkTheme ? "rgba(245,158,11,0.14)" : "rgba(245,158,11,0.12)",
         };
       }
       return {
-        dot: "#FB7185",
-        text: isDarkTheme ? "#FDA4AF" : "#9F1239",
-        bg: isDarkTheme ? "rgba(244,63,94,0.18)" : "rgba(244,63,94,0.12)",
+        dot: "#D97706",
+        text: isDarkTheme ? "#FDA4AF" : "#475569",
+        bg: isDarkTheme ? "rgba(255,255,255,0.10)" : "rgba(15,23,42,0.06)",
       };
     })();
 
     const statusLabelTop = isNightStage
       ? skyText.label
       : isPreview
-      ? `${skyText.label}`
+      ? skyText.label
       : dataState === "LIVE"
-      ? lang === "hi" ? "ताज़ा रीडिंग" : "Live Power"
+      ? lang === "hi" ? "ताज़ा पावर" : "Live Power"
       : dataState === "ESTIMATED"
-      ? lang === "hi" ? "अनुमान" : "Estimated"
+      ? lang === "hi" ? "ऑफलाइन · अनुमान" : "Offline · Estimated"
       : lang === "hi" ? "सोलर पावर" : "Solar Power";
 
     const topDotColor = isNightStage
@@ -612,43 +612,26 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
                 <RollingNumber
                   prefix={isEstimatedActive ? "~" : ""}
                   value={effectiveKw.toFixed(2)}
-                  style={[styles.heroKw, { color: sky.kwColor }]}
+                  style={[styles.heroKw, { color: isDarkTheme ? "#FFFFFF" : "#0F172A" }]}
                   suffix=" kW"
-                  suffixStyle={[styles.heroUnit, { color: sky.labelColor }]}
+                  suffixStyle={[styles.heroUnit, { color: isDarkTheme ? "#CBD5E1" : "#64748B" }]}
                 />
               </View>
             )}
 
-            <View
-              style={[
-                styles.modePill,
-                {
-                  backgroundColor: isDarkTheme
-                    ? "rgba(255, 255, 255, 0.10)"
-                    : "rgba(255, 255, 255, 0.72)",
-                  borderColor: isDarkTheme
-                    ? "rgba(255, 255, 255, 0.16)"
-                    : "rgba(255, 255, 255, 0.92)",
-                },
-              ]}
-            >
-              <Text style={[styles.modePillText, { color: sky.primaryColor }]} numberOfLines={1}>
-                {skyText.badgeText}
-              </Text>
-            </View>
-
             <View style={styles.subMetaRow}>
               <Text
-                style={[styles.subMetaText, TABULAR_NUMS, { color: sky.labelColor }]}
+                style={[styles.subMetaText, TABULAR_NUMS, { color: isDarkTheme ? "#CBD5E1" : "#475569" }]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
                 minimumFontScale={0.85}
               >
+                {skyText.label} ·{" "}
                 {isNightStage
                   ? `${gCopy.sunRises} ${sunriseLabel}`
                   : isPreview
                   ? `${gCopy.estPeak} ~${sky.sampleKw.toFixed(1)} kW`
-                  : `${isEstimatedActive ? "~" : ""}${gCopy.highWord} ${peakKw.toFixed(2)} kW (${peakTimeLabel}) · ${gCopy.setsWord} ${sunsetLabel}`}
+                  : `${gCopy.peakTodayPrefix} ${peakKw.toFixed(2)} kW · ${gCopy.setsWord} ${sunsetLabel}`}
               </Text>
               {!isNightStage && !isPreview && expectedKwNow > 0.05 && performanceRatioPct > 0 ? (
                 <Text
@@ -925,10 +908,10 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
           </View>
           <View style={styles.trackScaleRow}>
             <Text style={[styles.trackScaleText, TABULAR_NUMS, { color: sky.mutedColor }]}>
-              0.0 kW
+              0 kW
             </Text>
             <Text style={[styles.trackScaleText, TABULAR_NUMS, { color: sky.mutedColor }]}>
-              {cap.toFixed(2)} kWp {gCopy.sizeLabel}
+              {cap.toFixed(2)} {gCopy.sizeLabel}
             </Text>
           </View>
         </View>
@@ -1028,12 +1011,9 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
 
           <View style={styles.wxBottomRow}>
             <View style={styles.wxMetricCol}>
-              <View style={styles.wxMetricHead}>
-                <Droplets size={12} color="#0EA5E9" />
-                <Text style={[styles.wxMetricLabel, { color: sky.mutedColor }]} numberOfLines={1}>
-                  {gCopy.humidity}
-                </Text>
-              </View>
+              <Text style={[styles.wxMetricLabel, { color: isDarkTheme ? "#94A3B8" : "#64748B" }]} numberOfLines={1}>
+                {gCopy.humidity}
+              </Text>
               {loading && !weather && !isPreview ? (
                 <SkeletonBox width={38} height={15} borderRadius={5} isDark={isDarkTheme} />
               ) : (
@@ -1041,7 +1021,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
                   style={[
                     styles.wxMetricVal,
                     TABULAR_NUMS,
-                    { color: isDarkTheme ? "#FFFFFF" : "#111827" },
+                    { color: isDarkTheme ? "#FFFFFF" : "#0F172A" },
                   ]}
                 >
                   {effectiveHumidity != null ? `${Math.round(effectiveHumidity)}%` : "--"}
@@ -1050,12 +1030,9 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
             </View>
 
             <View style={styles.wxMetricCol}>
-              <View style={styles.wxMetricHead}>
-                <Wind size={12} color="#8B5CF6" />
-                <Text style={[styles.wxMetricLabel, { color: sky.mutedColor }]} numberOfLines={1}>
-                  {gCopy.wind}
-                </Text>
-              </View>
+              <Text style={[styles.wxMetricLabel, { color: isDarkTheme ? "#94A3B8" : "#64748B" }]} numberOfLines={1}>
+                {gCopy.wind}
+              </Text>
               {loading && !weather && !isPreview ? (
                 <SkeletonBox width={46} height={15} borderRadius={5} isDark={isDarkTheme} />
               ) : (
@@ -1063,7 +1040,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
                   style={[
                     styles.wxMetricVal,
                     TABULAR_NUMS,
-                    { color: isDarkTheme ? "#FFFFFF" : "#111827" },
+                    { color: isDarkTheme ? "#FFFFFF" : "#0F172A" },
                   ]}
                 >
                   {effectiveWind != null ? `${Math.round(effectiveWind)} km/h` : "--"}
@@ -1072,12 +1049,9 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
             </View>
 
             <View style={styles.wxMetricCol}>
-              <View style={styles.wxMetricHead}>
-                <Sparkles size={12} color="#F59E0B" />
-                <Text style={[styles.wxMetricLabel, { color: sky.mutedColor }]} numberOfLines={1}>
-                  {gCopy.sunlight}
-                </Text>
-              </View>
+              <Text style={[styles.wxMetricLabel, { color: isDarkTheme ? "#94A3B8" : "#64748B" }]} numberOfLines={1}>
+                {gCopy.sunlight}
+              </Text>
               {loading && !weather && !isPreview ? (
                 <SkeletonBox width={54} height={15} borderRadius={5} isDark={isDarkTheme} />
               ) : (
@@ -1085,7 +1059,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
                   style={[
                     styles.wxMetricVal,
                     TABULAR_NUMS,
-                    { color: isDarkTheme ? "#FFFFFF" : "#111827" },
+                    { color: isDarkTheme ? "#FFFFFF" : "#0F172A" },
                   ]}
                 >
                   {effectiveSunStrength != null ? `${effectiveSunStrength} W/m²` : "--"}
