@@ -44,6 +44,7 @@ const {
 } = require("./authRoutes");
 const { loadHistoryCache } = require("../storage/jsonFileStore");
 const { handleSseStream, broadcastSettingsUpdated } = require("../sync/sseBroker");
+const { computeLiveAlignment } = require("../sync/alignment");
 const { runSimultaneousSync } = require("../sync/syncCoordinator");
 const { reverseGeocode, searchLocation } = require("../weather/geocoding");
 const {
@@ -795,16 +796,23 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
 
       const isNight = istClock.minuteOfDay < 370 || istClock.minuteOfDay > 1080;
       const isGenerating = liveKw > 0.05 && !isNight;
+      const align = snap?.weather
+        ? computeLiveAlignment(snap.weather, liveKw, parseFloat(primary?.capacity || "3.27") || 3.27, istClock)
+        : snap?.alignment || null;
+      const estKw = !isGenerating && !isNight ? parseFloat((align?.calcKwNow ?? 0).toFixed(2)) : 0;
+      const estTodayCum = !isGenerating && !isNight ? parseFloat((align?.calcCumKwhNow ?? 0).toFixed(2)) : 0;
+      const resolvedDisplayKw = liveKw > 0.02 ? liveKw : estKw;
 
       const realMonthKwh = parseFloat((waareeSummary?.hardwareMonthKwh ?? 136.8).toFixed(1));
       const realLifetimeKwh = parseFloat((waareeSummary?.hardwareTotalKwh ?? 155.1).toFixed(1));
       const monthCloudBaseKwh = parseFloat((waareeSummary?.generationMonth ?? 119.3).toFixed(1));
       const lifetimeCloudBaseKwh = parseFloat((waareeSummary?.generationTotal ?? 136.9).toFixed(1));
 
-      const todayKwh =
+      const rawTodayKwh =
         yieldTodayFromFlow > 0
           ? parseFloat(yieldTodayFromFlow.toFixed(2))
-          : parseFloat((waareeSummary?.generationToday ?? 2.8).toFixed(2));
+          : parseFloat((waareeSummary?.generationToday ?? 0).toFixed(2));
+      const todayKwh = !isGenerating && !isNight ? parseFloat(Math.max(rawTodayKwh, estTodayCum).toFixed(2)) : rawTodayKwh;
       const yesterdayKwh = parseFloat((waareeSummary?.generationYesterday ?? 11.4).toFixed(1));
 
       const cleanScorePct = Math.max(0, Math.min(100, Math.round(100 - (soiling?.surfaceLossPct ?? 4))));
@@ -840,10 +848,10 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
           canTrustLiveDial: isGenerating,
         },
         liveDial: {
-          currentPowerKw: liveKw,
+          currentPowerKw: isNight ? 0 : resolvedDisplayKw,
           peakTodayKw: parseFloat((tomorrow?.peakKw ?? 2.11).toFixed(2)),
           peakTodayTime: tomorrow?.peakTimeLabel || "11:47 AM",
-          expectedPowerNowKw: isGenerating ? parseFloat((liveKw * 1.02).toFixed(2)) : 0.0,
+          expectedPowerNowKw: !isNight ? parseFloat((align?.calcKwNow ?? liveKw * 1.02).toFixed(2)) : 0.0,
           performanceRatioPct: isGenerating ? 94.6 : 0.0,
           systemEfficiencyPct: modbusData?.eff_inv ? parseFloat(modbusData.eff_inv.toFixed(1)) : 93.8,
         },

@@ -26,6 +26,7 @@ const {
   fetchDeviceRealAllWebSocket,
 } = require("../waaree/deviceRealWebSocket");
 const { fetchOpenMeteoDay } = require("../weather/historicalBackfill");
+const { computeLiveAlignment } = require("../sync/alignment");
 const { runSimultaneousSync } = require("../sync/syncCoordinator");
 const { resolveAccountsForProfile } = require("../auth/appProfileStore");
 
@@ -196,6 +197,7 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
 
   let totalCapacityKwp = 0;
   let totalLiveKw = 0;
+  let totalHardwareLiveKw = 0;
   let totalExpectedNowKw = 0;
   let totalTodayKwh = 0;
   let totalYesterdayKwh = 0;
@@ -262,7 +264,7 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
     const deviceFlowVal = parseFloat(w.flow?.result?.node?.device?.power?.value || "0") || 0;
     const modbus = snap.realElectrical || null;
 
-    const liveKw = round2(
+    const hardwareLiveKw = round2(
       modbus?.grid?.totalAcKw != null && modbus.grid.totalAcKw > 0
         ? modbus.grid.totalAcKw
         : solarFlowVal > 0
@@ -278,13 +280,42 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
       anyLiveHardware = true;
     }
 
-    const todayKwh = round2(sum.generationToday ?? 0);
+    const alarmData = w.alarms || {};
+    const gridCutCandidate = alarmData.activeGridDropAlarm || null;
+
+    const plantSunriseMin = parseClockMins(snap.weather?.todayForecast?.sunrise, 384);
+    const plantSunsetMin = parseClockMins(snap.weather?.todayForecast?.sunset, 1040);
+    const plantIsNight =
+      istClock.minutesSinceMidnight < plantSunriseMin - 10 ||
+      istClock.minutesSinceMidnight > plantSunsetMin + 15;
+
+    // Live satellite physics alignment at the current IST minute (matches Web Satellite Estimate)
+    const liveAlign = computeLiveAlignment(
+      snap.weather || primaryWeather,
+      hardwareLiveKw,
+      cap,
+      istClock,
+      0,
+      isCombined ? { dcCapacityKwp: cap } : null
+    );
+    const estKwNow = !plantIsNight && !gridCutCandidate ? round2(Math.max(0, Number(liveAlign?.calcKwNow ?? snap.alignment?.calcKwNow ?? 0))) : 0;
+    const estCumKwhNow =
+      !gridCutCandidate && istClock.minutesSinceMidnight >= plantSunriseMin
+        ? round2(Math.max(0, Number(liveAlign?.calcCumKwhNow ?? snap.alignment?.calcCumKwhNow ?? 0)))
+        : 0;
+
+    const useSatelliteEstimate = !isOnline && !plantIsNight && !gridCutCandidate && hardwareLiveKw <= 0.02;
+    const liveKw = useSatelliteEstimate ? estKwNow : hardwareLiveKw;
+
+    const rawTodayKwh = round2(sum.generationToday ?? 0);
+    const todayKwh = useSatelliteEstimate ? round2(Math.max(rawTodayKwh, estCumKwhNow)) : rawTodayKwh;
     const yesterdayKwh = round2(sum.generationYesterday ?? 0);
     const monthKwh = round1(sum.hardwareMonthKwh ?? sum.generationMonth ?? 0);
     const lifetimeKwh = round1(sum.hardwareTotalKwh ?? sum.generationTotal ?? 0);
 
+    totalHardwareLiveKw += hardwareLiveKw;
     totalLiveKw += liveKw;
-    totalExpectedNowKw += Number(snap.alignment?.expectedKwNow ?? 0);
+    totalExpectedNowKw += Number(liveAlign?.calcKwNow ?? snap.alignment?.calcKwNow ?? 0);
     totalTodayKwh += todayKwh;
     totalYesterdayKwh += yesterdayKwh;
     totalMonthKwh += monthKwh;
@@ -316,9 +347,6 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
     const upd = flowStatus.lastUpdateDate || sum.lastUpdateDate || "";
     if (upd && !latestUpdateDate) latestUpdateDate = upd;
 
-    const alarmData = w.alarms || {};
-    const gridCutCandidate = alarmData.activeGridDropAlarm || null;
-
     plantsBreakdown.push({
       stationId: p.stationId,
       plantName: p.plantName,
@@ -337,7 +365,7 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
   const sunriseMin = parseClockMins(primaryWeather?.todayForecast?.sunrise, 384);
   const sunsetMin = parseClockMins(primaryWeather?.todayForecast?.sunset, 1040);
   const isNight = istClock.minutesSinceMidnight < sunriseMin - 10 || istClock.minutesSinceMidnight > sunsetMin + 15;
-  const isGenerating = !isNight && totalLiveKw > 0.03;
+  const isGenerating = !isNight && totalHardwareLiveKw > 0.03;
   const atmosphereMode = resolveAtmosphereMode({
     weather: primaryWeather,
     istClock,
@@ -399,7 +427,7 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
           "Inverter isolated safely from the utility grid during outage.",
         timeLabel: activeGridAlarm.time || latestUpdateDate || "Recent",
       }
-    : isMidDay && anySnapshot && !anyLiveHardware && totalLiveKw <= 0.02
+    : isMidDay && anySnapshot && !anyLiveHardware && totalHardwareLiveKw <= 0.02
     ? {
         type: "offline",
         code: 0,
@@ -475,8 +503,8 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
       peakTodayTime: peakTimeLabel || "12:00 PM",
       expectedPowerNowKw: isNight ? 0 : round2(totalExpectedNowKw),
       performanceRatioPct:
-        totalExpectedNowKw > 0.05 && !isNight
-          ? Math.min(130, Math.round((totalLiveKw / totalExpectedNowKw) * 100))
+        anyLiveHardware && totalExpectedNowKw > 0.05 && !isNight
+          ? Math.min(130, Math.round((totalHardwareLiveKw / totalExpectedNowKw) * 100))
           : 0,
     },
     energy: {

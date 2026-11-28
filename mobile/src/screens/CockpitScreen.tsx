@@ -47,8 +47,9 @@ interface CockpitScreenProps {
   onOpenLinkAccount: () => void;
 }
 
-function formatCompactKwh(val: number): string {
+function formatCompactKwh(val: number, precisionSmall = false): string {
   if (!Number.isFinite(val) || val <= 0) return "0";
+  if (precisionSmall && val < 10) return val.toFixed(2);
   return val >= 100 ? Math.round(val).toString() : val.toFixed(1);
 }
 
@@ -168,8 +169,9 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
 
     const isNight = overview?.systemStatus?.isNight ?? false;
     const isBootstrapping = !overview;
+    const isEstimatedDay = !isNight && overview?.meta?.dataState === "ESTIMATED";
 
-    const todayKwh = overview ? formatCompactKwh(overview.energy.todayKwh) : "0";
+    const todayKwh = overview ? formatCompactKwh(overview.energy.todayKwh, true) : "0";
     const monthKwh = overview ? formatCompactKwh(overview.energy.monthKwh) : "0";
     const lifetimeKwh = overview ? formatCompactKwh(overview.energy.lifetimeKwh) : "0";
 
@@ -390,8 +392,9 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                   <>
                     <View style={styles.metricValRow}>
                       <RollingNumber
+                        prefix={isEstimatedDay && (overview?.energy?.todayKwh ?? 0) > 0 ? "~" : ""}
                         value={todayKwh}
-                        style={[styles.metricNumber, { color: palette.textPrimary }]}
+                        style={[styles.metricNumber, { color: isEstimatedDay ? "#92400E" : palette.textPrimary }]}
                         suffix=" kWh"
                         suffixStyle={[styles.metricUnit, { color: palette.textMuted }]}
                       />
@@ -573,13 +576,15 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                       </View>
                       <View style={styles.fleetRight}>
                         <RollingNumber
+                          prefix={!p.isOnline && isEstimatedDay && p.liveKw > 0.01 ? "~" : ""}
                           value={p.liveKw.toFixed(2)}
                           suffix=" kW"
-                          style={[styles.fleetKw, { color: palette.textPrimary }]}
+                          style={[styles.fleetKw, { color: !p.isOnline && isEstimatedDay ? "#B45309" : palette.textPrimary }]}
                           suffixStyle={[styles.fleetKwUnit, { color: palette.textMuted }]}
                         />
                         <Text style={[styles.fleetKwh, TABULAR_NUMS, { color: palette.textMuted }]}>
-                          {p.todayKwh.toFixed(1)} {c.todayKwhUnit}
+                          {!p.isOnline && isEstimatedDay && p.todayKwh > 0 ? "~" : ""}
+                          {p.todayKwh < 10 && p.todayKwh > 0 ? p.todayKwh.toFixed(2) : p.todayKwh.toFixed(1)} {c.todayKwhUnit}
                         </Text>
                       </View>
                     </SpringPressable>

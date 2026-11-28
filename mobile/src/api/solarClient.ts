@@ -1217,6 +1217,15 @@ class SolarApiClient {
         const parsed = await this.parseJsonSafe<OverviewPayload>(res);
         if (parsed.ok && res.ok && parsed.data?.meta) {
           this.setProtocol("v2");
+          if (
+            parsed.data.meta.dataState === "ESTIMATED" &&
+            !parsed.data.systemStatus?.isNight &&
+            parsed.data.liveDial &&
+            parsed.data.liveDial.currentPowerKw <= 0.01 &&
+            parsed.data.liveDial.expectedPowerNowKw > 0.01
+          ) {
+            parsed.data.liveDial.currentPowerKw = parsed.data.liveDial.expectedPowerNowKw;
+          }
           const ev = parsed.data.energy;
           if (ev) {
             const tr = Number(ev.tariffPerKwh) || 7.35;
@@ -1365,7 +1374,15 @@ class SolarApiClient {
           capacityKwp: isMultiCombined
             ? Number(combinedSummary.totalCapacity || raw.meta.capacityKwp || 3.27)
             : Number(setRes?.data?.settings?.dcCapacityKwp || raw.meta.capacityKwp || 3.27),
-          dataState: raw.systemStatus?.isGenerating ? "LIVE" : raw.meta.isStale ? "CACHED" : "LIVE",
+          dataState: raw.systemStatus?.isGenerating
+            ? "LIVE"
+            : isNight
+            ? raw.meta.isStale
+              ? "CACHED"
+              : "LIVE"
+            : liveKwResolved <= 0.02
+            ? "ESTIMATED"
+            : "LIVE",
           isStale: !!raw.meta.isStale,
           location: setRes?.data?.settings?.plantLocation?.name || raw.meta.location || "",
           lastUpdateDate: raw.meta.lastUpdateDate || "Synced",
@@ -1380,7 +1397,10 @@ class SolarApiClient {
           isNight,
         },
         liveDial: {
-          currentPowerKw: liveKwResolved,
+          currentPowerKw:
+            !isNight && liveKwResolved <= 0.02 && Number(raw.liveDial?.expectedPowerNowKw ?? 0) > 0.01
+              ? Number(raw.liveDial?.expectedPowerNowKw)
+              : liveKwResolved,
           peakTodayKw: Number(raw.liveDial?.peakTodayKw ?? 0),
           peakTodayTime: raw.liveDial?.peakTodayTime || "--",
           expectedPowerNowKw: Number(raw.liveDial?.expectedPowerNowKw ?? 0),

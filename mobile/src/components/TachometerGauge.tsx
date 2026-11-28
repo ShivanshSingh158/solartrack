@@ -156,8 +156,18 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
       mode === "thunderstorm";
 
     // Preview mode lets user inspect daytime sky scenes with sample physics even at night;
-    // Live Auto mode strictly shows real live telemetry only.
-    const effectiveKw = isPreview ? sky.sampleKw : isNightStage ? 0 : currentKw;
+    // Live Auto mode prefers hardware reading, or displays calibrated Satellite Estimate when offline in daytime.
+    const effectiveKw = isPreview
+      ? sky.sampleKw
+      : isNightStage
+      ? 0
+      : currentKw > 0.01
+      ? currentKw
+      : dataState === "ESTIMATED" && expectedKwNow > 0.01
+      ? expectedKwNow
+      : 0;
+    const isEstimatedActive =
+      !isNightStage && !isPreview && dataState === "ESTIMATED" && effectiveKw > 0.01;
     const effectiveTemp = isPreview && isNight && !isNightStage ? sky.sampleTempC : weather?.tempC;
     const effectiveHumidity =
       isPreview && isNight && !isNightStage ? sky.sampleHumidity : weather?.humidityPct;
@@ -600,6 +610,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
             ) : (
               <View style={styles.kwLine}>
                 <RollingNumber
+                  prefix={isEstimatedActive ? "~" : ""}
                   value={effectiveKw.toFixed(2)}
                   style={[styles.heroKw, { color: sky.kwColor }]}
                   suffix=" kW"
@@ -637,7 +648,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
                   ? `${gCopy.sunRises} ${sunriseLabel}`
                   : isPreview
                   ? `${gCopy.estPeak} ~${sky.sampleKw.toFixed(1)} kW`
-                  : `${gCopy.highWord} ${peakKw.toFixed(2)} kW (${peakTimeLabel}) · ${gCopy.setsWord} ${sunsetLabel}`}
+                  : `${isEstimatedActive ? "~" : ""}${gCopy.highWord} ${peakKw.toFixed(2)} kW (${peakTimeLabel}) · ${gCopy.setsWord} ${sunsetLabel}`}
               </Text>
               {!isNightStage && !isPreview && expectedKwNow > 0.05 && performanceRatioPct > 0 ? (
                 <Text
