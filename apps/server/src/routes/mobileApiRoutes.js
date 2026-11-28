@@ -49,6 +49,17 @@ const {
   buildV2HealthPayload,
   buildV2SavingsPayload,
 } = require("./mobileFleetAggregator");
+const {
+  upsertPushDevice,
+  removePushDevice,
+  getActiveDevicesForProfile,
+} = require("../notifications/pushRegistryStore");
+const {
+  getAlertHistoryForProfile,
+  loadAlertState,
+  saveAlertState,
+} = require("../notifications/alertStateStore");
+const { dispatchAlertNotifications } = require("../notifications/expoPushClient");
 
 function formatClientAccount(acc) {
   return {
@@ -667,6 +678,129 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
   // v2 SSE Live Stream: GET /api/app/v2/stream
   if (reqUrl.pathname === "/api/app/v2/stream" && req.method === "GET") {
     handleSseStream(req, res, reqUrl, runSimultaneousSync);
+    return true;
+  }
+
+  // v2 Push Registration: POST /api/app/v2/notifications/register
+  if (reqUrl.pathname === "/api/app/v2/notifications/register" && req.method === "POST") {
+    const auth = requireV2Session(req, res);
+    if (!auth) return true;
+    try {
+      const body = await readJsonBody(req);
+      const profileId = auth.profile?.profileId || "default";
+      const reg = upsertPushDevice({
+        profileId,
+        expoPushToken: body?.expoPushToken,
+        platform: body?.platform || "android",
+        deviceLabel: body?.deviceLabel || "SolarTrack Mobile",
+        lang: body?.lang === "hi" ? "hi" : "en",
+        enabled: body?.enabled !== false,
+        context: body?.context || "combined",
+      });
+      if (!reg.ok) {
+        sendJson(res, 400, { errno: -1, error: reg.error });
+        return true;
+      }
+      sendJson(res, 200, { errno: 0, registered: true, device: reg.device });
+    } catch (err) {
+      sendJson(res, 500, { errno: -1, error: err.message });
+    }
+    return true;
+  }
+
+  // v2 Push Unregister: POST /api/app/v2/notifications/unregister
+  if (reqUrl.pathname === "/api/app/v2/notifications/unregister" && req.method === "POST") {
+    const auth = requireV2Session(req, res);
+    if (!auth) return true;
+    try {
+      const body = await readJsonBody(req);
+      const profileId = auth.profile?.profileId || null;
+      const removed = removePushDevice({
+        expoPushToken: body?.expoPushToken,
+        profileId,
+      });
+      sendJson(res, 200, { errno: 0, removed });
+    } catch (err) {
+      sendJson(res, 500, { errno: -1, error: err.message });
+    }
+    return true;
+  }
+
+  // v2 Alert History: GET /api/app/v2/notifications/history
+  if (reqUrl.pathname === "/api/app/v2/notifications/history" && req.method === "GET") {
+    const auth = requireV2Session(req, res);
+    if (!auth) return true;
+    try {
+      const profileId = auth.profile?.profileId || "default";
+      const limit = Number(reqUrl.searchParams.get("limit")) || 30;
+      const history = getAlertHistoryForProfile(profileId, limit);
+      const activeDevicesCount = getActiveDevicesForProfile(profileId).length;
+      sendJson(res, 200, { errno: 0, history, activeDevicesCount });
+    } catch (err) {
+      sendJson(res, 500, { errno: -1, error: err.message });
+    }
+    return true;
+  }
+
+  // v2 Test Push Dispatch: POST /api/app/v2/notifications/test
+  if (reqUrl.pathname === "/api/app/v2/notifications/test" && req.method === "POST") {
+    const auth = requireV2Session(req, res);
+    if (!auth) return true;
+    try {
+      let body = {};
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        body = {};
+      }
+      const profileId = auth.profile?.profileId || "default";
+      if (body?.expoPushToken) {
+        upsertPushDevice({
+          profileId,
+          expoPushToken: body.expoPushToken,
+          platform: body.platform || "android",
+          deviceLabel: body.deviceLabel || "SolarTrack Mobile",
+          lang: body.lang === "hi" ? "hi" : "en",
+          enabled: true,
+          context: body.context || "combined",
+        });
+      }
+      const devices = getActiveDevicesForProfile(profileId);
+      const alertState = loadAlertState();
+      const ist = getISTDateParts();
+      const testAlert = {
+        type: "TEST_PUSH_ALERT",
+        severity: "info",
+        channelId: "solar-alerts",
+        priority: "high",
+        screen: "settings",
+        stationId: "test",
+        ymd: ist.ymd,
+        copyEn: {
+          title: "SolarTrack Server Push Verified",
+          body: `Background push notifications from server are ready (${ist.clockLabel} IST).`,
+        },
+        copyHi: {
+          title: "SolarTrack सर्वर अलर्ट सक्रिय है",
+          body: `सर्वर से बैकग्राउंड पुश नोटिफिकेशन सही से काम कर रहे हैं (${ist.clockLabel} IST)।`,
+        },
+      };
+      const outcome = await dispatchAlertNotifications({
+        alert: testAlert,
+        devices,
+        alertStateRef: alertState,
+      });
+      if (outcome.sentCount > 0) {
+        saveAlertState(alertState);
+      }
+      sendJson(res, 200, {
+        errno: 0,
+        ...outcome,
+        activeDevicesCount: devices.length,
+      });
+    } catch (err) {
+      sendJson(res, 500, { errno: -1, error: err.message });
+    }
     return true;
   }
 

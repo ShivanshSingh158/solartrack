@@ -1,49 +1,29 @@
 import * as BackgroundTask from "expo-background-task";
+import * as Notifications from "expo-notifications";
 import * as TaskManager from "expo-task-manager";
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import { syncSolarAlertSchedules, getNotificationsPreference } from "./solarNotifications";
 
 export const SOLAR_BACKGROUND_TASK_ID = "solartrack-periodic-telemetry-sync";
 
-// Top-level definition required by TaskManager before React tree mounts
+// Notifications are driven by the backend server cron + FCM/Expo Push (zero client battery drain or spam).
+// Keep task defined safely in case OS triggers any previously scheduled job, cleanly cancelling old local schedules.
 TaskManager.defineTask(SOLAR_BACKGROUND_TASK_ID, async () => {
   try {
-    const alertsEnabled = await getNotificationsPreference();
-    if (!alertsEnabled) {
-      return BackgroundTask.BackgroundTaskResult.Success;
-    }
-
-    // Check cached context overview for wash state without waking heavy radio unproductively
-    const ctx = (await AsyncStorage.getItem("solartrack_context_v2")) || "combined";
-    const cachedRaw = await AsyncStorage.getItem(`solartrack_swr_v2_overview_${ctx}`);
-    if (cachedRaw) {
-      const ov = JSON.parse(cachedRaw);
-      await syncSolarAlertSchedules({
-        enabled: true,
-        needsWash: Boolean(ov?.panelHygiene?.needsWash),
-        cleanlinessScorePct: ov?.panelHygiene?.cleanlinessScorePct,
-        heavyStartLabel: ov?.heavyLoadWindow?.startLabel,
-      });
-    }
-
+    await Notifications.cancelAllScheduledNotificationsAsync().catch(() => {});
     return BackgroundTask.BackgroundTaskResult.Success;
   } catch {
-    return BackgroundTask.BackgroundTaskResult.Failed;
+    return BackgroundTask.BackgroundTaskResult.Success;
   }
 });
 
 /**
- * Registers OS-managed background periodic task (WorkManager on Android / BGTaskScheduler on iOS).
+ * Unregister legacy client-side background polling tasks and purge obsolete local daily schedules.
  */
 export async function registerSolarBackgroundTask(): Promise<void> {
   try {
-    const status = await BackgroundTask.getStatusAsync();
-    if (status !== BackgroundTask.BackgroundTaskStatus.Available) return;
+    await Notifications.cancelAllScheduledNotificationsAsync().catch(() => {});
     const isReg = await TaskManager.isTaskRegisteredAsync(SOLAR_BACKGROUND_TASK_ID);
-    if (!isReg) {
-      await BackgroundTask.registerTaskAsync(SOLAR_BACKGROUND_TASK_ID, {
-        minimumInterval: 60, // minutes
-      });
+    if (isReg) {
+      await BackgroundTask.unregisterTaskAsync(SOLAR_BACKGROUND_TASK_ID);
     }
   } catch {
     // Graceful no-op in simulators / Expo Go

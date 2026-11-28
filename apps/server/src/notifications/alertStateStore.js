@@ -1,0 +1,180 @@
+const fs = require("fs");
+const path = require("path");
+const { scheduleRemoteWrite } = require("../storage/upstashStore");
+
+/**
+ * Persistent Alert State Machine Store (`data/cache/alert_state.json` + Upstash).
+ * Preserves outage hysteresis, daily sunset summary idempotency, seen alarm keys,
+ * Expo push receipt tracking, and recent alert history across Render restarts.
+ */
+
+const MAX_HISTORY_ITEMS = 60;
+const MAX_PENDING_TICKETS = 200;
+
+function getAlertStateFile() {
+  const dataDir = process.env.SOLAR_DATA_DIR
+    ? path.resolve(process.env.SOLAR_DATA_DIR)
+    : path.resolve(__dirname, "..", "..", "..", "..", "data");
+  return path.join(dataDir, "cache", "alert_state.json");
+}
+
+function createEmptyAlertState() {
+  return {
+    version: 1,
+    stations: {},
+    profiles: {},
+    pendingTickets: [],
+    history: [],
+  };
+}
+
+function createDefaultStationState() {
+  return {
+    wifiState: "ONLINE", // ONLINE | SUSPECT | ALERTED
+    wifiSuspectSinceMs: 0,
+    wifiAlertedAtMs: 0,
+    wifiOutageYmd: null,
+    wifiHealthyStreak: 0,
+    preMidnightWarnYmd: null,
+    faultStreak: 0,
+    lastFaultAlertAtMs: 0,
+    gridStreak: 0,
+    gridHealthyStreak: 0,
+    gridActive: false,
+    lastGridAlertAtMs: 0,
+    voltageStreak: 0,
+    lastVoltageAlertAtMs: 0,
+    thermalStreak: 0,
+    lastThermalAlertAtMs: 0,
+    morningZeroStreak: 0,
+    morningAlertSentYmd: null,
+    underperfStreak: 0,
+    underperfSentYmd: null,
+    authFailStreak: 0,
+    lastAuthAlertAtMs: 0,
+    seenAlarmKeys: [],
+  };
+}
+
+function createDefaultProfileState() {
+  return {
+    sunsetSummarySentYmd: null,
+    sunsetSummarySentKwh: 0,
+  };
+}
+
+function loadAlertState() {
+  const file = getAlertStateFile();
+  try {
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        return {
+          version: 1,
+          stations: parsed.stations && typeof parsed.stations === "object" ? parsed.stations : {},
+          profiles: parsed.profiles && typeof parsed.profiles === "object" ? parsed.profiles : {},
+          pendingTickets: Array.isArray(parsed.pendingTickets) ? parsed.pendingTickets : [],
+          history: Array.isArray(parsed.history) ? parsed.history : [],
+        };
+      }
+    }
+  } catch (err) {
+    console.warn("[AlertState] Read warning:", err.message);
+  }
+  return createEmptyAlertState();
+}
+
+function saveAlertState(state) {
+  const file = getAlertStateFile();
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(state, null, 2));
+    scheduleRemoteWrite("alert_state", state);
+  } catch (err) {
+    console.warn("[AlertState] Write warning:", err.message);
+  }
+}
+
+function ensureStationState(state, stationId) {
+  if (!state.stations[stationId]) {
+    state.stations[stationId] = createDefaultStationState();
+  } else {
+    state.stations[stationId] = {
+      ...createDefaultStationState(),
+      ...state.stations[stationId],
+    };
+  }
+  return state.stations[stationId];
+}
+
+function ensureProfileState(state, profileId) {
+  const key = profileId || "default";
+  if (!state.profiles[key]) {
+    state.profiles[key] = createDefaultProfileState();
+  } else {
+    state.profiles[key] = {
+      ...createDefaultProfileState(),
+      ...state.profiles[key],
+    };
+  }
+  return state.profiles[key];
+}
+
+function appendAlertHistory(state, entry) {
+  if (!Array.isArray(state.history)) state.history = [];
+  state.history.unshift({
+    id: entry.id || `alrt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    type: entry.type,
+    severity: entry.severity || "info",
+    profileId: entry.profileId || "default",
+    stationId: entry.stationId || null,
+    title: entry.title,
+    body: entry.body,
+    ymd: entry.ymd || null,
+    createdAtIso: entry.createdAtIso || new Date().toISOString(),
+    createdAtMs: entry.createdAtMs || Date.now(),
+    deliveredDevices: Number(entry.deliveredDevices) || 0,
+    deliveryStatus: entry.deliveryStatus || "sent",
+  });
+  if (state.history.length > MAX_HISTORY_ITEMS) {
+    state.history = state.history.slice(0, MAX_HISTORY_ITEMS);
+  }
+}
+
+function getAlertHistoryForProfile(profileId = null, limit = 30) {
+  const state = loadAlertState();
+  const safeLimit = Math.max(1, Math.min(MAX_HISTORY_ITEMS, Number(limit) || 30));
+  return state.history
+    .filter((item) => !profileId || item.profileId === profileId || item.profileId === "default")
+    .slice(0, safeLimit);
+}
+
+function enqueuePendingTickets(state, tickets) {
+  if (!Array.isArray(tickets) || tickets.length === 0) return;
+  if (!Array.isArray(state.pendingTickets)) state.pendingTickets = [];
+  for (const t of tickets) {
+    if (t?.ticketId && t?.expoPushToken) {
+      state.pendingTickets.push({
+        ticketId: t.ticketId,
+        expoPushToken: t.expoPushToken,
+        sentAtMs: t.sentAtMs || Date.now(),
+      });
+    }
+  }
+  if (state.pendingTickets.length > MAX_PENDING_TICKETS) {
+    state.pendingTickets = state.pendingTickets.slice(-MAX_PENDING_TICKETS);
+  }
+}
+
+module.exports = {
+  createEmptyAlertState,
+  createDefaultStationState,
+  createDefaultProfileState,
+  loadAlertState,
+  saveAlertState,
+  ensureStationState,
+  ensureProfileState,
+  appendAlertHistory,
+  getAlertHistoryForProfile,
+  enqueuePendingTickets,
+};

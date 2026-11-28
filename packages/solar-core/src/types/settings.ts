@@ -78,6 +78,8 @@ export interface PersistedAppSettings {
   alertUnderperformance: boolean;
   underperformanceThresholdPct?: number;
   alertVoltageSpike: boolean;
+  alertSunsetSummary?: boolean;
+  alertPreMidnightWifi?: boolean;
   washRecommendPct?: number;
   rainResetDailyMm?: number;
   weatherCacheTtlMin?: number;

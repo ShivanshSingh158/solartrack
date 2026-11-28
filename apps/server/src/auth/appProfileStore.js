@@ -25,12 +25,24 @@ function getVaultKeyFile() {
   return path.join(getSecretsDir(), ".vault_key");
 }
 
+let warnedMissingVaultSecret = false;
+
 function getOrCreateVaultKey() {
   if (process.env.SOLAR_VAULT_SECRET && String(process.env.SOLAR_VAULT_SECRET).trim()) {
     return crypto
       .createHash("sha256")
       .update(String(process.env.SOLAR_VAULT_SECRET).trim())
       .digest();
+  }
+  if (
+    !warnedMissingVaultSecret &&
+    process.env.UPSTASH_REDIS_REST_URL &&
+    process.env.UPSTASH_REDIS_REST_TOKEN
+  ) {
+    warnedMissingVaultSecret = true;
+    console.warn(
+      "[AppProfileStore] SOLAR_VAULT_SECRET env var not set; vaulted credentials may not survive ephemeral container restarts."
+    );
   }
   const keyFile = getVaultKeyFile();
   try {
@@ -298,6 +310,31 @@ function getVaultedCredentials(profile, accountId) {
   return { username: entry.username, password };
 }
 
+function listAllProfiles() {
+  return loadStore().profiles;
+}
+
+/**
+ * Find the owning AppProfile & Waaree account entry for a given stationId
+ * (used by background sync for silent credential refresh & fleet alert consolidation).
+ */
+function findProfileAndAccountForStation(stationId) {
+  if (!stationId) return null;
+  const allAccounts = loadAccounts();
+  const owningAccount = allAccounts.find(
+    (a) => Array.isArray(a.plants) && a.plants.some((p) => (p.stationID || p.id) === stationId)
+  );
+  if (!owningAccount) return null;
+  const profiles = listAllProfiles();
+  const profile =
+    profiles.find(
+      (p) => Array.isArray(p.linkedAccountIds) && p.linkedAccountIds.includes(owningAccount.id)
+    ) ||
+    profiles[0] ||
+    null;
+  return { profile, account: owningAccount };
+}
+
 module.exports = {
   createOrUpdateProfileForLogin,
   linkAccountToProfile,
@@ -307,4 +344,6 @@ module.exports = {
   getProfileBySession,
   resolveAccountsForProfile,
   getVaultedCredentials,
+  listAllProfiles,
+  findProfileAndAccountForStation,
 };

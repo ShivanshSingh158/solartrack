@@ -1,10 +1,9 @@
 const crypto = require("crypto");
 const { WS_HOST } = require("../config/env");
 
-let cachedRealData = null;
-let lastFetchTime = 0;
-let isFetching = false;
-let pendingResolvers = [];
+const deviceRealCache = new Map();
+const inFlightByDevice = new Map();
+let lastDeviceID = null;
 
 /**
  * Extract numerical variable value from values array.
@@ -114,36 +113,36 @@ function parseRealAllPayload(payload) {
 }
 
 /**
- * Fetch fresh real-time multi-string electrical telemetry over WebSocket.
+ * Fetch fresh real-time multi-string electrical telemetry over WebSocket,
+ * cached & deduplicated independently per `deviceID`.
  * @param {string} deviceID
  * @param {string} token
  * @param {number} [maxAgeMs=30000]
  * @returns {Promise<object|null>}
  */
 async function fetchDeviceRealAllWebSocket(deviceID, token, maxAgeMs = 30000) {
-  if (cachedRealData && Date.now() - lastFetchTime < maxAgeMs) {
-    return cachedRealData;
+  const key = String(deviceID || "default");
+  const cachedEntry = deviceRealCache.get(key) || null;
+  if (cachedEntry && Date.now() - cachedEntry.timestamp < maxAgeMs) {
+    return cachedEntry.data;
   }
 
-  if (isFetching) {
-    return new Promise((resolve) => {
-      pendingResolvers.push(resolve);
-    });
+  if (inFlightByDevice.has(key)) {
+    return inFlightByDevice.get(key);
   }
 
-  isFetching = true;
-
-  return new Promise((resolve) => {
+  const runPromise = new Promise((resolve) => {
+    let settled = false;
     const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      const latest = result || deviceRealCache.get(key)?.data || null;
       if (result) {
-        cachedRealData = result;
-        lastFetchTime = Date.now();
+        deviceRealCache.set(key, { data: result, timestamp: Date.now() });
+        lastDeviceID = key;
       }
-      isFetching = false;
-      const resolvers = pendingResolvers;
-      pendingResolvers = [];
-      resolve(result || cachedRealData);
-      resolvers.forEach((r) => r(result || cachedRealData));
+      inFlightByDevice.delete(key);
+      resolve(latest);
     };
 
     try {
@@ -167,7 +166,7 @@ async function fetchDeviceRealAllWebSocket(deviceID, token, maxAgeMs = 30000) {
       try {
         ws = new WebSocket(wsUrl, { headers });
       } catch (_) {
-        return finish(cachedRealData);
+        return finish(null);
       }
 
       let timer = null;
@@ -175,7 +174,7 @@ async function fetchDeviceRealAllWebSocket(deviceID, token, maxAgeMs = 30000) {
       if (typeof ws.addEventListener === "function") {
         ws.addEventListener("error", () => {
           if (timer) clearTimeout(timer);
-          finish(cachedRealData);
+          finish(null);
         });
       }
 
@@ -199,7 +198,7 @@ async function fetchDeviceRealAllWebSocket(deviceID, token, maxAgeMs = 30000) {
           try {
             ws.close();
           } catch (_) {}
-          finish(cachedRealData);
+          finish(null);
         }, 6000);
       };
 
@@ -221,21 +220,33 @@ async function fetchDeviceRealAllWebSocket(deviceID, token, maxAgeMs = 30000) {
 
       ws.onerror = () => {
         if (timer) clearTimeout(timer);
-        finish(cachedRealData);
+        finish(null);
       };
 
       ws.onclose = () => {
         if (timer) clearTimeout(timer);
-        finish(cachedRealData);
+        finish(null);
       };
     } catch (_) {
-      finish(cachedRealData);
+      finish(null);
     }
   });
+
+  inFlightByDevice.set(key, runPromise);
+  return runPromise;
 }
 
-function getCachedDeviceRealAll() {
-  return cachedRealData;
+function getCachedDeviceRealAll(deviceID = null) {
+  if (deviceID && deviceRealCache.has(String(deviceID))) {
+    return deviceRealCache.get(String(deviceID)).data;
+  }
+  if (!deviceID && lastDeviceID && deviceRealCache.has(lastDeviceID)) {
+    return deviceRealCache.get(lastDeviceID).data;
+  }
+  if (deviceRealCache.size === 1) {
+    return Array.from(deviceRealCache.values())[0].data;
+  }
+  return null;
 }
 
 module.exports = {

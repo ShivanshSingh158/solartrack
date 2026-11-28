@@ -2,7 +2,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
+import { solarClient, TestPushResponse } from "../api/solarClient";
 
 export const SOLAR_ALERTS_CHANNEL_ID = "solar-alerts";
 export const SOLAR_MAINTENANCE_CHANNEL_ID = "solar-maintenance";
@@ -13,21 +14,30 @@ const STORAGE_KEYS = {
   ALERTS_ENABLED: "solartrack_notifications_enabled_v1",
 };
 
-// Show crisp notifications even while app is open in foreground
+// Suppress OS popup banner & chime when user already has the app open in foreground;
+// server-driven FCM/Expo push delivers system alerts whenever the app is in background or closed.
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-    shouldShowBanner: true,
-    shouldShowList: true,
-  }),
+  handleNotification: async () => {
+    const isForeground = AppState.currentState === "active";
+    return {
+      shouldShowAlert: !isForeground,
+      shouldPlaySound: !isForeground,
+      shouldSetBadge: false,
+      shouldShowBanner: !isForeground,
+      shouldShowList: true,
+    };
+  },
 });
 
 let _channelsPromise: Promise<void> | null = null;
 
+export function isRunningInExpoGo(): boolean {
+  const execEnv = (Constants as unknown as { executionEnvironment?: string })?.executionEnvironment;
+  return execEnv === "storeClient" || Constants.appOwnership === "expo";
+}
+
 /**
- * Configures Android notification channels for daily yield, maintenance wash, and hardware alerts.
+ * Configures Android notification channels for sunset generation summaries and hardware alerts.
  */
 export function ensureSolarNotificationChannels(): Promise<void> {
   if (Platform.OS !== "android") return Promise.resolve();
@@ -36,8 +46,8 @@ export function ensureSolarNotificationChannels(): Promise<void> {
   _channelsPromise = (async () => {
     try {
       await Notifications.setNotificationChannelAsync(SOLAR_ALERTS_CHANNEL_ID, {
-        name: "Daily Solar Alerts",
-        description: "Morning solar forecast, peak heavy-load window, and daily yield summaries",
+        name: "Post-Sunset Generation Alerts",
+        description: "End-of-day confirmed solar generation summary and performance alerts",
         importance: Notifications.AndroidImportance.HIGH,
         vibrationPattern: [0, 250, 150, 250],
         lightColor: "#D97706",
@@ -46,15 +56,15 @@ export function ensureSolarNotificationChannels(): Promise<void> {
 
       await Notifications.setNotificationChannelAsync(SOLAR_MAINTENANCE_CHANNEL_ID, {
         name: "Panel Maintenance",
-        description: "Dust soiling warnings and reminders to wash solar panels",
+        description: "Panel cleanliness & upkeep advisories",
         importance: Notifications.AndroidImportance.DEFAULT,
         lightColor: "#10B981",
         sound: "default",
       });
 
       await Notifications.setNotificationChannelAsync(SOLAR_HARDWARE_CHANNEL_ID, {
-        name: "Inverter & Grid Alerts",
-        description: "Voltage spikes, offline Wi-Fi data logger alerts, and hardware faults",
+        name: "Inverter, Grid & Wi-Fi Faults",
+        description: "Daytime Wi-Fi outages, power cuts, high voltage spikes, and inverter faults",
         importance: Notifications.AndroidImportance.MAX,
         vibrationPattern: [0, 400, 200, 400],
         lightColor: "#DC2626",
@@ -97,13 +107,15 @@ export async function getNotificationPermissionStatus(): Promise<"granted" | "de
 
 /**
  * Prompts OS permission (Android 13+ / iOS), ensures channels exist,
- * and resolves Expo Push Token for future remote push notifications.
+ * and resolves Expo Push Token for server-driven FCM/APNs delivery.
  */
 export async function requestAndRegisterNotifications(): Promise<{
   granted: boolean;
   pushToken: string | null;
+  isExpoGo: boolean;
   error?: string;
 }> {
+  const inExpoGo = isRunningInExpoGo();
   try {
     await ensureSolarNotificationChannels();
 
@@ -119,119 +131,208 @@ export async function requestAndRegisterNotifications(): Promise<{
       return {
         granted: false,
         pushToken: null,
+        isExpoGo: inExpoGo,
         error: "Notification permission declined. Enable it in Android/iOS Settings to receive alerts.",
       };
     }
 
     await AsyncStorage.setItem(STORAGE_KEYS.ALERTS_ENABLED, "true").catch(() => {});
 
-    let pushToken: string | null = null;
-    if (Device.isDevice) {
+    let pushToken: string | null = await getSavedPushToken();
+    const skipExpoGoAndroid = inExpoGo && Platform.OS === "android";
+    if (Device.isDevice && !skipExpoGoAndroid) {
       const projectId =
         Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
       if (projectId) {
         try {
           const tokenRes = await Notifications.getExpoPushTokenAsync({ projectId });
-          pushToken = tokenRes.data;
-          await AsyncStorage.setItem(STORAGE_KEYS.PUSH_TOKEN, pushToken).catch(() => {});
-        } catch {
-          // Local notifications still work cleanly even when offline or before FCM key upload
+          if (tokenRes?.data) {
+            pushToken = tokenRes.data;
+            await AsyncStorage.setItem(STORAGE_KEYS.PUSH_TOKEN, pushToken).catch(() => {});
+          }
+        } catch (err: any) {
+          return {
+            granted: true,
+            pushToken,
+            isExpoGo: inExpoGo,
+            error: err?.message || "Push token registration requires EAS build + Firebase setup.",
+          };
         }
       }
     }
 
-    return { granted: true, pushToken };
+    return {
+      granted: true,
+      pushToken,
+      isExpoGo: inExpoGo,
+      ...(skipExpoGoAndroid
+        ? { error: "Remote push requires EAS APK build (Expo Go on Android does not support FCM push)." }
+        : {}),
+    };
   } catch (err: any) {
     return {
       granted: false,
       pushToken: null,
+      isExpoGo: inExpoGo,
       error: err?.message || "Could not initialize notifications.",
     };
   }
 }
 
+/**
+ * Registers or refreshes the device's Expo Push Token and language with the backend server.
+ */
+export async function syncPushDeviceWithServer(opts?: {
+  lang?: "en" | "hi";
+  context?: string;
+  forcePrompt?: boolean;
+}): Promise<{ synced: boolean; granted: boolean; pushToken: string | null; isExpoGo: boolean }> {
+  try {
+    const rawPref = await AsyncStorage.getItem(STORAGE_KEYS.ALERTS_ENABLED);
+    if (rawPref === "false" && !opts?.forcePrompt) {
+      return { synced: false, granted: false, pushToken: null, isExpoGo: isRunningInExpoGo() };
+    }
+
+    const reg = await requestAndRegisterNotifications();
+    if (!reg.granted || !reg.pushToken) {
+      return {
+        synced: false,
+        granted: reg.granted,
+        pushToken: reg.pushToken,
+        isExpoGo: reg.isExpoGo,
+      };
+    }
+
+    const ok = await solarClient.registerPushToken({
+      expoPushToken: reg.pushToken,
+      platform: Platform.OS,
+      deviceLabel: Device.modelName || Device.deviceName || "SolarTrack Mobile",
+      lang: opts?.lang === "hi" ? "hi" : "en",
+      enabled: true,
+      context: opts?.context || "combined",
+    });
+
+    return {
+      synced: ok,
+      granted: true,
+      pushToken: reg.pushToken,
+      isExpoGo: reg.isExpoGo,
+    };
+  } catch {
+    return { synced: false, granted: false, pushToken: null, isExpoGo: isRunningInExpoGo() };
+  }
+}
+
+export async function unregisterPushDeviceFromServer(): Promise<void> {
+  try {
+    const saved = await getSavedPushToken();
+    if (saved) {
+      await solarClient.unregisterPushToken(saved).catch(() => {});
+    }
+  } catch {}
+}
+
 export async function disableSolarNotifications(): Promise<void> {
   await AsyncStorage.setItem(STORAGE_KEYS.ALERTS_ENABLED, "false").catch(() => {});
   await Notifications.cancelAllScheduledNotificationsAsync().catch(() => {});
+  await unregisterPushDeviceFromServer();
 }
 
 /**
- * Reconciles daily solar briefing and wash reminder schedules idempotently.
+ * Purges legacy local scheduled notifications so all real alerts remain 100% server-driven.
  */
-export async function syncSolarAlertSchedules(params: {
-  enabled: boolean;
+export async function syncSolarAlertSchedules(_params?: {
+  enabled?: boolean;
   needsWash?: boolean;
   cleanlinessScorePct?: number;
   heavyStartLabel?: string;
 }): Promise<void> {
-  try {
-    if (!params.enabled) {
-      await Notifications.cancelAllScheduledNotificationsAsync();
-      return;
-    }
-
-    const perm = await Notifications.getPermissionsAsync();
-    if (!perm.granted) return;
-
-    await ensureSolarNotificationChannels();
-    await Notifications.cancelAllScheduledNotificationsAsync();
-
-    // 1. Daily 08:30 AM Morning Solar Outlook & Appliance Window Reminder
-    await Notifications.scheduleNotificationAsync({
-      content: {
-        title: "SolarTrack Morning Brief",
-        body: params.heavyStartLabel
-          ? `Peak free-solar window begins around ${params.heavyStartLabel}. Tap to check today's sky outlook.`
-          : "Panels are waking up. Tap to view today's solar curve and savings.",
-        data: { type: "MORNING_BRIEF" },
-        ...(Platform.OS === "android" ? { channelId: SOLAR_ALERTS_CHANNEL_ID } : {}),
-      },
-      trigger: {
-        type: Notifications.SchedulableTriggerInputTypes.DAILY,
-        hour: 8,
-        minute: 30,
-      },
-    });
-
-    // 2. Next-morning 07:15 AM Panel Wash Reminder when dust loss crosses threshold
-    if (params.needsWash) {
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: "Solar Panel Wash Recommended",
-          body: `Panel cleanliness is at ${params.cleanlinessScorePct ?? 88}%. Early morning washing before 07:30 AM recovers lost output.`,
-          data: { type: "WASH_REMINDER" },
-          ...(Platform.OS === "android" ? { channelId: SOLAR_MAINTENANCE_CHANNEL_ID } : {}),
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DAILY,
-          hour: 7,
-          minute: 15,
-        },
-      });
-    }
-  } catch {
-    // Non-fatal
-  }
+  await Notifications.cancelAllScheduledNotificationsAsync().catch(() => {});
 }
 
 /**
- * Sends an immediate local test notification so the user can verify sound & banner cleanly.
+ * Requests the backend server to dispatch an immediate push notification to verify the full pipeline.
  */
-export async function sendTestSolarNotification(): Promise<boolean> {
-  try {
-    const reg = await requestAndRegisterNotifications();
-    if (!reg.granted) return false;
-    await Notifications.scheduleNotificationAsync({
-      content: {
-        title: "SolarTrack Alerts Active",
-        body: "Live solar peak reminders, wash alerts, and inverter warnings are enabled.",
-        data: { type: "TEST_ALERT" },
-        ...(Platform.OS === "android" ? { channelId: SOLAR_ALERTS_CHANNEL_ID } : {}),
-      },
-      trigger: null,
-    });
-    return true;
-  } catch {
-    return false;
+export async function sendTestSolarNotification(opts?: {
+  lang?: "en" | "hi";
+  context?: string;
+}): Promise<{
+  ok: boolean;
+  isExpoGo: boolean;
+  serverResult?: TestPushResponse | null;
+  error?: string;
+}> {
+  const reg = await requestAndRegisterNotifications();
+  if (!reg.granted) {
+    return { ok: false, isExpoGo: reg.isExpoGo, error: reg.error };
   }
+
+  const serverRes = await solarClient.sendServerTestNotification({
+    expoPushToken: reg.pushToken || undefined,
+    platform: Platform.OS,
+    deviceLabel: Device.modelName || Device.deviceName || "SolarTrack Mobile",
+    lang: opts?.lang === "hi" ? "hi" : "en",
+    context: opts?.context || "combined",
+  });
+
+  if (serverRes && ((serverRes.sentCount ?? 0) > 0 || serverRes.telegramSent)) {
+    return { ok: true, isExpoGo: reg.isExpoGo, serverResult: serverRes };
+  }
+
+  return {
+    ok: false,
+    isExpoGo: reg.isExpoGo,
+    serverResult: serverRes,
+    error: reg.error || serverRes?.error,
+  };
+}
+
+export type DeepLinkTab = "cockpit" | "history" | "diagnostics" | "savings" | "settings";
+
+const VALID_TABS = new Set<DeepLinkTab>([
+  "cockpit",
+  "history",
+  "diagnostics",
+  "savings",
+  "settings",
+]);
+
+function extractScreenFromResponse(
+  response: Notifications.NotificationResponse | null | undefined
+): { screen: DeepLinkTab; data: Record<string, any> } | null {
+  const rawData = response?.notification?.request?.content?.data;
+  if (!rawData || typeof rawData !== "object") return null;
+  const candidate = String((rawData as Record<string, unknown>).screen || "");
+  if (VALID_TABS.has(candidate as DeepLinkTab)) {
+    return { screen: candidate as DeepLinkTab, data: rawData as Record<string, any> };
+  }
+  return { screen: "cockpit", data: rawData as Record<string, any> };
+}
+
+/**
+ * Listens for background/cold-start notification taps and routes the user to the target tab.
+ */
+export function subscribeNotificationTapDeepLink(
+  onNavigate: (screen: DeepLinkTab, data?: Record<string, any>) => void
+): () => void {
+  let disposed = false;
+
+  Notifications.getLastNotificationResponseAsync()
+    .then((initial) => {
+      if (disposed) return;
+      const target = extractScreenFromResponse(initial);
+      if (target) onNavigate(target.screen, target.data);
+    })
+    .catch(() => {});
+
+  const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+    if (disposed) return;
+    const target = extractScreenFromResponse(response);
+    if (target) onNavigate(target.screen, target.data);
+  });
+
+  return () => {
+    disposed = true;
+    sub.remove();
+  };
 }

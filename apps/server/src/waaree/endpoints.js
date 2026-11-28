@@ -19,7 +19,11 @@ const {
   isBackoffActive,
 } = require("../storage/memoryCaches");
 const { getISTDateParts } = require("../time/istClock");
-const { queuedForwardToWaaree, sleep } = require("./httpClient");
+const {
+  queuedForwardToWaaree,
+  isTokenExpiredResponse,
+  sleep,
+} = require("./httpClient");
 
 /**
  * Fetch live `/generic/v0/plant/flow/info` telemetry with 30s memory cache.
@@ -40,6 +44,8 @@ async function fetchWaareeFlowInternal(
       return {
         data: { ...cached.data, cached: true, cacheAgeSec: cached.ageSec },
         fromCache: true,
+        httpStatus: 200,
+        tokenExpired: false,
       };
     }
   }
@@ -52,7 +58,12 @@ async function fetchWaareeFlowInternal(
   if (result.data && result.data.errno === 0) {
     setCachedFlow(stationId, result.data);
   }
-  return { data: result.data, fromCache: Boolean(result.data?.cached) };
+  return {
+    data: result.data,
+    fromCache: Boolean(result.data?.cached),
+    httpStatus: result.status || 200,
+    tokenExpired: isTokenExpiredResponse(result.status, result.data),
+  };
 }
 
 /**

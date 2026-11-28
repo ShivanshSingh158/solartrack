@@ -8,10 +8,7 @@ import {
 } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { subscribeToNetworkStatus } from "../services/networkMonitor";
-import {
-  getNotificationsPreference,
-  syncSolarAlertSchedules,
-} from "../services/solarNotifications";
+import { unregisterPushDeviceFromServer } from "../services/solarNotifications";
 import {
   AtmosphereMode,
   EffectiveAtmosphereMode,
@@ -247,18 +244,6 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
             }
           }, 80);
         }
-
-        // Reconcile local daily morning solar & panel wash reminders silently
-        getNotificationsPreference().then((enabled) => {
-          if (enabled) {
-            syncSolarAlertSchedules({
-              enabled: true,
-              needsWash: fresh.panelHygiene?.needsWash,
-              cleanlinessScorePct: fresh.panelHygiene?.cleanlinessScorePct,
-              heavyStartLabel: fresh.heavyLoadWindow?.startLabel,
-            }).catch(() => {});
-          }
-        });
       } else {
         setIsOffline(true);
       }
@@ -375,6 +360,9 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
 
   const onLogout = useCallback(
     async (forgetDevice = false) => {
+      if (forgetDevice) {
+        await unregisterPushDeviceFromServer().catch(() => {});
+      }
       await onLogoutComplete(forgetDevice);
     },
     [onLogoutComplete]

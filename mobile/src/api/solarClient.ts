@@ -411,11 +411,39 @@ export interface AppSettingsPayload {
   rainResetDailyMm?: number;
   offlineDelayMinutes: number;
   underperformanceThresholdPct?: number;
+  alertUnderperformance?: boolean;
   alertOfflineDelay: boolean;
   alertMorningYield: boolean;
   alertVoltageSpike: boolean;
+  alertSunsetSummary?: boolean;
+  alertPreMidnightWifi?: boolean;
   lastCleanedDate: string | null;
   cleaningEvents: Array<{ ymd: string; timestampIso: string; note?: string }>;
+}
+
+export interface AlertHistoryEntry {
+  id: string;
+  type: string;
+  severity: "info" | "warning" | "critical";
+  profileId: string;
+  stationId?: string | null;
+  title: string;
+  body: string;
+  ymd?: string | null;
+  createdAtIso: string;
+  createdAtMs: number;
+  deliveredDevices: number;
+  deliveryStatus: string;
+}
+
+export interface TestPushResponse {
+  errno: number;
+  sentCount?: number;
+  errorCount?: number;
+  targetedDevices?: number;
+  telegramSent?: boolean;
+  activeDevicesCount?: number;
+  error?: string;
 }
 
 function toQuickProfileSummary(user: UserProfile): SavedQuickProfile {
@@ -2291,6 +2319,79 @@ class SolarApiClient {
       return false;
     } catch {
       return false;
+    }
+  }
+
+  async registerPushToken(payload: {
+    expoPushToken: string;
+    platform?: string;
+    deviceLabel?: string;
+    lang?: "en" | "hi";
+    enabled?: boolean;
+    context?: string;
+  }): Promise<boolean> {
+    try {
+      if (!this.token || !payload.expoPushToken) return false;
+      const { parsed } = await this.requestJson(`/notifications/register`, null, {
+        method: "POST",
+        headers: this.getHeaders(),
+        body: JSON.stringify(payload),
+      });
+      return Boolean(parsed.ok && parsed.data?.errno === 0);
+    } catch {
+      return false;
+    }
+  }
+
+  async unregisterPushToken(expoPushToken: string): Promise<boolean> {
+    try {
+      if (!this.token || !expoPushToken) return false;
+      const { parsed } = await this.requestJson(`/notifications/unregister`, null, {
+        method: "POST",
+        headers: this.getHeaders(),
+        body: JSON.stringify({ expoPushToken }),
+      });
+      return Boolean(parsed.ok && parsed.data?.errno === 0);
+    } catch {
+      return false;
+    }
+  }
+
+  async getNotificationHistory(
+    limit = 20
+  ): Promise<{ history: AlertHistoryEntry[]; activeDevicesCount: number } | null> {
+    try {
+      if (!this.token) return null;
+      const { parsed } = await this.requestJson(`/notifications/history?limit=${limit}`, null, {
+        headers: this.getHeaders(),
+      });
+      if (!parsed.ok || parsed.data?.errno !== 0) return null;
+      return {
+        history: Array.isArray(parsed.data?.history) ? parsed.data.history : [],
+        activeDevicesCount: Number(parsed.data?.activeDevicesCount) || 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async sendServerTestNotification(payload?: {
+    expoPushToken?: string;
+    platform?: string;
+    deviceLabel?: string;
+    lang?: "en" | "hi";
+    context?: string;
+  }): Promise<TestPushResponse | null> {
+    try {
+      if (!this.token) return null;
+      const { parsed } = await this.requestJson(`/notifications/test`, null, {
+        method: "POST",
+        headers: this.getHeaders(),
+        body: JSON.stringify(payload || {}),
+      });
+      return parsed.ok ? parsed.data : null;
+    } catch {
+      return null;
     }
   }
 }

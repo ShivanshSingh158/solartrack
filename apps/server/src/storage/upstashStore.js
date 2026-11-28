@@ -1,18 +1,22 @@
+const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const {
   ACCOUNTS_FILE,
   SECRETS_DIR,
+  PUSH_DEVICES_FILE,
   SETTINGS_FILE,
   CACHE_FILE,
   WEATHER_HISTORY_CACHE_FILE,
   DAY_RAW_CACHE_FILE,
+  ALERT_STATE_FILE,
 } = require("../config/env");
 
 const KEY_PREFIX = "solartrack:v1:";
 const DEBOUNCE_MS = 180;
 const pendingTimers = new Map();
 const pendingPayloads = new Map();
+const lastWrittenHashes = new Map();
 
 function getUpstashConfig() {
   const url = String(process.env.UPSTASH_REDIS_REST_URL || "").trim().replace(/\/+$/, "");
@@ -31,11 +35,13 @@ function getManagedFiles() {
   return [
     { key: "accounts", filePath: ACCOUNTS_FILE },
     { key: "app_profiles", filePath: path.join(SECRETS_DIR, "app_profiles.json") },
+    { key: "push_devices", filePath: PUSH_DEVICES_FILE },
     { key: "sessions", filePath: path.join(SECRETS_DIR, "sessions.json") },
     { key: "settings", filePath: SETTINGS_FILE },
     { key: "history_cache", filePath: CACHE_FILE },
     { key: "day_raw_cache", filePath: DAY_RAW_CACHE_FILE },
     { key: "weather_history_cache", filePath: WEATHER_HISTORY_CACHE_FILE },
+    { key: "alert_state", filePath: ALERT_STATE_FILE },
   ];
 }
 
@@ -82,7 +88,13 @@ async function upstashPipeline(commands) {
 
 async function writeRemoteNow(keyName, data) {
   try {
-    await upstashCommand(["SET", `${KEY_PREFIX}${keyName}`, JSON.stringify(data)]);
+    const serialized = JSON.stringify(data);
+    const hash = crypto.createHash("sha256").update(serialized).digest("hex");
+    if (lastWrittenHashes.get(keyName) === hash) {
+      return;
+    }
+    await upstashCommand(["SET", `${KEY_PREFIX}${keyName}`, serialized]);
+    lastWrittenHashes.set(keyName, hash);
   } catch (err) {
     console.warn(`[Upstash] Remote save warning (${keyName}):`, err.message);
   }
@@ -133,6 +145,10 @@ async function hydrateStateFromUpstash() {
           if (parsed !== null && typeof parsed === "object") {
             fs.mkdirSync(path.dirname(entry.filePath), { recursive: true });
             fs.writeFileSync(entry.filePath, JSON.stringify(parsed, null, 2));
+            lastWrittenHashes.set(
+              entry.key,
+              crypto.createHash("sha256").update(JSON.stringify(parsed)).digest("hex")
+            );
             restored += 1;
             continue;
           }

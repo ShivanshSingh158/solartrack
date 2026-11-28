@@ -246,6 +246,42 @@ export const AlertsSoilingPanel: React.FC<AlertsSoilingPanelProps> = ({
               ariaLabel="Toggle underperformance guard"
             />
           </div>
+
+          {/* 5. Post-Sunset Real Generation Push Summary */}
+          <div className="py-3.5 flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[13px] font-bold text-slate-800">Post-Sunset Generation Summary</span>
+                {renderGuardBadge(undefined, settings.alertSunsetSummary !== false)}
+              </div>
+              <p className="text-[11.5px] text-slate-500 mt-0.5 leading-relaxed">
+                Sends one consolidated end-of-day push alert after sunset once real hardware yield is confirmed.
+              </p>
+            </div>
+            <SettingSwitch
+              checked={settings.alertSunsetSummary !== false}
+              onChange={(v) => void onUpdateSettings({ alertSunsetSummary: v })}
+              ariaLabel="Toggle post-sunset generation summary alert"
+            />
+          </div>
+
+          {/* 6. Pre-Midnight Wi-Fi Reconnect Rescue */}
+          <div className="py-3.5 flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[13px] font-bold text-slate-800">Pre-Midnight Wi-Fi Rescue Alert</span>
+                {renderGuardBadge(undefined, settings.alertPreMidnightWifi !== false)}
+              </div>
+              <p className="text-[11.5px] text-slate-500 mt-0.5 leading-relaxed">
+                Reminds you before midnight if the datalogger stayed offline all day so EDay data isn&apos;t lost.
+              </p>
+            </div>
+            <SettingSwitch
+              checked={settings.alertPreMidnightWifi !== false}
+              onChange={(v) => void onUpdateSettings({ alertPreMidnightWifi: v })}
+              ariaLabel="Toggle pre-midnight Wi-Fi rescue alert"
+            />
+          </div>
         </div>
       </div>
 

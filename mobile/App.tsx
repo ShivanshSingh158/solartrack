@@ -7,7 +7,11 @@ import * as SystemUI from "expo-system-ui";
 import { Sun, TrendingUp, Activity, IndianRupee, Settings } from "lucide-react-native";
 import "./src/services/backgroundSolarTask";
 import { registerDeferredOtaSync } from "./src/services/otaUpdateService";
-import { ensureSolarNotificationChannels } from "./src/services/solarNotifications";
+import {
+  ensureSolarNotificationChannels,
+  subscribeNotificationTapDeepLink,
+  syncPushDeviceWithServer,
+} from "./src/services/solarNotifications";
 import { registerSolarBackgroundTask } from "./src/services/backgroundSolarTask";
 import { solarClient, UserProfile } from "./src/api/solarClient";
 import { LanguageProvider, useAppLanguage } from "./src/context/LanguageContext";
@@ -64,7 +68,7 @@ const TabSceneContainer: React.FC<{
 
 const MainShell: React.FC = React.memo(() => {
   const { user, activeContext, setActiveContext, updateUserProfile, atmosphereMode } = useSolarApp();
-  const { copy } = useAppLanguage();
+  const { lang, copy } = useAppLanguage();
   const [activeTab, setActiveTab] = useState<TabId>("cockpit");
   const [mountedTabs, setMountedTabs] = useState<Record<TabId, boolean>>({
     cockpit: true,
@@ -109,6 +113,19 @@ const MainShell: React.FC = React.memo(() => {
     setMountedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
     setActiveTab(tab);
   }, []);
+
+  useEffect(() => {
+    syncPushDeviceWithServer({
+      lang,
+      context: activeContext,
+    }).catch(() => {});
+  }, [lang, activeContext, user.profileId]);
+
+  useEffect(() => {
+    return subscribeNotificationTapDeepLink((targetTab) => {
+      handleSelectTab(targetTab);
+    });
+  }, [handleSelectTab]);
 
   const handleNavigateHistory = useCallback(() => {
     handleSelectTab("history");

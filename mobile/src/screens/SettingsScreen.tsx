@@ -5,6 +5,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { Check, Lock, MapPin, Pencil, Search, Trash2, X } from "lucide-react-native";
 import {
   solarClient,
+  AlertHistoryEntry,
   AppSettingsPayload,
   HistoryPayload,
   SavingsPayload,
@@ -18,7 +19,7 @@ import {
   getNotificationsPreference,
   requestAndRegisterNotifications,
   sendTestSolarNotification,
-  syncSolarAlertSchedules,
+  syncPushDeviceWithServer,
 } from "../services/solarNotifications";
 import { shareSolarSummaryCsv } from "../services/solarShareService";
 import { useAppLanguage } from "../context/LanguageContext";
@@ -149,6 +150,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   const [biometricsAvailable, setBiometricsAvailable] = useState(false);
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
   const [alertsEnabled, setAlertsEnabled] = useState(false);
+  const [alertHistory, setAlertHistory] = useState<AlertHistoryEntry[]>([]);
+  const [serverDevicesCount, setServerDevicesCount] = useState(0);
+  const [sendingTestPush, setSendingTestPush] = useState(false);
   const [otaStatus, setOtaStatus] = useState<OtaManualStatus>("idle");
   const [otaMsg, setOtaMsg] = useState<string | null>(null);
   const otaInfo = useMemo(() => getOTAUpdateInfo(), []);
@@ -189,12 +193,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
       secureVault.canUseBiometrics(),
       secureVault.isBiometricsEnabled(),
       getNotificationsPreference(),
-    ]).then(([avail, enabled, notifPref]) => {
+      solarClient.getNotificationHistory(8),
+    ]).then(([avail, enabled, notifPref, histRes]) => {
       setBiometricsAvailable(avail);
       setBiometricsEnabled(enabled);
       setAlertsEnabled(notifPref);
+      if (histRes) {
+        setAlertHistory(histRes.history);
+        setServerDevicesCount(histRes.activeDevicesCount);
+      }
     });
-  }, [dataVersion]);
+  }, [dataVersion, isTabActive]);
 
   const markSectionSaved = useCallback((sec: EditableSectionKey) => {
     setSavedSection(sec);
@@ -371,23 +380,46 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
         }
         setAlertsEnabled(true);
         triggerHaptic("success");
-        await syncSolarAlertSchedules({
-          enabled: true,
-          needsWash: overview?.panelHygiene?.needsWash,
-          cleanlinessScorePct: overview?.panelHygiene?.cleanlinessScorePct,
-          heavyStartLabel: overview?.heavyLoadWindow?.startLabel,
+        const syncRes = await syncPushDeviceWithServer({
+          lang,
+          context: activeContext,
+          forcePrompt: true,
         });
+        solarClient.getNotificationHistory(8).then((histRes) => {
+          if (histRes) {
+            setAlertHistory(histRes.history);
+            setServerDevicesCount(histRes.activeDevicesCount);
+          }
+        });
+        if (!syncRes.synced && res.isExpoGo) {
+          Alert.alert(
+            isHi ? "EAS APK आवश्यक है" : "EAS APK Required for Background Push",
+            isHi
+              ? "Expo Go में बैकग्राउंड FCM पुश काम नहीं करता। अपने फोन के लिए EAS Preview APK इंस्टॉल करें।"
+              : "Permission is saved, but Android background push requires an installed EAS Preview/Production APK rather than Expo Go."
+          );
+        }
       } else {
         setAlertsEnabled(false);
         await disableSolarNotifications();
+        setServerDevicesCount(0);
         triggerHaptic("light");
       }
     },
-    [overview, isHi]
+    [lang, activeContext, isHi]
   );
 
   const handleToggleServerAlertFlag = useCallback(
-    async (key: "alertOfflineDelay" | "alertMorningYield" | "alertVoltageSpike", nextVal: boolean) => {
+    async (
+      key:
+        | "alertSunsetSummary"
+        | "alertOfflineDelay"
+        | "alertPreMidnightWifi"
+        | "alertMorningYield"
+        | "alertVoltageSpike"
+        | "alertUnderperformance",
+      nextVal: boolean
+    ) => {
       if (!settings) return;
       setSettings({ ...settings, [key]: nextVal });
       const updated = await solarClient.updateSettings({ [key]: nextVal });
@@ -400,16 +432,43 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   );
 
   const handleTestNotification = useCallback(async () => {
-    const sent = await sendTestSolarNotification();
-    if (!sent) {
-      Alert.alert(
-        isHi ? "नोटिफिकेशन बंद हैं" : "Notifications Off",
-        isHi ? "पहले फोन सेटिंग से नोटिफिकेशन चालू करें।" : "Allow notifications in phone Settings first."
-      );
-    } else {
-      triggerHaptic("success");
+    if (sendingTestPush) return;
+    setSendingTestPush(true);
+    try {
+      const outcome = await sendTestSolarNotification({ lang, context: activeContext });
+      const histRes = await solarClient.getNotificationHistory(8);
+      if (histRes) {
+        setAlertHistory(histRes.history);
+        setServerDevicesCount(histRes.activeDevicesCount);
+      }
+      if (outcome.ok) {
+        triggerHaptic("success");
+        Alert.alert(
+          isHi ? "सर्वर टेस्ट अलर्ट भेजा गया" : "Server Test Push Sent",
+          isHi
+            ? "बैकग्राउंड पुश पाइपलाइन चालू है। ऐप बैकग्राउंड होने पर OS नोटिफिकेशन दिखेगा।"
+            : "Your server push pipeline is active. Background OS banners arrive whenever SolarTrack is closed or in the background."
+        );
+      } else if (outcome.isExpoGo) {
+        Alert.alert(
+          isHi ? "Expo Go सीमा" : "Expo Go Limitation",
+          isHi
+            ? "Android Expo Go में रिमोट FCM पुश ब्लॉक होता है। EAS Preview APK इंस्टॉल करके टेस्ट करें।"
+            : "Expo Go on Android blocks remote FCM tokens. Install your EAS Preview/Release APK to test background push."
+        );
+      } else {
+        Alert.alert(
+          isHi ? "पुश डिवाइस रजिस्टर नहीं है" : "Push Not Yet Active",
+          outcome.error ||
+            (isHi
+              ? "पहले नोटिफिकेशन अनुमति दें और Firebase EAS APK बिल्ड का उपयोग करें।"
+              : "Allow notifications and install a Firebase-configured EAS build first.")
+        );
+      }
+    } finally {
+      setSendingTestPush(false);
     }
-  }, [isHi]);
+  }, [sendingTestPush, lang, activeContext, isHi]);
 
   const handleShareCsv = useCallback(async () => {
     const [history, savings] = await Promise.all([
@@ -1362,10 +1421,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           {settings ? (
             <View style={styles.serverFlagsList}>
               <View style={styles.flagRow}>
+                <Text style={styles.flagLabel}>{sc.flagSunset}</Text>
+                <AppleSwitch
+                  value={settings.alertSunsetSummary !== false}
+                  onValueChange={(v) => handleToggleServerAlertFlag("alertSunsetSummary", v)}
+                  activeTrackColor={palette.accentColor}
+                />
+              </View>
+              <View style={styles.flagRow}>
                 <Text style={styles.flagLabel}>{sc.flagOffline}</Text>
                 <AppleSwitch
                   value={settings.alertOfflineDelay}
                   onValueChange={(v) => handleToggleServerAlertFlag("alertOfflineDelay", v)}
+                  activeTrackColor={palette.accentColor}
+                />
+              </View>
+              <View style={styles.flagRow}>
+                <Text style={styles.flagLabel}>{sc.flagPreMidnight}</Text>
+                <AppleSwitch
+                  value={settings.alertPreMidnightWifi !== false}
+                  onValueChange={(v) => handleToggleServerAlertFlag("alertPreMidnightWifi", v)}
                   activeTrackColor={palette.accentColor}
                 />
               </View>
@@ -1385,14 +1460,55 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                   activeTrackColor={palette.accentColor}
                 />
               </View>
+              <View style={styles.flagRow}>
+                <Text style={styles.flagLabel}>{sc.flagUnderperf}</Text>
+                <AppleSwitch
+                  value={Boolean(settings.alertUnderperformance)}
+                  onValueChange={(v) => handleToggleServerAlertFlag("alertUnderperformance", v)}
+                  activeTrackColor={palette.accentColor}
+                />
+              </View>
             </View>
           ) : null}
 
           {alertsEnabled ? (
-            <TouchableOpacity onPress={handleTestNotification} style={styles.inlineLinkRow}>
-              <Text style={[styles.actionLink, { color: palette.accentColor }]}>{sc.testNotif}</Text>
+            <TouchableOpacity
+              onPress={handleTestNotification}
+              disabled={sendingTestPush}
+              style={styles.inlineLinkRow}
+            >
+              <Text style={[styles.actionLink, { color: palette.accentColor }]}>
+                {sendingTestPush ? sc.sendingTest : sc.testNotif}
+                {serverDevicesCount > 0 ? ` (${serverDevicesCount})` : ""}
+              </Text>
             </TouchableOpacity>
           ) : null}
+
+          <View style={styles.alertHistoryBox}>
+            <Text style={styles.alertHistoryTitle}>{sc.alertHistoryCap}</Text>
+            {alertHistory.length === 0 ? (
+              <Text style={styles.subCaption}>{sc.noAlertsYet}</Text>
+            ) : (
+              alertHistory.slice(0, 4).map((item) => (
+                <View
+                  key={item.id}
+                  style={[styles.alertHistoryRow, { borderTopColor: palette.hairline }]}
+                >
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.alertItemTitle} numberOfLines={1}>
+                      {item.title}
+                    </Text>
+                    <Text style={styles.alertItemBody} numberOfLines={2}>
+                      {item.body}
+                    </Text>
+                  </View>
+                  <Text style={styles.alertItemTime}>
+                    {item.ymd || item.createdAtIso.slice(0, 10)}
+                  </Text>
+                </View>
+              ))
+            )}
+          </View>
         </View>
 
         {/* 7. SKY THEME & UPDATES / EXPORT */}
@@ -1710,6 +1826,19 @@ const styles = StyleSheet.create({
   flagRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   flagLabel: { fontSize: 13, fontWeight: "600", color: "#475569", flex: 1, minWidth: 0 },
   inlineLinkRow: { marginTop: 12, alignSelf: "flex-start" },
+  alertHistoryBox: { marginTop: 16, gap: 6 },
+  alertHistoryTitle: { fontSize: 12, fontWeight: "700", color: "#475569", marginBottom: 2 },
+  alertHistoryRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 10,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  alertItemTitle: { fontSize: 12.5, fontWeight: "700", color: "#0F172A" },
+  alertItemBody: { fontSize: 11.5, color: "#64748B", marginTop: 2, lineHeight: 16 },
+  alertItemTime: { fontSize: 10.5, fontWeight: "600", color: "#94A3B8" },
   skyStrip: { flexDirection: "row", gap: 8, paddingVertical: 2 },
   skyChip: {
     paddingHorizontal: 13,

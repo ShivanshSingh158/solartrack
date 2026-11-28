@@ -11,6 +11,7 @@ const { handleSettingsRoutes } = require("./routes/settingsRoutes");
 const { handleWeatherRoutes } = require("./routes/weatherRoutes");
 const { handleSyncRoutes } = require("./routes/syncRoutes");
 const { handleMobileApiRoutes } = require("./routes/mobileApiRoutes");
+const { handleInternalRoutes } = require("./routes/internalRoutes");
 
 const CONTENT_TYPES = {
   ".js": "application/javascript",
@@ -88,12 +89,16 @@ function createRequestHandler() {
     handleSettingsRoutes,
     handleWeatherRoutes,
     handleSyncRoutes,
+    handleInternalRoutes,
   ];
 
   return async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS, DELETE");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, token, Authorization, x-session-token");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, token, Authorization, x-session-token, x-cron-secret"
+    );
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("X-XSS-Protection", "1; mode=block");

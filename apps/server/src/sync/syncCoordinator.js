@@ -44,6 +44,9 @@ const {
   fetchDeviceRealAllWebSocket,
   getCachedDeviceRealAll,
 } = require("../waaree/deviceRealWebSocket");
+const { tryAutoRefreshStationToken } = require("../waaree/tokenRefresher");
+const { evaluateAndDispatchFleetAlerts } = require("../notifications/alertEngine");
+const { loadAlertState } = require("../notifications/alertStateStore");
 const { buildSolarWeatherPayload } = require("../weather/solarWeatherService");
 const { computeAndServeSolarIntelligence } = require("../intelligence/intelligenceService");
 const {
@@ -68,7 +71,7 @@ async function runSimultaneousSync(
 ) {
   const resolved = getPrimaryStationAndToken(stationIdInput);
   const stationId = resolved.stationId;
-  const token = tokenOverride || resolved.token;
+  let token = tokenOverride || resolved.token;
   if (!stationId || !token) {
     return { errno: -1, error: "No authenticated solar station available" };
   }
@@ -106,10 +109,31 @@ async function runSimultaneousSync(
       weatherSettled.status === "fulfilled"
         ? weatherSettled.value
         : { errno: -1, available: false, message: "Weather fetch failed" };
-    const flowOutcome =
+    let flowOutcome =
       flowSettled.status === "fulfilled"
         ? flowSettled.value
-        : { data: prevState?.lastSnapshot?.waaree?.flow || null, fromCache: true };
+        : { data: prevState?.lastSnapshot?.waaree?.flow || null, fromCache: true, httpStatus: 503, tokenExpired: false };
+
+    let upstreamAuthError = Boolean(flowOutcome?.tokenExpired);
+    if (upstreamAuthError && !tokenOverride) {
+      const refreshRes = await tryAutoRefreshStationToken(stationId).catch(() => ({ ok: false }));
+      if (refreshRes?.ok && refreshRes.token) {
+        token = refreshRes.token;
+        try {
+          flowOutcome = await fetchWaareeFlowInternal(stationId, token, true, 0);
+          upstreamAuthError = Boolean(flowOutcome?.tokenExpired);
+        } catch (_) {
+          upstreamAuthError = false;
+        }
+      }
+    }
+
+    const upstreamNetworkError = Boolean(
+      !upstreamAuthError &&
+        (flowSettled.status === "rejected" ||
+          isBackoffActive() ||
+          (flowOutcome?.httpStatus >= 500 && !flowOutcome?.fromCache))
+    );
     const flowData = flowOutcome.data || prevState?.lastSnapshot?.waaree?.flow || null;
 
     const flowStatus = flowData?.result?.status || {};
@@ -621,7 +645,7 @@ async function runSimultaneousSync(
       } catch (_) {}
     }
 
-    let realElectrical = getCachedDeviceRealAll();
+    let realElectrical = activeDev?.deviceID ? getCachedDeviceRealAll(activeDev.deviceID) : null;
     let alarmsData = null;
 
     if (activeDev?.deviceID && !isBackoffActive()) {
@@ -754,6 +778,8 @@ async function runSimultaneousSync(
       waaree: waareeBlock,
       realElectrical: realElectrical || null,
       alarms: alarmsData || null,
+      upstreamAuthError,
+      upstreamNetworkError,
       intelligenceReport: embeddedIntelReport,
       events: {
         dayRolloverDetected,
@@ -837,10 +863,19 @@ function startSyncSchedulers() {
 
   const startupTimer = setTimeout(() => {
     const targets = getAllFleetTargetStationIds();
-    targets.forEach((sid, idx) => {
-      setTimeout(() => {
-        runSimultaneousSync(sid, { force: false, trigger: "startup" }).catch(() => {});
-      }, idx * 800);
+    Promise.allSettled(
+      targets.map(
+        (sid, idx) =>
+          new Promise((resolve) => {
+            setTimeout(() => {
+              runSimultaneousSync(sid, { force: false, trigger: "startup" })
+                .catch(() => {})
+                .finally(resolve);
+            }, idx * 500);
+          })
+      )
+    ).then(() => {
+      evaluateAndDispatchFleetAlerts().catch(() => {});
     });
   }, 1500);
 
@@ -891,8 +926,12 @@ function startSyncSchedulers() {
       console.log(
         `[IST Seal] Sunset+20m dusk seal (${ist.clockLabel}). Capturing today's final EEPROM & raw curve before inverter sleeps...`
       );
-      targets.forEach((sid) => {
-        runSimultaneousSync(sid, { force: true, trigger: "dusk_seal" }).catch(() => {});
+      Promise.allSettled(
+        targets.map((sid) => runSimultaneousSync(sid, { force: true, trigger: "dusk_seal" }))
+      ).then(() => {
+        evaluateAndDispatchFleetAlerts().catch((err) => {
+          console.warn("[Alerts] Dusk seal evaluation warning:", err.message);
+        });
       });
     }
 
@@ -917,18 +956,30 @@ function startSyncSchedulers() {
     const sunsetMin = parseClockMins(weatherCache?.data?.todayForecast?.sunset, 1040);
     const isDayWindow =
       ist.minutesSinceMidnight >= Math.max(270, sunriseMin - 30) &&
-      ist.minutesSinceMidnight <= Math.min(1260, sunsetMin + 25);
-    // Daytime active fleet sync every 60s; night light sleep skips polling unless browser SSE is attached
+      ist.minutesSinceMidnight <= Math.min(1260, sunsetMin + 45);
+    let isEveningRecoveryWindow = false;
+    if (!isDayWindow && ist.minutesSinceMidnight > Math.min(1260, sunsetMin + 45) && ist.minutesSinceMidnight <= 23 * 60 + 25) {
+      const st = loadAlertState();
+      const profileEntries = Object.values(st?.profiles || {});
+      isEveningRecoveryWindow =
+        profileEntries.length === 0 ||
+        profileEntries.some((p) => p?.sunsetSummarySentYmd !== ist.ymd);
+    }
+    // Daytime active fleet sync every 60s; evening recovery / night polls every 10m only until sunset alert seals or SSE is open
     const delayMs = isDayWindow ? 60000 : 600000;
     adaptiveTimer = setTimeout(async () => {
       try {
-        if (isDayWindow || sseSubscribers.size > 0) {
-          const targets = isDayWindow
-            ? getAllFleetTargetStationIds()
-            : Array.from(sseSubscribers.keys());
+        if (isDayWindow || isEveningRecoveryWindow || sseSubscribers.size > 0) {
+          const targets =
+            isDayWindow || isEveningRecoveryWindow
+              ? getAllFleetTargetStationIds()
+              : Array.from(sseSubscribers.keys());
           for (const sid of targets) {
             await runSimultaneousSync(sid, { force: false, trigger: "scheduled" });
           }
+          await evaluateAndDispatchFleetAlerts().catch((err) => {
+            console.warn("[Alerts] Scheduled evaluation warning:", err.message);
+          });
         }
       } catch (err) {
         console.error("[Live Sync] Scheduled tick error:", err.message);

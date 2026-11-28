@@ -23,10 +23,12 @@ module.exports = {
 
   ACCOUNTS_FILE: path.join(SECRETS_DIR, "accounts.json"),
   TOKEN_FILE: path.join(SECRETS_DIR, "token.txt"),
+  PUSH_DEVICES_FILE: path.join(SECRETS_DIR, "push_devices.json"),
   SETTINGS_FILE: path.join(CONFIG_DIR, "settings.json"),
   CACHE_FILE: path.join(CACHE_DIR, "history_cache.json"),
   WEATHER_HISTORY_CACHE_FILE: path.join(CACHE_DIR, "weather_history_cache.json"),
   DAY_RAW_CACHE_FILE: path.join(CACHE_DIR, "day_raw_cache.json"),
+  ALERT_STATE_FILE: path.join(CACHE_DIR, "alert_state.json"),
 
   DAY_WEATHER_CACHE_TTL_MS: 12 * 60 * 1000,
   NIGHT_WEATHER_CACHE_TTL_MS: 30 * 60 * 1000,

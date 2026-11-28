@@ -1,0 +1,11 @@
+name = "solartrack-alert-cron"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[triggers]
+# Every 5 minutes from 05:30 IST (00:00 UTC) through 23:25 IST (17:55 UTC)
+# Uses ~556 hrs/month on Render free tier (limit 750 hrs/month) and ~216 req/day on Cloudflare free (limit 100k/day)
+crons = ["*/5 0-17 * * *"]
+
+[vars]
+SOLARTRACK_ORIGIN = "https://solartrack-j9wx.onrender.com"
