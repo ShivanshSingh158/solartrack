@@ -1513,7 +1513,13 @@ class SolarApiClient {
               ? selectedYm
               : String(selectedYear);
           const cacheKey = `history_${context}_${mode}_${subKey}`;
-          await this.writeSwrCache(cacheKey, parsed.data);
+          const lastWeekYmd =
+            mode === "week"
+              ? parsed.data.past7Days?.[parsed.data.past7Days.length - 1]?.ymd
+              : selectedYmd;
+          if (mode !== "week" || !lastWeekYmd || lastWeekYmd === selectedYmd) {
+            await this.writeSwrCache(cacheKey, parsed.data);
+          }
           return parsed.data;
         }
         if (parsed.isHtml || res.status === 404) this.setProtocol("v1");
@@ -2129,9 +2135,14 @@ class SolarApiClient {
    * and sibling contexts in parallel so switching tabs or solar modules renders at 0ms.
    */
   async prefetchAllModules(context = "combined", stationId?: string, extraContexts: string[] = []): Promise<void> {
+    const ist = getIstParts();
+    const prevWeekDt = new Date(`${ist.ymd}T12:00:00Z`);
+    prevWeekDt.setUTCDate(prevWeekDt.getUTCDate() - 7);
+    const prevWeekEndYmd = prevWeekDt.toISOString().slice(0, 10);
     await Promise.allSettled([
       this.getHistory(context, { mode: "day" }),
       this.getHistory(context, { mode: "week" }),
+      this.getHistory(context, { mode: "week", date: prevWeekEndYmd }),
       this.getHistory(context, { mode: "month" }),
       this.getHistory(context, { mode: "year" }),
       this.getHealth(stationId || (context !== "combined" ? context : undefined)),

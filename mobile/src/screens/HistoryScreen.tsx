@@ -42,7 +42,6 @@ import { getAtmospherePalette, TABULAR_NUMS } from "../theme/solarTheme";
 import {
   formatDateIN,
   formatFriendlyDateIN,
-  formatShortDateIN,
   getTodayIstParts,
   shiftYmdStr,
 } from "../utils/indianFormat";
@@ -67,6 +66,91 @@ function formatYmIN(ym: string | null | undefined): string {
   if (!ym) return "";
   const m = String(ym).match(/(\d{4})-(\d{2})/);
   return m ? `${m[2]}-${m[1]}` : ym;
+}
+
+function formatFriendlyDayMonth(
+  ymd: string,
+  lang: "en" | "hi",
+  includeYear = false
+): string {
+  const m = String(ymd || "").match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return formatDateIN(ymd);
+  const yr = parseInt(m[1], 10);
+  const monIdx = parseInt(m[2], 10) - 1;
+  const dayNum = parseInt(m[3], 10);
+  const monName = (lang === "hi" ? HI_MONTH_SHORT : EN_MONTH_SHORT)[monIdx] || m[2];
+  return includeYear ? `${dayNum} ${monName} ${yr}` : `${dayNum} ${monName}`;
+}
+
+function formatWeekRangeLabel(
+  weekEndYmd: string,
+  currentYear: number,
+  lang: "en" | "hi"
+): string {
+  const startYmd = shiftYmdStr(weekEndYmd, -6);
+  const startYear = parseInt(startYmd.slice(0, 4), 10) || currentYear;
+  const endYear = parseInt(weekEndYmd.slice(0, 4), 10) || currentYear;
+  if (startYear !== endYear) {
+    return `${formatFriendlyDayMonth(startYmd, lang, true)} – ${formatFriendlyDayMonth(
+      weekEndYmd,
+      lang,
+      true
+    )}`;
+  }
+  const showYear = endYear !== currentYear;
+  return `${formatFriendlyDayMonth(startYmd, lang, false)} – ${formatFriendlyDayMonth(
+    weekEndYmd,
+    lang,
+    showYear
+  )}`;
+}
+
+function synthesizeWeekFromMonthCache(
+  ctx: string,
+  weekEndYmd: string,
+  fallbackBase: HistoryPayload | null
+): HistoryPayload | null {
+  if (!fallbackBase) return null;
+  const startYmd = shiftYmdStr(weekEndYmd, -6);
+  const startYm = startYmd.slice(0, 7);
+  const endYm = weekEndYmd.slice(0, 7);
+  const monthA = solarClient.readMemCache<HistoryPayload>(`history_${ctx}_month_${startYm}`);
+  const monthB =
+    endYm !== startYm
+      ? solarClient.readMemCache<HistoryPayload>(`history_${ctx}_month_${endYm}`)
+      : monthA;
+  const byYmd = new Map<string, number>();
+  for (const row of monthA?.monthDays || []) {
+    if (row?.ymd) byYmd.set(row.ymd, Number(row.kwh) || 0);
+  }
+  for (const row of monthB?.monthDays || []) {
+    if (row?.ymd) byYmd.set(row.ymd, Number(row.kwh) || 0);
+  }
+  if (byYmd.size === 0) return null;
+
+  let anyHit = false;
+  const past7Days: Array<{ ymd: string; day: string; date: string; kwh: number }> = [];
+  for (let offset = -6; offset <= 0; offset++) {
+    const ymd = shiftYmdStr(weekEndYmd, offset);
+    const dt = new Date(`${ymd}T12:00:00Z`);
+    const monIdx = parseInt(ymd.slice(5, 7), 10) - 1;
+    const dd = ymd.slice(8, 10);
+    const kwh = byYmd.has(ymd) ? byYmd.get(ymd)! : 0;
+    if (byYmd.has(ymd)) anyHit = true;
+    past7Days.push({
+      ymd,
+      day: EN_WEEKDAYS[dt.getUTCDay()] || "",
+      date: `${EN_MONTH_SHORT[monIdx] || ""} ${dd}`,
+      kwh: parseFloat(kwh.toFixed(1)),
+    });
+  }
+  if (!anyHit) return null;
+  return {
+    ...fallbackBase,
+    mode: "week",
+    selectedYmd: weekEndYmd,
+    past7Days,
+  };
 }
 
 function shiftYmStr(ym: string, deltaMonths: number): string {
@@ -861,6 +945,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
     return () => clearInterval(id);
   }, []);
 
+  const dataRef = useRef<HistoryPayload | null>(data);
+  dataRef.current = data;
+
   const hydrateInstant = useCallback(
     (ctx: string, m: HistoryMode, d: string, weekEnd: string, ym: string, yr: number) => {
       const mem = solarClient.readMemCache<HistoryPayload>(
@@ -868,6 +955,11 @@ export const HistoryScreen: React.FC = React.memo(() => {
       );
       if (mem) {
         setData(mem);
+        return;
+      }
+      if (m === "week") {
+        const synthesized = synthesizeWeekFromMonthCache(ctx, weekEnd, dataRef.current);
+        if (synthesized) setData(synthesized);
       }
     },
     [getHistoryCacheKey]
@@ -941,6 +1033,11 @@ export const HistoryScreen: React.FC = React.memo(() => {
       });
       if (requestSeqRef.current !== reqId) return;
       if (fresh) {
+        // Ignore stale week payload if backend didn't slice past week yet while synthesized data is already shown
+        if (m === "week") {
+          const lastYmd = fresh.past7Days?.[fresh.past7Days.length - 1]?.ymd;
+          if (lastYmd && lastYmd !== weekEnd) return;
+        }
         setData(fresh);
       }
     },
@@ -1272,7 +1369,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
           key: d.ymd,
           topLabel: wk,
           bottomLabel: dd,
-          subLabel: formatDateIN(d.ymd),
+          subLabel: formatFriendlyDayMonth(d.ymd, lang, false),
           value: d.kwh,
           ymd: d.ymd,
           isToday: d.ymd === todayYmd,
@@ -1288,7 +1385,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
         key: d.ymd,
         topLabel: String(d.day).padStart(2, "0"),
         bottomLabel: "",
-        subLabel: formatDateIN(d.ymd),
+        subLabel: formatFriendlyDayMonth(d.ymd, lang, false),
         value: d.kwh,
         ymd: d.ymd,
         isToday: d.ymd === todayYmd,
@@ -1713,8 +1810,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   <ChevronLeft size={17} color="#0F172A" />
                 </SpringPressable>
                 <Text style={[styles.dateTitle, TABULAR_NUMS]}>
-                  {formatShortDateIN(shiftYmdStr(selectedWeekEnd, -6))} –{" "}
-                  {formatDateIN(selectedWeekEnd)}
+                  {formatWeekRangeLabel(selectedWeekEnd, currentYear, lang)}
                 </Text>
                 <SpringPressable
                   onPress={() => {
