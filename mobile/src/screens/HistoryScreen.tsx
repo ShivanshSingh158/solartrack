@@ -39,6 +39,7 @@ import { getAtmospherePalette, TABULAR_NUMS } from "../theme/solarTheme";
 import {
   formatDateIN,
   formatFriendlyDateIN,
+  formatShortDateIN,
   getTodayIstParts,
   shiftYmdStr,
 } from "../utils/indianFormat";
@@ -593,12 +594,14 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
   const [mode, setMode] = useState<HistoryMode>("day");
   const [selectedDate, setSelectedDate] = useState<string>(todayYmd);
+  const [selectedWeekEnd, setSelectedWeekEnd] = useState<string>(todayYmd);
   const [selectedYm, setSelectedYm] = useState<string>(currentYm);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
   const getHistoryCacheKey = useCallback(
-    (ctx: string, m: HistoryMode, d: string, ym: string, yr: number) => {
-      const subKey = m === "day" ? d : m === "month" ? ym : m === "year" ? String(yr) : "cur";
+    (ctx: string, m: HistoryMode, d: string, weekEnd: string, ym: string, yr: number) => {
+      const subKey =
+        m === "day" ? d : m === "week" ? weekEnd : m === "month" ? ym : String(yr);
       return `history_${ctx}_${m}_${subKey}`;
     },
     []
@@ -620,8 +623,10 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const didAutoScrollMonthRef = useRef<string>("");
 
   const hydrateInstant = useCallback(
-    (ctx: string, m: HistoryMode, d: string, ym: string, yr: number) => {
-      const mem = solarClient.readMemCache<HistoryPayload>(getHistoryCacheKey(ctx, m, d, ym, yr));
+    (ctx: string, m: HistoryMode, d: string, weekEnd: string, ym: string, yr: number) => {
+      const mem = solarClient.readMemCache<HistoryPayload>(
+        getHistoryCacheKey(ctx, m, d, weekEnd, ym, yr)
+      );
       if (mem) {
         setData(mem);
       }
@@ -634,44 +639,53 @@ export const HistoryScreen: React.FC = React.memo(() => {
       setScrubIdx(null);
       setSelectedBarIdx(null);
       if (nextMode === "month") didAutoScrollMonthRef.current = "";
-      hydrateInstant(activeContext, nextMode, selectedDate, selectedYm, selectedYear);
+      hydrateInstant(activeContext, nextMode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
       setMode(nextMode);
     },
-    [activeContext, selectedDate, selectedYm, selectedYear, hydrateInstant]
+    [activeContext, selectedDate, selectedWeekEnd, selectedYm, selectedYear, hydrateInstant]
   );
 
   const handleSelectDate = useCallback(
     (nextDate: string) => {
       setScrubIdx(null);
-      hydrateInstant(activeContext, "day", nextDate, selectedYm, selectedYear);
+      hydrateInstant(activeContext, "day", nextDate, selectedWeekEnd, selectedYm, selectedYear);
       setSelectedDate(nextDate);
     },
-    [activeContext, selectedYm, selectedYear, hydrateInstant]
+    [activeContext, selectedWeekEnd, selectedYm, selectedYear, hydrateInstant]
+  );
+
+  const handleSelectWeekEnd = useCallback(
+    (nextWeekEnd: string) => {
+      setSelectedBarIdx(null);
+      hydrateInstant(activeContext, "week", selectedDate, nextWeekEnd, selectedYm, selectedYear);
+      setSelectedWeekEnd(nextWeekEnd);
+    },
+    [activeContext, selectedDate, selectedYm, selectedYear, hydrateInstant]
   );
 
   const handleSelectYm = useCallback(
     (nextYm: string) => {
       setSelectedBarIdx(null);
       didAutoScrollMonthRef.current = "";
-      hydrateInstant(activeContext, "month", selectedDate, nextYm, selectedYear);
+      hydrateInstant(activeContext, "month", selectedDate, selectedWeekEnd, nextYm, selectedYear);
       setSelectedYm(nextYm);
     },
-    [activeContext, selectedDate, selectedYear, hydrateInstant]
+    [activeContext, selectedDate, selectedWeekEnd, selectedYear, hydrateInstant]
   );
 
   const handleSelectYear = useCallback(
     (nextYear: number) => {
       setSelectedBarIdx(null);
-      hydrateInstant(activeContext, "year", selectedDate, selectedYm, nextYear);
+      hydrateInstant(activeContext, "year", selectedDate, selectedWeekEnd, selectedYm, nextYear);
       setSelectedYear(nextYear);
     },
-    [activeContext, selectedDate, selectedYm, hydrateInstant]
+    [activeContext, selectedDate, selectedWeekEnd, selectedYm, hydrateInstant]
   );
 
   const loadHistory = useCallback(
-    async (m: HistoryMode, d: string, ym: string, yr: number) => {
+    async (m: HistoryMode, d: string, weekEnd: string, ym: string, yr: number) => {
       const reqId = ++requestSeqRef.current;
-      const cacheKey = getHistoryCacheKey(activeContext, m, d, ym, yr);
+      const cacheKey = getHistoryCacheKey(activeContext, m, d, weekEnd, ym, yr);
       const mem = solarClient.readMemCache<HistoryPayload>(cacheKey);
       if (mem) {
         setData(mem);
@@ -682,7 +696,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
       }
       const fresh = await solarClient.getHistory(activeContext, {
         mode: m,
-        date: m === "day" ? d : undefined,
+        date: m === "day" ? d : m === "week" ? weekEnd : undefined,
         ym: m === "month" ? ym : undefined,
         year: m === "year" ? yr : undefined,
       });
@@ -697,15 +711,25 @@ export const HistoryScreen: React.FC = React.memo(() => {
   useEffect(() => {
     setScrubIdx(null);
     setSelectedBarIdx(null);
-    hydrateInstant(activeContext, mode, selectedDate, selectedYm, selectedYear);
-    loadHistory(mode, selectedDate, selectedYm, selectedYear);
-  }, [mode, selectedDate, selectedYm, selectedYear, activeContext, dataVersion, hydrateInstant, loadHistory]);
+    hydrateInstant(activeContext, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
+    loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
+  }, [
+    mode,
+    selectedDate,
+    selectedWeekEnd,
+    selectedYm,
+    selectedYear,
+    activeContext,
+    dataVersion,
+    hydrateInstant,
+    loadHistory,
+  ]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await loadHistory(mode, selectedDate, selectedYm, selectedYear);
+    await loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
     setRefreshing(false);
-  }, [mode, selectedDate, selectedYm, selectedYear, loadHistory]);
+  }, [mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear, loadHistory]);
 
   // 5-minute plot dimensions
   const chartW = Math.max(280, screenWidth - 38);
@@ -1002,11 +1026,11 @@ export const HistoryScreen: React.FC = React.memo(() => {
     (ymd?: string) => {
       if (!ymd) return;
       triggerHaptic("medium");
-      hydrateInstant(activeContext, "day", ymd, selectedYm, selectedYear);
+      hydrateInstant(activeContext, "day", ymd, selectedWeekEnd, selectedYm, selectedYear);
       setSelectedDate(ymd);
       setMode("day");
     },
-    [activeContext, selectedYm, selectedYear, hydrateInstant]
+    [activeContext, selectedWeekEnd, selectedYm, selectedYear, hydrateInstant]
   );
 
   // Auto-scroll Month horizontal bar strip to the latest date immediately upon open
@@ -1359,6 +1383,32 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
           {/* TAB 2-4: 7 DAYS / MONTH / YEAR BAR VIEWS */}
           <AnimatedSubTabPane visible={mode !== "day"}>
+            {mode === "week" && (
+              <View style={styles.dateStepper}>
+                <SpringPressable
+                  onPress={() => handleSelectWeekEnd(shiftYmdStr(selectedWeekEnd, -7))}
+                  style={styles.stepBtn}
+                >
+                  <ChevronLeft size={17} color="#0F172A" />
+                </SpringPressable>
+                <Text style={[styles.dateTitle, TABULAR_NUMS]}>
+                  {formatShortDateIN(shiftYmdStr(selectedWeekEnd, -6))} –{" "}
+                  {formatDateIN(selectedWeekEnd)}
+                </Text>
+                <SpringPressable
+                  onPress={() => {
+                    if (selectedWeekEnd >= todayYmd) return;
+                    const next = shiftYmdStr(selectedWeekEnd, 7);
+                    handleSelectWeekEnd(next > todayYmd ? todayYmd : next);
+                  }}
+                  disabled={selectedWeekEnd >= todayYmd}
+                  style={[styles.stepBtn, selectedWeekEnd >= todayYmd && { opacity: 0.28 }]}
+                >
+                  <ChevronRight size={17} color="#0F172A" />
+                </SpringPressable>
+              </View>
+            )}
+
             {mode === "month" && (
               <View style={styles.dateStepper}>
                 <SpringPressable

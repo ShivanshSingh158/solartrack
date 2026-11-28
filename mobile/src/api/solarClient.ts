@@ -1507,13 +1507,11 @@ class SolarApiClient {
         if (parsed.ok && res.ok && parsed.data) {
           this.setProtocol("v2");
           const subKey =
-            mode === "day"
+            mode === "day" || mode === "week"
               ? selectedYmd
               : mode === "month"
               ? selectedYm
-              : mode === "year"
-              ? String(selectedYear)
-              : "cur";
+              : String(selectedYear);
           const cacheKey = `history_${context}_${mode}_${subKey}`;
           await this.writeSwrCache(cacheKey, parsed.data);
           return parsed.data;
@@ -1700,7 +1698,15 @@ class SolarApiClient {
       }
 
       const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-      const last7 = daily.slice(-7);
+      const weekEndYmd = selectedYmd;
+      const [wy, wm, wd] = weekEndYmd.split("-").map((n) => parseInt(n, 10));
+      const weekStartDt = new Date(Date.UTC(wy, wm - 1, wd - 6, 12, 0, 0));
+      const weekStartYmd = `${weekStartDt.getUTCFullYear()}-${String(weekStartDt.getUTCMonth() + 1).padStart(
+        2,
+        "0"
+      )}-${String(weekStartDt.getUTCDate()).padStart(2, "0")}`;
+      const filteredWeek = daily.filter((d) => d.ymd >= weekStartYmd && d.ymd <= weekEndYmd);
+      const last7 = filteredWeek.length > 0 ? filteredWeek.slice(-7) : daily.slice(-7);
       const todayEnergy = ovRes?.data?.todayEnergy;
       const past7Days = last7.map((d) => {
         const dt = new Date(`${d.ymd}T12:00:00Z`);
@@ -1810,13 +1816,11 @@ class SolarApiClient {
       };
 
       const subKey =
-        mode === "day"
+        mode === "day" || mode === "week"
           ? selectedYmd
           : mode === "month"
           ? selectedYm
-          : mode === "year"
-          ? String(selectedYear)
-          : "cur";
+          : String(selectedYear);
       const cacheKey = `history_${context}_${mode}_${subKey}`;
       await this.writeSwrCache(cacheKey, payload);
       return payload;

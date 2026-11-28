@@ -912,15 +912,23 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
     }
   }
 
-  // 2. WEEK MODE: Real trailing 7 IST days ending today
+  // 2. WEEK MODE: Real 7 IST days ending on selected date (`dateParam` or today)
   const past7Days = [];
+  const weekEndYmd = safeMode === "week" ? selectedYmd : istClock.ymd;
   if (safeMode === "week" || safeMode === "day") {
     const neededMonths = new Set();
     const dates7 = [];
     for (let offset = -6; offset <= 0; offset++) {
-      const d = shiftISTYmd(offset);
-      dates7.push(d);
-      neededMonths.add(`${d.year}-${d.month}`);
+      const ymd = shiftYmdStr(weekEndYmd, offset);
+      const [yNum, mNum, dNum] = ymd.split("-").map((n) => parseInt(n, 10));
+      dates7.push({
+        ymd,
+        year: yNum,
+        month: mNum,
+        day: dNum,
+        shortLabel: `${IST_MONTH_SHORT[mNum - 1] || ""} ${String(dNum).padStart(2, "0")}`,
+      });
+      neededMonths.add(`${yNum}-${mNum}`);
     }
     const monthLookup = new Map();
     for (const ymKey of neededMonths) {
@@ -1022,12 +1030,12 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
       ? Math.min(130, Math.round((actualDayKwh / expectedDayKwh) * 100))
       : null;
 
-  const weekStartYmd = shiftISTYmd(-6).ymd;
+  const weekStartYmd = shiftYmdStr(weekEndYmd, -6);
   const attribution =
     safeMode === "day"
       ? summarizeAttribution(snapshots, targetPlants, (d) => d.ymd === selectedYmd)
       : safeMode === "week"
-      ? summarizeAttribution(snapshots, targetPlants, (d) => d.ymd >= weekStartYmd && d.ymd <= istClock.ymd)
+      ? summarizeAttribution(snapshots, targetPlants, (d) => d.ymd >= weekStartYmd && d.ymd <= weekEndYmd)
       : safeMode === "month"
       ? summarizeAttribution(snapshots, targetPlants, (d) => String(d.ymd).startsWith(targetYm))
       : summarizeAttribution(snapshots, targetPlants, (d) => String(d.ymd).startsWith(String(targetYear)));
