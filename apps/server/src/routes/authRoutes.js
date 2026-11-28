@@ -428,13 +428,15 @@ async function handleAuthRoutes(req, res, reqUrl) {
       if (accObj) {
         const session = validateSession(extractSessionToken(req));
         const profile = getProfileBySession(session);
-        linkAccountToProfile({
+        const updatedProfile = linkAccountToProfile({
           profileId: profile?.profileId,
           username: accObj.username,
           password,
           accountId: accObj.id,
           rememberMe: true,
         });
+        const profileAccounts = resolveAccountsForProfile(updatedProfile);
+        const allPlants = profileAccounts.flatMap((a) => a.plants || []);
         sendJson(res, 200, {
           errno: 0,
           message: "Account connected successfully",
@@ -443,6 +445,18 @@ async function handleAuthRoutes(req, res, reqUrl) {
             username: accObj.username,
             plants: accObj.plants,
             lastSync: accObj.lastSync,
+          },
+          user: {
+            profileId: updatedProfile?.profileId || null,
+            username: updatedProfile?.primaryUsername || accObj.username,
+            displayName: updatedProfile?.displayName || accObj.username,
+            plantName:
+              allPlants.length > 1
+                ? `Combined Fleet (${allPlants.length})`
+                : allPlants[0]?.plantName || "Rooftop Solar Plant",
+            stationID: allPlants[0]?.stationID || "",
+            accountsCount: profileAccounts.length,
+            plantCount: allPlants.length,
           },
         });
       } else {

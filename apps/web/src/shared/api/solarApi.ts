@@ -31,7 +31,20 @@ export const ApiService = {
     return data.accounts || [];
   },
 
-  async addAccount(username: string, password: string): Promise<{ errno: number; error?: string; account?: Account }> {
+  async addAccount(username: string, password: string): Promise<{
+    errno: number;
+    error?: string;
+    account?: Account;
+    user?: {
+      profileId?: string | null;
+      username?: string;
+      displayName?: string;
+      plantName?: string;
+      stationID?: string;
+      accountsCount?: number;
+      plantCount?: number;
+    };
+  }> {
     const res = await fetch('/api/accounts/add', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
