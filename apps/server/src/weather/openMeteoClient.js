@@ -104,11 +104,11 @@ function getWeatherCacheTtlMs(istParts = getISTDateParts(), dayTtlMin = 12) {
 /**
  * Fetch and parse JSON over HTTPS with timeout and 1 automatic retry.
  */
-async function httpGetJson(url, retries = 1) {
+async function httpGetJson(url, retries = 1, timeoutMs = 5000) {
   const attempt = () =>
     new Promise((resolve) => {
       const req = https
-        .get(url, { timeout: 8500 }, (res) => {
+        .get(url, { timeout: timeoutMs }, (res) => {
           let data = "";
           res.on("data", (chunk) => (data += chunk));
           res.on("end", () => {

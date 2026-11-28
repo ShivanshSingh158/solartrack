@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef } from "react";
-import { View, Text, StyleSheet, Animated, Easing, Platform } from "react-native";
+import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { View, Text, StyleSheet, Animated, Easing, LayoutChangeEvent, Platform } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { BlurView } from "expo-blur";
 import Svg, {
@@ -190,6 +190,23 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
     const cap = Math.max(0.5, maxCapacityKwp || 3);
     const ratio = isNightStage ? 0 : Math.min(1, Math.max(0, effectiveKw / cap));
     const markerPct = Math.max(2, Math.min(97, Math.round(ratio * 100)));
+    const [trackWidth, setTrackWidth] = useState(0);
+    const markerAnim = useRef(new Animated.Value(markerPct / 100)).current;
+
+    useEffect(() => {
+      Animated.spring(markerAnim, {
+        toValue: markerPct / 100,
+        stiffness: 210,
+        damping: 24,
+        mass: 0.9,
+        useNativeDriver: true,
+      }).start();
+    }, [markerPct, markerAnim]);
+
+    const handleTrackLayout = useCallback((e: LayoutChangeEvent) => {
+      const w = e.nativeEvent.layout.width;
+      if (w > 0) setTrackWidth(w);
+    }, []);
 
     // Native UI-thread animations across all 10 modes
     const rotateAnim = useRef(new Animated.Value(0)).current;
@@ -884,35 +901,81 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
           </View>
         </View>
 
-        {/* Website Spectrum Gradient Track */}
+        {/* Website Spectrum Gradient Track (smooth GPU-accelerated needle & mask spring) */}
         <View style={styles.spectrumSection}>
-          <View style={styles.trackContainer}>
-            <LinearGradient
-              colors={["#94A3B8", "#F59E0B", "#10B981"]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.spectrumBar}
-            />
-            <View
-              style={[
-                styles.trackDimMask,
-                {
-                  width: `${100 - markerPct}%`,
-                  backgroundColor: isDarkTheme
-                    ? "rgba(255, 255, 255, 0.14)"
-                    : "rgba(17, 24, 39, 0.10)",
-                },
-              ]}
-            />
-            <View
-              style={[
-                styles.markerDot,
-                {
-                  left: `${markerPct}%`,
-                  borderColor: sky.needleColor,
-                },
-              ]}
-            />
+          <View style={styles.trackContainer} onLayout={handleTrackLayout}>
+            <View style={styles.trackClip}>
+              <LinearGradient
+                colors={["#94A3B8", "#F59E0B", "#10B981"]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.spectrumBar}
+              />
+              {trackWidth > 0 ? (
+                <Animated.View
+                  style={[
+                    styles.trackDimMask,
+                    {
+                      left: 0,
+                      width: trackWidth,
+                      backgroundColor: isDarkTheme
+                        ? "rgba(255, 255, 255, 0.14)"
+                        : "rgba(17, 24, 39, 0.10)",
+                      transform: [
+                        {
+                          translateX: markerAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [0, trackWidth],
+                          }),
+                        },
+                      ],
+                    },
+                  ]}
+                />
+              ) : (
+                <View
+                  style={[
+                    styles.trackDimMask,
+                    {
+                      right: 0,
+                      width: `${100 - markerPct}%`,
+                      backgroundColor: isDarkTheme
+                        ? "rgba(255, 255, 255, 0.14)"
+                        : "rgba(17, 24, 39, 0.10)",
+                    },
+                  ]}
+                />
+              )}
+            </View>
+            {trackWidth > 0 ? (
+              <Animated.View
+                style={[
+                  styles.markerDot,
+                  {
+                    left: 0,
+                    borderColor: sky.needleColor,
+                    transform: [
+                      {
+                        translateX: markerAnim.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: [0, trackWidth],
+                        }),
+                      },
+                    ],
+                  },
+                ]}
+              />
+            ) : (
+              <View
+                style={[
+                  styles.markerDot,
+                  {
+                    left: `${markerPct}%`,
+                    borderColor: sky.needleColor,
+                  },
+                ]}
+              />
+            )}
           </View>
           <View style={styles.trackScaleRow}>
             <Text style={[styles.trackScaleText, TABULAR_NUMS, { color: sky.mutedColor }]}>
@@ -1244,6 +1307,13 @@ const styles = StyleSheet.create({
     position: "relative",
     justifyContent: "center",
   },
+  trackClip: {
+    width: "100%",
+    height: 7,
+    borderRadius: 4,
+    overflow: "hidden",
+    position: "relative",
+  },
   spectrumBar: {
     width: "100%",
     height: 7,
@@ -1251,11 +1321,8 @@ const styles = StyleSheet.create({
   },
   trackDimMask: {
     position: "absolute",
-    right: 0,
     top: 0,
     bottom: 0,
-    borderTopRightRadius: 4,
-    borderBottomRightRadius: 4,
   },
   markerDot: {
     position: "absolute",

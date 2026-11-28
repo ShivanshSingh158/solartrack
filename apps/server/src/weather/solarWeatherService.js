@@ -48,6 +48,31 @@ async function buildSolarWeatherPayload(
   const commissioningYmd =
     settings.commissioningDateOverride || resolved.commissioningYmd || "2026-10-28";
 
+  // Race heavy historical archive/31d backfill against a 1.2s soft budget so disk cache hits return
+  // in ~2ms while cold archive downloads finish asynchronously without stalling Home /v2/overview.
+  const softBudget = (promise, ms = 1200) =>
+    Promise.race([
+      promise.catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), ms)),
+    ]);
+
+  const backfillPromise = ensureHistoricalAtmosphereBackfill(
+    lat,
+    lon,
+    commissioningYmd,
+    false,
+    tilt,
+    azimuth
+  ).catch(() => null);
+  const annualPromise = fetchOrGetAnnualMonthlyBaseline(
+    lat,
+    lon,
+    false,
+    tilt,
+    azimuth,
+    physicsOverrides
+  ).catch(() => null);
+
   const [weather, annualBaseline] = await Promise.all([
     fetchOpenMeteoWeather(lat, lon, {
       force,
@@ -55,12 +80,8 @@ async function buildSolarWeatherPayload(
       azimuth,
       dayTtlMin: settings.weatherCacheTtlMin,
     }),
-    fetchOrGetAnnualMonthlyBaseline(lat, lon, false, tilt, azimuth, physicsOverrides).catch(
-      () => null
-    ),
-    ensureHistoricalAtmosphereBackfill(lat, lon, commissioningYmd, false, tilt, azimuth).catch(
-      () => null
-    ),
+    softBudget(annualPromise, 1200),
+    softBudget(backfillPromise, 1200),
   ]);
   if (!weather || !weather.current) {
     return { errno: 0, available: false, message: "Weather data currently unavailable" };

@@ -203,42 +203,80 @@ function resolvePlantEnergyTotals(plant, snap, settings, canonicalArg = null, op
     )
   );
   const yesterdayKwh = round2(canonical?.yesterday?.displayKwh ?? sum.generationYesterday ?? 0);
-  const monthKwh = round1(sum.hardwareMonthKwh ?? sum.generationMonth ?? canonical?.month?.physicalTotalKwh ?? 0);
-  const lifetimeKwh = round1(sum.hardwareTotalKwh ?? sum.generationTotal ?? canonical?.lifetime?.kwh ?? 0);
+  const hwMonth = sum.hardwareMonthKwh ?? sum.generationMonth ?? null;
+  const canMonth = Number(canonical?.month?.physicalTotalKwh);
+  const monthKwh = round1(
+    canonical?.month?.isEmonthAnchored && Number.isFinite(canMonth)
+      ? canMonth
+      : Math.max(Number(hwMonth ?? 0), Number.isFinite(canMonth) ? canMonth : 0)
+  );
+  const hwTotal = sum.hardwareTotalKwh ?? sum.generationTotal ?? null;
+  const canTotal = Number(canonical?.lifetime?.physicalTotalKwh ?? canonical?.lifetime?.confirmedKwh);
+  const lifetimeKwh = round1(
+    canonical?.lifetime?.isEtotalAnchored && Number.isFinite(canTotal)
+      ? canTotal
+      : Math.max(Number(hwTotal ?? 0), Number.isFinite(canTotal) ? canTotal : 0)
+  );
   return { canonical, todayKwh, yesterdayKwh, monthKwh, lifetimeKwh };
 }
 
 /**
- * Ensure snapshots exist and stay reasonably fresh in stationSyncState (sequentially to respect Waaree stagger).
+ * Ensure snapshots exist immediately via Stale-While-Revalidate: returns existing snapshots in ~0ms
+ * and refreshes stale entries asynchronously in the background, only blocking on cold empty stations or `force`.
  */
 async function ensureStationSnapshots(plants, { force = false } = {}) {
   const snapshots = new Map();
   const nowMs = Date.now();
+  const istClock = getISTClockSnapshot();
+  const isNight = istClock.minutesSinceMidnight < 340 || istClock.minutesSinceMidnight > 1110;
+  const freshWindowMs = isNight ? 5 * 60 * 1000 : 60 * 1000;
+  const blockingTasks = [];
+
   for (const p of plants) {
-    let entry = stationSyncState.get(p.stationId);
+    const entry = stationSyncState.get(p.stationId);
+    const hasSnap = Boolean(entry?.lastSnapshot);
     const syncedAtMs = entry?.lastSnapshot?.syncedAtIso
       ? Date.parse(entry.lastSnapshot.syncedAtIso)
       : 0;
     const ageMs = syncedAtMs > 0 ? nowMs - syncedAtMs : Infinity;
-    if (force || !entry?.lastSnapshot || ageMs > 35000) {
-      try {
-        const snap = await runSimultaneousSync(p.stationId, {
-          force,
-          trigger: force ? "mobile_pull" : "mobile_hydrate",
-          tokenOverride: p.token || null,
-        });
-        if (snap && snap.errno === 0) {
-          snapshots.set(p.stationId, snap);
-          continue;
-        }
-      } catch {
-        // Fall through to cached state
-      }
-      entry = stationSyncState.get(p.stationId);
-    }
-    if (entry?.lastSnapshot) {
+
+    if (hasSnap && !force) {
       snapshots.set(p.stationId, entry.lastSnapshot);
+      if (ageMs > freshWindowMs) {
+        runSimultaneousSync(p.stationId, {
+          force: false,
+          trigger: "mobile_swr",
+          tokenOverride: p.token || null,
+        }).catch(() => {});
+      }
+      continue;
     }
+
+    blockingTasks.push(
+      (async () => {
+        try {
+          const snap = await runSimultaneousSync(p.stationId, {
+            force,
+            trigger: force ? "mobile_pull" : "mobile_hydrate",
+            tokenOverride: p.token || null,
+          });
+          if (snap && snap.errno === 0) {
+            snapshots.set(p.stationId, snap);
+            return;
+          }
+        } catch {
+          // Fall through to cached state
+        }
+        const fallbackEntry = stationSyncState.get(p.stationId);
+        if (fallbackEntry?.lastSnapshot) {
+          snapshots.set(p.stationId, fallbackEntry.lastSnapshot);
+        }
+      })()
+    );
+  }
+
+  if (blockingTasks.length > 0) {
+    await Promise.allSettled(blockingTasks);
   }
   return snapshots;
 }
@@ -1170,13 +1208,15 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
       neededMonths.add(`${yNum}-${mNum}`);
     }
     const monthLookup = new Map();
-    for (const ymKey of neededMonths) {
-      const [yStr, mStr] = ymKey.split("-");
-      const perPlant = await Promise.all(
-        targetPlants.map((p) => resolveMonthDaysForStation(p, Number(yStr), Number(mStr), istClock))
-      );
-      monthLookup.set(ymKey, perPlant);
-    }
+    await Promise.all(
+      Array.from(neededMonths).map(async (ymKey) => {
+        const [yStr, mStr] = ymKey.split("-");
+        const perPlant = await Promise.all(
+          targetPlants.map((p) => resolveMonthDaysForStation(p, Number(yStr), Number(mStr), istClock))
+        );
+        monthLookup.set(ymKey, perPlant);
+      })
+    );
     const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     for (const d of dates7) {
       const dt = new Date(Date.UTC(d.year, d.month - 1, d.day, 12, 0, 0));
@@ -1363,7 +1403,8 @@ async function buildV2HealthPayload({ profile, selectedStationId }) {
   const sum = w.summary || {};
 
   // Try live WebSocket / cached electrical channels for this specific plant
-  let elec = w.realElectrical || getCachedDeviceRealAll();
+  const isStandbyWindow = istClock.minutesSinceMidnight < 370 || istClock.minutesSinceMidnight > 1080;
+  let elec = w.realElectrical || getCachedDeviceRealAll(w.realElectrical?.deviceID || null);
   let devInfo = null;
   if (activePlant.token && !isBackoffActive()) {
     try {
@@ -1374,14 +1415,14 @@ async function buildV2HealthPayload({ profile, selectedStationId }) {
         DEVICE_LIST_CACHE_TTL_MS
       );
       devInfo = devOut.device;
-      if (devInfo?.deviceID && !elec) {
-        elec = await fetchDeviceRealAllWebSocket(devInfo.deviceID, activePlant.token, 30000);
+      if (devInfo?.deviceID && !elec && !isStandbyWindow && w.isHardwareLive) {
+        elec = await fetchDeviceRealAllWebSocket(devInfo.deviceID, activePlant.token, 30000, 2200);
       }
     } catch {}
   }
 
   let alarms = Array.isArray(w.alarms?.alarms) ? w.alarms.alarms : [];
-  if (alarms.length === 0 && activePlant.token && !isBackoffActive()) {
+  if (!w.alarms && alarms.length === 0 && activePlant.token && !isBackoffActive()) {
     try {
       const al = await fetchWaareeAlarmsToday(activePlant.stationId, activePlant.token, devInfo?.deviceSN || "");
       alarms = Array.isArray(al?.alarms) ? al.alarms : [];

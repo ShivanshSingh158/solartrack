@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, TextInput } from "react-native";
+import { View, Text, StyleSheet, ScrollView, Alert, TextInput } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { Check, Lock, MapPin, Pencil, Search, Trash2, X } from "lucide-react-native";
@@ -23,7 +23,11 @@ import {
 } from "../services/solarNotifications";
 import { shareSolarSummaryCsv } from "../services/solarShareService";
 import { useAppLanguage } from "../context/LanguageContext";
-import { AppleSwitch, SpringPressable } from "../components/AppleMotion";
+import {
+  AppleSwitch,
+  configureNextEase,
+  SpringPressable,
+} from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { ShimmerHost, SkeletonBox } from "../components/SkeletonBox";
 import { SKY_LABELS_BY_LANG, localizeCleanLabel } from "../i18n/solarCopy";
@@ -78,9 +82,8 @@ const SectionLockBar: React.FC<SectionLockBarProps> = ({
         </View>
       ) : null}
     </View>
-    <TouchableOpacity
+    <SpringPressable
       onPress={isEditing ? onCancel : onEdit}
-      hitSlop={10}
       style={[styles.lockActionPill, isEditing && styles.lockActionPillCancel]}
     >
       {isEditing ? (
@@ -95,7 +98,7 @@ const SectionLockBar: React.FC<SectionLockBarProps> = ({
           <Text style={[styles.editActionText, { color: accentColor }]}>{editLabel}</Text>
         </>
       )}
-    </TouchableOpacity>
+    </SpringPressable>
   </View>
 );
 
@@ -107,10 +110,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     atmosphereMode,
     atmosphereOverride,
     dataVersion,
+    isForeground,
     setAtmosphereOverride,
     updateUserProfile,
     invalidateAndSyncAll,
     onLogout,
+    registerBackInterceptor,
   } = useSolarApp();
   const { lang, copy } = useAppLanguage();
   const isTabActive = useIsTabActive();
@@ -206,8 +211,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   }, [dataVersion, isTabActive]);
 
   const markSectionSaved = useCallback((sec: EditableSectionKey) => {
+    configureNextEase("snappy");
     setSavedSection(sec);
     setTimeout(() => {
+      configureNextEase("ease");
       setSavedSection((curr) => (curr === sec ? null : curr));
     }, 3500);
   }, []);
@@ -219,6 +226,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
       syncDraftsFromSettings(settings);
       setLocQuery("");
       setLocStatus(null);
+      configureNextEase("spring");
       setEditingSection(sec);
     },
     [settings, syncDraftsFromSettings]
@@ -228,8 +236,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     triggerHaptic("light");
     if (settings) syncDraftsFromSettings(settings);
     setLocStatus(null);
+    configureNextEase("spring");
     setEditingSection(null);
   }, [settings, syncDraftsFromSettings]);
+
+  useEffect(() => {
+    if (!isTabActive || editingSection === null) return;
+    return registerBackInterceptor(() => {
+      cancelEditSection();
+      return true;
+    });
+  }, [isTabActive, editingSection, registerBackInterceptor, cancelEditSection]);
 
   const commitPartialSettings = useCallback(
     async (sec: Exclude<EditableSectionKey, null>, partial: Partial<AppSettingsPayload>) => {
@@ -237,6 +254,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
       const updated = await solarClient.updateSettings(partial);
       setSavingSection(null);
       if (updated) {
+        configureNextEase("spring");
         setSettings(updated);
         syncDraftsFromSettings(updated);
         setEditingSection(null);
@@ -379,6 +397,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           return;
         }
         setAlertsEnabled(true);
+        configureNextEase("spring");
         triggerHaptic("success");
         const syncRes = await syncPushDeviceWithServer({
           lang,
@@ -400,6 +419,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           );
         }
       } else {
+        configureNextEase("spring");
         setAlertsEnabled(false);
         await disableSolarNotifications();
         setServerDevicesCount(0);
@@ -691,7 +711,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
         <LanguageSwitchPill compact />
       </View>
 
-      <ShimmerHost isDark={false} active={!settings && isTabActive}>
+      <ShimmerHost isDark={false} active={!settings && isTabActive && isForeground}>
           {/* Unified Top Summary Hero Card (mirrors live saved values immediately) */}
           <View style={styles.heroCard}>
             <View style={styles.heroTopRow}>
@@ -1310,14 +1330,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                         {ev.note ? localizeCleanLabel(ev.note, lang) : sc.washDefaultNote}
                       </Text>
                     </View>
-                    <TouchableOpacity
+                    <SpringPressable
                       onPress={() => handleDeleteWash(ev.ymd)}
                       disabled={cleaningLoading}
-                      hitSlop={10}
                       style={styles.deleteWashBtn}
                     >
                       <Trash2 size={15} color={palette.dangerColor} />
-                    </TouchableOpacity>
+                    </SpringPressable>
                   </View>
                 ))}
               </View>
@@ -1331,11 +1350,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
             <Text style={[styles.eyebrow, { marginBottom: 0 }]}>
               {sc.linkedCap} ({accounts.length || 1})
             </Text>
-            <TouchableOpacity onPress={handleTestConnections} disabled={testingConn}>
+            <SpringPressable onPress={handleTestConnections} disabled={testingConn}>
               <Text style={[styles.actionLink, { color: palette.accentColor }]}>
                 {testingConn ? sc.testing : sc.testConn}
               </Text>
-            </TouchableOpacity>
+            </SpringPressable>
           </View>
 
           <View style={{ marginTop: 8 }}>
@@ -1354,9 +1373,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                     </Text>
                   </View>
                   {accounts.length > 1 && (
-                    <TouchableOpacity onPress={() => handleUnlink(acc.id, acc.username)}>
+                    <SpringPressable onPress={() => handleUnlink(acc.id, acc.username)}>
                       <Text style={styles.unlinkText}>{sc.unlink}</Text>
-                    </TouchableOpacity>
+                    </SpringPressable>
                   )}
                 </View>
               ))
@@ -1472,7 +1491,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           ) : null}
 
           {alertsEnabled ? (
-            <TouchableOpacity
+            <SpringPressable
               onPress={handleTestNotification}
               disabled={sendingTestPush}
               style={styles.inlineLinkRow}
@@ -1481,7 +1500,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                 {sendingTestPush ? sc.sendingTest : sc.testNotif}
                 {serverDevicesCount > 0 ? ` (${serverDevicesCount})` : ""}
               </Text>
-            </TouchableOpacity>
+            </SpringPressable>
           ) : null}
 
           <View style={styles.alertHistoryBox}>
@@ -1568,7 +1587,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                 {otaInfo.updateId ? ` · #${otaInfo.updateId.slice(0, 6)}` : ""}
               </Text>
             </View>
-            <TouchableOpacity
+            <SpringPressable
               onPress={handleCheckUpdates}
               disabled={otaStatus === "checking" || otaStatus === "downloading"}
             >
@@ -1579,16 +1598,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                   ? "OK"
                   : sc.checkUpdates}
               </Text>
-            </TouchableOpacity>
+            </SpringPressable>
           </View>
           {otaMsg ? (
             <Text style={[styles.subCaption, { color: palette.positiveColor, marginTop: 6 }]}>
               {otaMsg}
             </Text>
           ) : null}
-          <TouchableOpacity onPress={handleShareCsv} style={styles.inlineLinkRow}>
+          <SpringPressable onPress={handleShareCsv} style={styles.inlineLinkRow}>
             <Text style={[styles.actionLink, { color: palette.accentColor }]}>{sc.exportCsv}</Text>
-          </TouchableOpacity>
+          </SpringPressable>
         </View>
 
         {/* Sign Out */}

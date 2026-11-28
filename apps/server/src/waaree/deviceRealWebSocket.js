@@ -120,7 +120,7 @@ function parseRealAllPayload(payload) {
  * @param {number} [maxAgeMs=30000]
  * @returns {Promise<object|null>}
  */
-async function fetchDeviceRealAllWebSocket(deviceID, token, maxAgeMs = 30000) {
+async function fetchDeviceRealAllWebSocket(deviceID, token, maxAgeMs = 30000, timeoutMs = 4500) {
   const key = String(deviceID || "default");
   const cachedEntry = deviceRealCache.get(key) || null;
   if (cachedEntry && Date.now() - cachedEntry.timestamp < maxAgeMs) {
@@ -130,6 +130,8 @@ async function fetchDeviceRealAllWebSocket(deviceID, token, maxAgeMs = 30000) {
   if (inFlightByDevice.has(key)) {
     return inFlightByDevice.get(key);
   }
+
+  const boundedTimeoutMs = Math.max(800, Math.min(8000, Number(timeoutMs) || 4500));
 
   const runPromise = new Promise((resolve) => {
     let settled = false;
@@ -199,7 +201,7 @@ async function fetchDeviceRealAllWebSocket(deviceID, token, maxAgeMs = 30000) {
             ws.close();
           } catch (_) {}
           finish(null);
-        }, 6000);
+        }, boundedTimeoutMs);
       };
 
       ws.onmessage = (event) => {

@@ -1,10 +1,10 @@
-import React from "react";
-import { Modal, View, Text, TouchableOpacity, StyleSheet, Platform } from "react-native";
-import { BlurView } from "expo-blur";
+import React, { useRef, useCallback } from "react";
+import { View, Text, StyleSheet } from "react-native";
 import { Check, Plus, X } from "lucide-react-native";
 import { LinkedPlantInfo } from "../api/solarClient";
 import { useAppLanguage } from "../context/LanguageContext";
 import { TABULAR_NUMS } from "../theme/solarTheme";
+import { AnimatedBottomSheet } from "./AnimatedBottomSheet";
 import { SpringPressable } from "./AppleMotion";
 
 interface ContextSwitcherModalProps {
@@ -21,10 +21,17 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
     const { copy } = useAppLanguage();
     const mc = copy.modals;
     const totalCap = plants.reduce((s, p) => s + (p.capacityKwp || 3.0), 0);
+    const pendingAddRef = useRef(false);
 
-    const sheetInner = (
-      <>
-        <View style={styles.grabber} />
+    const handleDismissed = useCallback(() => {
+      if (pendingAddRef.current) {
+        pendingAddRef.current = false;
+        onAddAccount();
+      }
+    }, [onAddAccount]);
+
+    return (
+      <AnimatedBottomSheet visible={visible} onClose={onClose} onDismissed={handleDismissed}>
         <View style={styles.header}>
           <Text style={styles.title}>{mc.selectSystem}</Text>
           <SpringPressable onPress={onClose} style={styles.closeBtn}>
@@ -87,62 +94,19 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
         <SpringPressable
           style={styles.addBtn}
           onPress={() => {
+            pendingAddRef.current = true;
             onClose();
-            setTimeout(() => onAddAccount(), 90);
           }}
         >
           <Plus size={16} color="#FFFFFF" />
           <Text style={styles.addBtnText}>{mc.linkIdBtn}</Text>
         </SpringPressable>
-      </>
-    );
-
-    return (
-      <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose}>
-          <View style={styles.sheetClip} onStartShouldSetResponder={() => true}>
-            {Platform.OS === "ios" ? (
-              <BlurView intensity={85} tint="light" style={styles.sheetBlur}>
-                {sheetInner}
-              </BlurView>
-            ) : (
-              <View style={styles.sheetBlur}>{sheetInner}</View>
-            )}
-          </View>
-        </TouchableOpacity>
-      </Modal>
+      </AnimatedBottomSheet>
     );
   }
 );
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.36)",
-    justifyContent: "flex-end",
-  },
-  sheetClip: {
-    borderTopLeftRadius: 30,
-    borderTopRightRadius: 30,
-    overflow: "hidden",
-    backgroundColor:
-      Platform.OS === "ios" ? "rgba(248, 250, 252, 0.90)" : "#F8FAFC",
-    borderTopWidth: 1,
-    borderColor: "#FFFFFF",
-  },
-  sheetBlur: {
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 34,
-  },
-  grabber: {
-    alignSelf: "center",
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: "rgba(17, 24, 39, 0.16)",
-    marginBottom: 14,
-  },
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
@@ -178,16 +142,11 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
   },
   rowSelected: {
-    backgroundColor: "rgba(17, 24, 39, 0.05)",
-  },
-  divider: {
-    height: StyleSheet.hairlineWidth,
-    marginLeft: 16,
-    backgroundColor: "rgba(17, 24, 39, 0.08)",
+    backgroundColor: "rgba(17, 24, 39, 0.04)",
   },
   rowText: {
     flex: 1,
-    marginRight: 8,
+    marginRight: 10,
   },
   rowTitle: {
     fontSize: 15,
@@ -200,20 +159,25 @@ const styles = StyleSheet.create({
     color: "#6B7280",
     marginTop: 2,
   },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 16,
+    backgroundColor: "rgba(17, 24, 39, 0.08)",
+  },
   addBtn: {
-    marginTop: 14,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
+    marginTop: 18,
     height: 50,
     borderRadius: 16,
     backgroundColor: "#111827",
-    gap: 7,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
   },
   addBtnText: {
-    fontSize: 14.5,
-    fontWeight: "600",
     color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "600",
     letterSpacing: -0.2,
   },
 });

@@ -2,7 +2,7 @@ const { PORT, API_HOST } = require("./config/env");
 const { hydrateStateFromUpstash, isUpstashEnabled } = require("./storage/upstashStore");
 const { ensureDefaultAccount } = require("./waaree/accountsStore");
 const { initWasmSigner } = require("./waaree/signer/waareeSigner");
-const { startSyncSchedulers } = require("./sync/syncCoordinator");
+const { hydrateSnapshotsFromDisk, startSyncSchedulers } = require("./sync/syncCoordinator");
 const { createAppServer } = require("./app");
 
 process.on("uncaughtException", (err) => {
@@ -19,6 +19,7 @@ process.on("unhandledRejection", (reason) => {
 async function bootstrapServer() {
   await hydrateStateFromUpstash();
   ensureDefaultAccount();
+  hydrateSnapshotsFromDisk();
   initWasmSigner().catch((err) =>
     console.warn("[Waaree Signer] WASM init fallback:", err.message)
   );

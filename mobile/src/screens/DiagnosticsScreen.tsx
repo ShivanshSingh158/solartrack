@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { View, Text, StyleSheet, ScrollView, RefreshControl, TouchableOpacity } from "react-native";
+import { Animated, View, Text, StyleSheet, ScrollView, RefreshControl } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { solarClient, HealthPayload } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useSolarApp } from "../context/SolarAppContext";
 import { useIsTabActive } from "../context/TabActiveContext";
-import { AppleSegmentedControl } from "../components/AppleMotion";
+import { AppleSegmentedControl, configureNextEase, SpringPressable } from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { RollingNumber } from "../components/RollingNumber";
 import { ShimmerHost, SkeletonBox } from "../components/SkeletonBox";
@@ -19,13 +19,53 @@ function formatDateInsideTextIN(val: string | null | undefined): string {
   return String(val).replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (_, y, m, d) => `${d}-${m}-${y}`);
 }
 
+const SyncDayBar: React.FC<{
+  color: string;
+  dimmed: boolean;
+  selected: boolean;
+  onPress: () => void;
+}> = React.memo(({ color, dimmed, selected, onPress }) => {
+  const pop = useRef(new Animated.Value(selected ? 1 : 0)).current;
+  useEffect(() => {
+    Animated.spring(pop, {
+      toValue: selected ? 1 : 0,
+      stiffness: 380,
+      damping: 22,
+      useNativeDriver: true,
+    }).start();
+  }, [selected, pop]);
+
+  return (
+    <SpringPressable onPress={onPress} scaleTo={0.88} haptic="light" style={{ flex: 1 }}>
+      <Animated.View
+        style={[
+          styles.syncBar,
+          {
+            backgroundColor: color,
+            opacity: dimmed ? 0.38 : 1,
+            transform: [
+              {
+                scaleY: pop.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [1, 1.24],
+                }),
+              },
+            ],
+          },
+        ]}
+      />
+    </SpringPressable>
+  );
+});
+
 export const DiagnosticsScreen: React.FC = React.memo(() => {
-  const { user, atmosphereMode, activeContext, dataVersion } = useSolarApp();
+  const { user, overview, atmosphereMode, activeContext, dataVersion, isForeground } = useSolarApp();
   const isTabActive = useIsTabActive();
   const { lang, copy } = useAppLanguage();
   const hc = copy.health;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
   const insets = useSafeAreaInsets();
+  const hasOverview = Boolean(overview);
 
   const initialSid =
     activeContext && activeContext !== "combined" ? activeContext : user.stationId || "";
@@ -34,27 +74,39 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
     solarClient.readMemCache<HealthPayload>(`health_${initialSid || "primary"}`)
   );
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<boolean>(false);
   const [selectedDayIdx, setSelectedDayIdx] = useState<number | null>(null);
   const requestSeqRef = useRef<number>(0);
+  const dataRef = useRef<HealthPayload | null>(data);
+  dataRef.current = data;
+  const prevTabActiveRef = useRef<boolean>(isTabActive);
 
   const fetchHealth = useCallback(async (sid: string) => {
     const reqId = ++requestSeqRef.current;
+    setLoadError(false);
     const key = `health_${sid || "primary"}`;
     const mem = solarClient.readMemCache<HealthPayload>(key);
+    let hasLocal = Boolean(mem);
     if (mem) {
       setData(mem);
     } else {
       const cached = await solarClient.readSwrCache<HealthPayload>(key);
       if (requestSeqRef.current !== reqId) return;
-      if (cached) setData(cached);
+      if (cached) {
+        hasLocal = true;
+        setData(cached);
+      }
     }
     const fresh = await solarClient.getHealth(sid || undefined);
     if (requestSeqRef.current !== reqId) return;
     if (fresh) {
+      setLoadError(false);
       setData(fresh);
       if (fresh.selectedStationId && !sid) {
         setSelectedStationId(fresh.selectedStationId);
       }
+    } else if (!hasLocal && !dataRef.current) {
+      setLoadError(true);
     }
   }, []);
 
@@ -72,8 +124,18 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
   }, [activeContext, selectedStationId, handleSelectStation]);
 
   useEffect(() => {
-    fetchHealth(selectedStationId);
-  }, [selectedStationId, dataVersion, fetchHealth]);
+    if (hasOverview || isTabActive) {
+      fetchHealth(selectedStationId);
+    }
+  }, [selectedStationId, dataVersion, hasOverview, isTabActive, fetchHealth]);
+
+  useEffect(() => {
+    const justFocused = isTabActive && !prevTabActiveRef.current;
+    prevTabActiveRef.current = isTabActive;
+    if (justFocused && (!dataRef.current || loadError)) {
+      fetchHealth(selectedStationId);
+    }
+  }, [isTabActive, loadError, selectedStationId, fetchHealth]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -142,7 +204,22 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
         </View>
       )}
 
-      <ShimmerHost isDark={false} active={isHydrating && isTabActive}>
+      {isHydrating && loadError ? (
+        <View style={styles.retryCard}>
+          <Text style={styles.retryHintText}>{copy.common.loadFailedHint}</Text>
+          <SpringPressable
+            onPress={() => {
+              triggerHaptic("light");
+              fetchHealth(selectedStationId);
+            }}
+            style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
+          >
+            <Text style={styles.retryPillText}>{copy.common.tapToRetry}</Text>
+          </SpringPressable>
+        </View>
+      ) : null}
+
+      <ShimmerHost isDark={false} active={isHydrating && !loadError && isTabActive && isForeground}>
           {/* Unified White Hero Inverter Stage */}
           <View style={styles.heroCard}>
             <View style={styles.heroTopRow}>
@@ -576,20 +653,15 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
             ) : (
               <View style={styles.syncStrip}>
                 {(data.sync14Days || []).map((d, i) => (
-                  <TouchableOpacity
+                  <SyncDayBar
                     key={d.ymd}
-                    activeOpacity={0.75}
+                    color={syncColor(d.status)}
+                    dimmed={selectedDayIdx !== null && selectedDayIdx !== i}
+                    selected={selectedDayIdx === i}
                     onPress={() => {
-                      triggerHaptic("light");
-                      setSelectedDayIdx(i);
+                      configureNextEase("snappy");
+                      setSelectedDayIdx((prev) => (prev === i ? null : i));
                     }}
-                    style={[
-                      styles.syncBar,
-                      {
-                        backgroundColor: syncColor(d.status),
-                        opacity: selectedDayIdx === null || selectedDayIdx === i ? 1 : 0.4,
-                      },
-                    ]}
                   />
                 ))}
               </View>
@@ -713,4 +785,20 @@ const styles = StyleSheet.create({
   alarmRow: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   alarmTitle: { fontSize: 13.5, fontWeight: "600", color: "#0F172A" },
   alarmTime: { fontSize: 11.5, color: "#64748B", marginTop: 2 },
+  retryCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 14,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.08)",
+    marginBottom: 12,
+    gap: 10,
+  },
+  retryHintText: { flex: 1, fontSize: 12.5, fontWeight: "600", color: "#64748B" },
+  retryPillBtn: { paddingHorizontal: 13, paddingVertical: 6.5, borderRadius: 999 },
+  retryPillText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
 });

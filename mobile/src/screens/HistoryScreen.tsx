@@ -33,6 +33,7 @@ import { useIsTabActive } from "../context/TabActiveContext";
 import {
   AnimatedSubTabPane,
   AppleSegmentedControl,
+  configureNextEase,
   SpringPressable,
 } from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
@@ -773,6 +774,7 @@ const HistoryBarColumn = React.memo<{
   idx: number;
   maxBarValue: number;
   barWidth: number;
+  revealKey: string;
   isMonthScroll: boolean;
   isBest: boolean;
   isSelected: boolean;
@@ -785,6 +787,7 @@ const HistoryBarColumn = React.memo<{
     idx,
     maxBarValue,
     barWidth,
+    revealKey,
     isMonthScroll,
     isBest,
     isSelected,
@@ -798,6 +801,7 @@ const HistoryBarColumn = React.memo<{
           ? 0.045
           : 0.025
         : Math.max(0.07, Math.min(1, item.value / maxBarValue));
+    const targetH = Math.max(4, Math.round(frac * 124));
     const gradColors = getSolarBarColors({
       value: item.value,
       maxVal: maxBarValue,
@@ -807,8 +811,70 @@ const HistoryBarColumn = React.memo<{
     });
     const highlightCol = isSelected || (item.isToday && !isMonthScroll);
 
+    const growAnim = useRef(new Animated.Value(0)).current;
+    const pressScale = useRef(new Animated.Value(1)).current;
+    const selectAnim = useRef(new Animated.Value(isSelected ? 1 : 0)).current;
+
+    useEffect(() => {
+      growAnim.stopAnimation();
+      growAnim.setValue(0.04);
+      const anim = Animated.sequence([
+        Animated.delay(Math.min(idx, 12) * 16),
+        Animated.spring(growAnim, {
+          toValue: 1,
+          stiffness: 250,
+          damping: 23,
+          mass: 0.85,
+          useNativeDriver: true,
+        }),
+      ]);
+      anim.start();
+      return () => anim.stop();
+    }, [revealKey, idx, growAnim]);
+
+    useEffect(() => {
+      Animated.spring(selectAnim, {
+        toValue: isSelected ? 1 : 0,
+        stiffness: 400,
+        damping: 22,
+        useNativeDriver: true,
+      }).start();
+    }, [isSelected, selectAnim]);
+
+    const handleIn = useCallback(() => {
+      Animated.spring(pressScale, {
+        toValue: 0.92,
+        stiffness: 520,
+        damping: 26,
+        useNativeDriver: true,
+      }).start();
+    }, [pressScale]);
+
+    const handleOut = useCallback(() => {
+      Animated.spring(pressScale, {
+        toValue: 1,
+        stiffness: 420,
+        damping: 20,
+        useNativeDriver: true,
+      }).start();
+    }, [pressScale]);
+
+    const barShiftY = growAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [targetH / 2, 0],
+    });
+    const combinedScale = Animated.multiply(
+      pressScale,
+      selectAnim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [1, 1.045],
+      })
+    );
+
     return (
       <Pressable
+        onPressIn={handleIn}
+        onPressOut={handleOut}
         onPress={() => onTap(idx)}
         onLongPress={() => item.ymd && onHoldDay(item.ymd)}
         delayLongPress={260}
@@ -820,74 +886,81 @@ const HistoryBarColumn = React.memo<{
           isSelected && styles.barColSelected,
         ]}
       >
-        <View style={styles.barTopSlot}>
-          {showTopValue ? (
-            <Text
-              style={[
-                styles.barTopVal,
-                TABULAR_NUMS,
-                isBest && styles.barTopValBest,
-                isSelected && styles.barTopValSelected,
-              ]}
-              numberOfLines={1}
-            >
-              {formatCompactKwh(item.value)}
-            </Text>
-          ) : null}
-        </View>
+        <Animated.View style={{ alignItems: "center", width: "100%", transform: [{ scale: combinedScale }] }}>
+          <View style={styles.barTopSlot}>
+            {showTopValue ? (
+              <Text
+                style={[
+                  styles.barTopVal,
+                  TABULAR_NUMS,
+                  isBest && styles.barTopValBest,
+                  isSelected && styles.barTopValSelected,
+                ]}
+                numberOfLines={1}
+              >
+                {formatCompactKwh(item.value)}
+              </Text>
+            ) : null}
+          </View>
 
-        <View
-          style={[
-            styles.barTrack,
-            {
-              width: barWidth,
-              borderRadius: 999,
-            },
-          ]}
-        >
-          <LinearGradient
-            colors={gradColors}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0, y: 1 }}
+          <View
             style={[
-              styles.barFill,
+              styles.barTrack,
               {
-                height: Math.max(4, Math.round(frac * 124)),
+                width: barWidth,
                 borderRadius: 999,
               },
             ]}
-          />
-        </View>
+          >
+            <Animated.View
+              style={{
+                width: barWidth,
+                height: targetH,
+                borderRadius: 999,
+                overflow: "hidden",
+                transform: [{ translateY: barShiftY }, { scaleY: growAnim }],
+              }}
+            >
+              <LinearGradient
+                colors={gradColors}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 0, y: 1 }}
+                style={{ width: "100%", height: "100%", borderRadius: 999 }}
+              />
+            </Animated.View>
+          </View>
 
-        <Text
-          style={[
-            styles.barLabel,
-            TABULAR_NUMS,
-            (isSelected || item.isToday) && styles.barLabelActive,
-          ]}
-          numberOfLines={1}
-        >
-          {item.topLabel}
-        </Text>
-        {item.bottomLabel ? (
           <Text
             style={[
-              styles.barSubDate,
+              styles.barLabel,
               TABULAR_NUMS,
               (isSelected || item.isToday) && styles.barLabelActive,
             ]}
             numberOfLines={1}
           >
-            {item.bottomLabel}
+            {item.topLabel}
           </Text>
-        ) : null}
+          {item.bottomLabel ? (
+            <Text
+              style={[
+                styles.barSubDate,
+                TABULAR_NUMS,
+                (isSelected || item.isToday) && styles.barLabelActive,
+              ]}
+              numberOfLines={1}
+            >
+              {item.bottomLabel}
+            </Text>
+          ) : null}
+        </Animated.View>
       </Pressable>
     );
   }
 );
 
 export const HistoryScreen: React.FC = React.memo(() => {
-  const { user, activeContext, atmosphereMode, overview, dataVersion } = useSolarApp();
+  const { user, activeContext, atmosphereMode, overview, dataVersion, isForeground, registerBackInterceptor } =
+    useSolarApp();
   const isTabActive = useIsTabActive();
   const { lang, copy } = useAppLanguage();
   const hc = copy.history;
@@ -930,6 +1003,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
     solarClient.readMemCache<HistoryPayload>(initialCacheKey)
   );
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<boolean>(false);
   const [scrubIdx, setScrubIdx] = useState<number | null>(null);
   const [comparePlants, setComparePlants] = useState<boolean>(false);
   const [showDcOverlay, setShowDcOverlay] = useState<boolean>(false);
@@ -937,6 +1011,8 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const [selectedBarIdx, setSelectedBarIdx] = useState<number | null>(null);
 
   const requestSeqRef = useRef<number>(0);
+  const prevTabActiveRef = useRef<boolean>(isTabActive);
+  const hasOverview = Boolean(overview);
   const monthScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const didAutoScrollMonthRef = useRef<string>("");
   const [nowMinuteOfDay, setNowMinuteOfDay] = useState<number>(() => todayParts.minuteOfDay);
@@ -1021,14 +1097,19 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const loadHistory = useCallback(
     async (m: HistoryMode, d: string, weekEnd: string, ym: string, yr: number) => {
       const reqId = ++requestSeqRef.current;
+      setLoadError(false);
       const cacheKey = getHistoryCacheKey(activeContext, m, d, weekEnd, ym, yr);
       const mem = solarClient.readMemCache<HistoryPayload>(cacheKey);
+      let hasLocal = Boolean(mem);
       if (mem) {
         setData(mem);
       } else {
         const cached = await solarClient.readSwrCache<HistoryPayload>(cacheKey);
         if (requestSeqRef.current !== reqId) return;
-        if (cached) setData(cached);
+        if (cached) {
+          hasLocal = true;
+          setData(cached);
+        }
       }
       const fresh = await solarClient.getHistory(activeContext, {
         mode: m,
@@ -1043,7 +1124,10 @@ export const HistoryScreen: React.FC = React.memo(() => {
           const lastYmd = fresh.past7Days?.[fresh.past7Days.length - 1]?.ymd;
           if (lastYmd && lastYmd !== weekEnd) return;
         }
+        setLoadError(false);
         setData(fresh);
+      } else if (!hasLocal && !dataRef.current) {
+        setLoadError(true);
       }
     },
     [activeContext, getHistoryCacheKey]
@@ -1053,7 +1137,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
     setScrubIdx(null);
     setSelectedBarIdx(null);
     hydrateInstant(activeContext, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
-    loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
+    if (hasOverview || isTabActive) {
+      loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
+    }
   }, [
     mode,
     selectedDate,
@@ -1062,9 +1148,19 @@ export const HistoryScreen: React.FC = React.memo(() => {
     selectedYear,
     activeContext,
     dataVersion,
+    hasOverview,
+    isTabActive,
     hydrateInstant,
     loadHistory,
   ]);
+
+  useEffect(() => {
+    const justFocused = isTabActive && !prevTabActiveRef.current;
+    prevTabActiveRef.current = isTabActive;
+    if (justFocused && (!dataRef.current || loadError)) {
+      loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
+    }
+  }, [isTabActive, loadError, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear, loadHistory]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -1437,8 +1533,20 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
   const handleTapBar = useCallback((idx: number) => {
     triggerHaptic("light");
+    configureNextEase("snappy");
     setSelectedBarIdx((prev) => (prev === idx ? null : idx));
   }, []);
+
+  useEffect(() => {
+    if (!isTabActive || (scrubIdx === null && selectedBarIdx === null)) return;
+    return registerBackInterceptor(() => {
+      configureNextEase("snappy");
+      lastScrubIdxRef.current = null;
+      setScrubIdx(null);
+      setSelectedBarIdx(null);
+      return true;
+    });
+  }, [isTabActive, scrubIdx, selectedBarIdx, registerBackInterceptor]);
 
   const handleHoldBarDay = useCallback(
     (ymd?: string) => {
@@ -1511,7 +1619,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
         />
       </View>
 
-      <ShimmerHost isDark={false} active={isHydrating && isTabActive}>
+      <ShimmerHost isDark={false} active={isHydrating && !loadError && isTabActive && isForeground}>
           {/* TAB 1: DAY 5-MINUTE TELEMETRY */}
           <AnimatedSubTabPane visible={mode === "day"}>
             <View style={styles.dateStepper}>
@@ -1635,9 +1743,24 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
               {/* Two-Layer Memoized Chart (static spline + lightweight crosshair overlay) */}
               {isHydrating ? (
-                <View style={styles.chartSkeletonWrap}>
-                  <SkeletonBox width="100%" height={182} borderRadius={14} />
-                </View>
+                loadError ? (
+                  <View style={styles.retryBox}>
+                    <Text style={styles.retryHintText}>{copy.common.loadFailedHint}</Text>
+                    <SpringPressable
+                      onPress={() => {
+                        triggerHaptic("light");
+                        loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
+                      }}
+                      style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
+                    >
+                      <Text style={styles.retryPillText}>{copy.common.tapToRetry}</Text>
+                    </SpringPressable>
+                  </View>
+                ) : (
+                  <View style={styles.chartSkeletonWrap}>
+                    <SkeletonBox width="100%" height={182} borderRadius={14} />
+                  </View>
+                )
               ) : (
                 <View style={{ width: chartW, height: chartH }} {...panResponder.panHandlers}>
                   <DayCurveStaticSvg
@@ -1663,7 +1786,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     <LiveSunBeacon
                       sun={curveGeometry.sunInfo}
                       dimmed={isScrubbing}
-                      active={isTabActive && !isScrubbing}
+                      active={isTabActive && !isScrubbing && isForeground}
                     />
                   ) : null}
                   <DayScrubOverlaySvg
@@ -1676,6 +1799,34 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     showDcOverlay={showDcOverlay}
                     showPrevDayOverlay={showPrevDayOverlay}
                   />
+                  {isScrubbing && activePoint ? (() => {
+                    const pillW = 148;
+                    const pillLeft = Math.max(6, Math.min(chartW - pillW - 6, activePoint.x - pillW / 2));
+                    const anchorY = activePoint.actY ?? activePoint.expY;
+                    const pillTop = Math.max(4, Math.min(baselineY - 48, anchorY - 48));
+                    return (
+                      <View
+                        pointerEvents="none"
+                        style={[
+                          styles.scrubFloatPill,
+                          { width: pillW, left: pillLeft, top: pillTop },
+                        ]}
+                      >
+                        <Text style={[styles.scrubFloatTime, TABULAR_NUMS]} numberOfLines={1}>
+                          {formatClock12h(activePoint.time)}
+                        </Text>
+                        <Text style={[styles.scrubFloatVals, TABULAR_NUMS]} numberOfLines={1}>
+                          <Text style={{ color: "#059669" }}>
+                            {activePoint.actualKw != null ? `${activePoint.actualKw.toFixed(2)} kW` : "--"}
+                          </Text>
+                          {" · "}
+                          <Text style={{ color: "#D97706" }}>
+                            ~{activePoint.expectedKw.toFixed(2)}
+                          </Text>
+                        </Text>
+                      </View>
+                    );
+                  })() : null}
                 </View>
               )}
 
@@ -1694,7 +1845,10 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
                 <View style={styles.overlayToggles}>
                   <SpringPressable
-                    onPress={() => setShowDcOverlay((v) => !v)}
+                    onPress={() => {
+                      configureNextEase("snappy");
+                      setShowDcOverlay((v) => !v);
+                    }}
                     style={[
                       styles.togglePill,
                       showDcOverlay && styles.togglePillIndigo,
@@ -1713,7 +1867,10 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   </SpringPressable>
 
                   <SpringPressable
-                    onPress={() => setShowPrevDayOverlay((v) => !v)}
+                    onPress={() => {
+                      configureNextEase("snappy");
+                      setShowPrevDayOverlay((v) => !v);
+                    }}
                     style={[
                       styles.togglePill,
                       showPrevDayOverlay && styles.togglePillSlate,
@@ -1733,7 +1890,10 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
                   {data?.isCombined && (data.plants?.length || 0) > 1 ? (
                     <SpringPressable
-                      onPress={() => setComparePlants((v) => !v)}
+                      onPress={() => {
+                        configureNextEase("snappy");
+                        setComparePlants((v) => !v);
+                      }}
                       style={[styles.togglePill, comparePlants && styles.togglePillEmerald]}
                     >
                       <Text
@@ -1900,25 +2060,56 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   )}
                 </View>
 
-                {selectedBarIdx != null && activeBars[selectedBarIdx] ? (
-                  <Pressable
-                    onPress={() => setSelectedBarIdx(null)}
-                    style={styles.selectedBarChip}
-                  >
-                    <Text style={[styles.barInspectText, TABULAR_NUMS]} numberOfLines={1}>
-                      {activeBars[selectedBarIdx].subLabel} ·{" "}
-                      {activeBars[selectedBarIdx].value.toFixed(1)} kWh
-                    </Text>
-                  </Pressable>
-                ) : null}
+                {selectedBarIdx != null && activeBars[selectedBarIdx] ? (() => {
+                  const selBar = activeBars[selectedBarIdx];
+                  const tariff = overview?.energy?.tariffPerKwh ?? 7.35;
+                  const savedInr = Math.round(selBar.value * tariff);
+                  const pctVsAvg =
+                    periodStats.avgKwh > 0.2
+                      ? Math.round(((selBar.value - periodStats.avgKwh) / periodStats.avgKwh) * 100)
+                      : null;
+                  const pctLabel =
+                    pctVsAvg != null
+                      ? ` · ${pctVsAvg >= 0 ? "+" : ""}${pctVsAvg}% ${hc.vsAvgWord}`
+                      : "";
+                  return (
+                    <SpringPressable
+                      onPress={() => {
+                        configureNextEase("snappy");
+                        setSelectedBarIdx(null);
+                      }}
+                      style={styles.selectedBarChip}
+                    >
+                      <Text style={[styles.barInspectText, TABULAR_NUMS]} numberOfLines={1}>
+                        {selBar.subLabel} · {selBar.value.toFixed(1)} kWh · ₹{savedInr.toLocaleString("en-IN")}
+                        {pctLabel}
+                      </Text>
+                    </SpringPressable>
+                  );
+                })() : null}
               </View>
 
               {isHydrating ? (
-                <View style={styles.barsFit}>
-                  {Array.from({ length: 7 }).map((_, i) => (
-                    <SkeletonBox key={i} width={16} height={116} borderRadius={8} />
-                  ))}
-                </View>
+                loadError ? (
+                  <View style={styles.retryBox}>
+                    <Text style={styles.retryHintText}>{copy.common.loadFailedHint}</Text>
+                    <SpringPressable
+                      onPress={() => {
+                        triggerHaptic("light");
+                        loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
+                      }}
+                      style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
+                    >
+                      <Text style={styles.retryPillText}>{copy.common.tapToRetry}</Text>
+                    </SpringPressable>
+                  </View>
+                ) : (
+                  <View style={styles.barsFit}>
+                    {Array.from({ length: 7 }).map((_, i) => (
+                      <SkeletonBox key={i} width={16} height={116} borderRadius={8} />
+                    ))}
+                  </View>
+                )
               ) : (
                 <View style={styles.barStageRow}>
                   <View style={[styles.barYAxis, { marginBottom: axisBottomOffset }]}>
@@ -1980,6 +2171,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
                             idx={idx}
                             maxBarValue={maxBarValue}
                             barWidth={barWidth}
+                            revealKey={`${activeContext}_${mode}_${selectedWeekEnd}_${selectedYm}_${selectedYear}`}
                             isMonthScroll={mode === "month"}
                             isBest={isBest}
                             isSelected={isSelected}
@@ -2213,6 +2405,29 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 14,
   },
+  retryBox: {
+    minHeight: 182,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 20,
+    gap: 10,
+  },
+  retryHintText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#64748B",
+    textAlign: "center",
+  },
+  retryPillBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 999,
+  },
+  retryPillText: {
+    color: "#FFFFFF",
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
   sunBeaconWrap: {
     position: "absolute",
     width: 36,
@@ -2395,8 +2610,35 @@ const styles = StyleSheet.create({
     borderRadius: 99,
     paddingHorizontal: 10,
     paddingVertical: 4,
+    maxWidth: "62%",
   },
-  barInspectText: { fontSize: 11.5, fontWeight: "700", color: "#B45309" },
+  barInspectText: { fontSize: 11, fontWeight: "700", color: "#B45309" },
+  scrubFloatPill: {
+    position: "absolute",
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 11,
+    backgroundColor: "rgba(255, 255, 255, 0.96)",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.10)",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    elevation: 4,
+    alignItems: "center",
+  },
+  scrubFloatTime: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#64748B",
+  },
+  scrubFloatVals: {
+    fontSize: 11.5,
+    fontWeight: "800",
+    color: "#0F172A",
+    marginTop: 1,
+  },
   barStageRow: {
     flexDirection: "row",
     alignItems: "flex-end",

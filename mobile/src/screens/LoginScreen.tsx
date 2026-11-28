@@ -32,7 +32,7 @@ import { openInAppBrowser } from "../services/solarShareService";
 import { APPLE_OFFWHITE_LOGIN_PALETTE, TABULAR_NUMS } from "../theme/solarTheme";
 import { useAppLanguage } from "../context/LanguageContext";
 import { AtmosphericBackground } from "../components/AtmosphericBackground";
-import { AppleSwitch, FadeSlideIn, SpringPressable } from "../components/AppleMotion";
+import { AppleSwitch, configureNextEase, FadeSlideIn, SpringPressable } from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { RollingNumber } from "../components/RollingNumber";
 
@@ -43,30 +43,40 @@ interface LoginScreenProps {
 const SolarBrandEmblem: React.FC = React.memo(() => (
   <View style={styles.emblemOuter}>
     <LinearGradient
-      colors={["#FFFFFF", "#FEFCE8", "#ECFDF5"]}
-      start={{ x: 0, y: 0 }}
-      end={{ x: 1, y: 1 }}
+      colors={["#FFFBEB", "#F6F6F3", "#ECFDF5"]}
+      start={{ x: 0.2, y: 0 }}
+      end={{ x: 0.8, y: 1 }}
       style={styles.emblemFill}
     >
-      <Svg width={30} height={30} viewBox="0 0 28 28" fill="none">
+      <Svg width={40} height={40} viewBox="0 0 36 36" fill="none">
         <Defs>
-          <SvgGrad id="sunMark" x1="0" y1="0" x2="1" y2="1">
-            <Stop offset="0%" stopColor="#F59E0B" />
+          <SvgGrad id="sunMark" x1="0.2" y1="0" x2="0.8" y2="1">
+            <Stop offset="0%" stopColor="#FBBF24" />
             <Stop offset="100%" stopColor="#D97706" />
           </SvgGrad>
+          <SvgGrad id="horizonWing" x1="0" y1="0" x2="1" y2="0.5">
+            <Stop offset="0%" stopColor="#022C22" />
+            <Stop offset="50%" stopColor="#064E3B" />
+            <Stop offset="100%" stopColor="#022C22" />
+          </SvgGrad>
         </Defs>
-        <Circle cx="14" cy="13.5" r="5" fill="url(#sunMark)" />
+        {/* Three crisp Option-2 capsule rays */}
         <Path
-          d="M4.5 20.5C7.2 18.2 10.4 17 14 17C17.6 17 20.8 18.2 23.5 20.5"
-          stroke="#0F172A"
-          strokeWidth="2"
+          d="M18 4.4V7.8M9.3 8.1L11.6 10.4M26.7 8.1L24.4 10.4"
+          stroke="#E5920A"
+          strokeWidth="2.4"
           strokeLinecap="round"
         />
+        {/* Golden-amber rising sun orb clipped cleanly above horizon */}
+        <Circle cx="18" cy="20.2" r="7.4" fill="url(#sunMark)" />
+        {/* Crisp emerald highlight lip + dark emerald horizon wing */}
         <Path
-          d="M14 3.5V5.5M6.9 6.4L8.3 7.8M21.1 6.4L19.7 7.8"
-          stroke="#D97706"
-          strokeWidth="1.9"
-          strokeLinecap="round"
+          d="M5.4 26.8C12.2 21.8 23.8 21.8 30.6 26.8C24.4 24.4 11.6 24.4 5.4 26.8Z"
+          fill="#10B981"
+        />
+        <Path
+          d="M5.4 27.1C12.2 22.8 23.8 22.8 30.6 27.1C24.2 25.1 11.8 25.1 5.4 27.1Z"
+          fill="url(#horizonWing)"
         />
       </Svg>
     </LinearGradient>
@@ -155,9 +165,9 @@ const SecondAccountCard: React.FC<SecondAccountCardProps> = React.memo(
             {title ? <Text style={styles.secondCardTitle}>{title}</Text> : null}
           </View>
           {onCancel && cancelLabel ? (
-            <TouchableOpacity onPress={onCancel} hitSlop={8}>
+            <SpringPressable onPress={onCancel}>
               <Text style={styles.cancelSecondText}>{cancelLabel}</Text>
-            </TouchableOpacity>
+            </SpringPressable>
           ) : null}
         </View>
       )}
@@ -307,6 +317,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
     showSecondId && (secondUsername.trim().length > 0 || secondPassword.trim().length > 0);
 
   const handleToggleSecondId = useCallback(() => {
+    configureNextEase("spring");
     setError(null);
     setShowSecondId((prev) => {
       if (prev) {
@@ -869,6 +880,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
                 {savedQuick ? (
                   <SpringPressable
                     onPress={() => {
+                      configureNextEase("spring");
                       pendingPrimaryUserRef.current = null;
                       setUseManualForm(false);
                       setError(null);

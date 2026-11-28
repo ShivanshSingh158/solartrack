@@ -2,7 +2,10 @@ import React, { useEffect, useRef, useCallback, useState, startTransition } from
 import {
   Animated,
   Easing,
+  LayoutAnimation,
+  Platform,
   Pressable,
+  UIManager,
   View,
   Text,
   StyleSheet,
@@ -11,7 +14,47 @@ import {
   TextStyle,
   LayoutChangeEvent,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { triggerHaptic } from "../api/secureVault";
+
+let _androidLayoutEnabled = false;
+export function enableAndroidLayoutAnimations(): void {
+  if (_androidLayoutEnabled) return;
+  _androidLayoutEnabled = true;
+  if (Platform.OS === "android" && typeof UIManager.setLayoutAnimationEnabledExperimental === "function") {
+    try {
+      UIManager.setLayoutAnimationEnabledExperimental(true);
+    } catch {}
+  }
+}
+
+/**
+ * Configures smooth native LayoutAnimation transitions for accordions, edit forms, and chips.
+ */
+export function configureNextEase(preset: "spring" | "ease" | "snappy" = "spring"): void {
+  try {
+    enableAndroidLayoutAnimations();
+    if (preset === "snappy") {
+      LayoutAnimation.configureNext({
+        duration: 180,
+        create: { type: LayoutAnimation.Types.easeOut, property: LayoutAnimation.Properties.opacity },
+        update: { type: LayoutAnimation.Types.easeInEaseOut },
+        delete: { type: LayoutAnimation.Types.easeIn, property: LayoutAnimation.Properties.opacity },
+      });
+      return;
+    }
+    if (preset === "ease") {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      return;
+    }
+    LayoutAnimation.configureNext({
+      duration: 240,
+      create: { type: LayoutAnimation.Types.easeOut, property: LayoutAnimation.Properties.opacity },
+      update: { type: LayoutAnimation.Types.spring, springDamping: 0.86 },
+      delete: { type: LayoutAnimation.Types.easeIn, property: LayoutAnimation.Properties.opacity },
+    });
+  } catch {}
+}
 
 /**
  * Interrupt-safe Cupertino spring glide on native UI thread for segmented/dock indicator pills.
@@ -401,18 +444,131 @@ interface AnimatedSubTabPaneProps {
 }
 
 /**
- * Instant keep-alive sub-tab pane: lazily mounts on first visit, then toggles
- * visibility in 0ms without unmounting or rebuilding SVG charts on tab clicks.
+ * Instant keep-alive sub-tab pane: lazily mounts on first visit, keeps SVG charts in memory,
+ * and adds a crisp 140ms UI-thread opacity + 6px lift when switching sub-modes.
  */
 export const AnimatedSubTabPane: React.FC<AnimatedSubTabPaneProps> = React.memo(
   ({ visible, children }) => {
     const hasMountedRef = useRef<boolean>(visible);
+    const wasVisibleRef = useRef<boolean>(visible);
     if (visible) hasMountedRef.current = true;
+
+    const fadeAnim = useRef(new Animated.Value(visible ? 1 : 0)).current;
+    const liftAnim = useRef(new Animated.Value(0)).current;
+
+    useEffect(() => {
+      if (visible && !wasVisibleRef.current) {
+        fadeAnim.setValue(0.2);
+        liftAnim.setValue(6);
+        Animated.parallel([
+          Animated.timing(fadeAnim, {
+            toValue: 1,
+            duration: 145,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.spring(liftAnim, {
+            toValue: 0,
+            stiffness: 380,
+            damping: 30,
+            useNativeDriver: true,
+          }),
+        ]).start();
+      }
+      wasVisibleRef.current = visible;
+    }, [visible, fadeAnim, liftAnim]);
+
     if (!hasMountedRef.current) return null;
 
     return (
       <View collapsable={false} style={visible ? undefined : styles.hiddenPane}>
-        {children}
+        <Animated.View style={{ opacity: fadeAnim, transform: [{ translateY: liftAnim }] }}>
+          {children}
+        </Animated.View>
+      </View>
+    );
+  }
+);
+
+interface AnimatedProgressFillProps {
+  progress: number;
+  height?: number;
+  borderRadius?: number;
+  trackColor?: string;
+  colors: readonly [string, string, ...string[]];
+  style?: StyleProp<ViewStyle>;
+}
+
+/**
+ * Smooth native-driver progress track using clip + GPU translateX spring (zero layout thrash).
+ */
+export const AnimatedProgressFill: React.FC<AnimatedProgressFillProps> = React.memo(
+  ({
+    progress,
+    height = 8,
+    borderRadius = 4,
+    trackColor = "rgba(15, 23, 42, 0.08)",
+    colors,
+    style,
+  }) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+    const [trackW, setTrackW] = useState(0);
+    const animProg = useRef(new Animated.Value(clamped)).current;
+
+    useEffect(() => {
+      Animated.spring(animProg, {
+        toValue: clamped,
+        stiffness: 220,
+        damping: 26,
+        mass: 0.9,
+        useNativeDriver: true,
+      }).start();
+    }, [clamped, animProg]);
+
+    const handleLayout = useCallback((e: LayoutChangeEvent) => {
+      const w = e.nativeEvent.layout.width;
+      if (w > 0) setTrackW(w);
+    }, []);
+
+    const translateX =
+      trackW > 0
+        ? animProg.interpolate({
+            inputRange: [0, 1],
+            outputRange: [-trackW, 0],
+          })
+        : 0;
+
+    return (
+      <View
+        onLayout={handleLayout}
+        style={[
+          {
+            height,
+            borderRadius,
+            backgroundColor: trackColor,
+            overflow: "hidden",
+          },
+          style,
+        ]}
+      >
+        {trackW > 0 ? (
+          <Animated.View
+            style={{
+              width: trackW,
+              height,
+              borderRadius,
+              overflow: "hidden",
+              transform: [{ translateX }],
+            }}
+          >
+            <LinearGradient
+              colors={colors}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={{ flex: 1, borderRadius }}
+            />
+          </Animated.View>
+        ) : null}
       </View>
     );
   }

@@ -22,6 +22,7 @@ interface SolarAppContextValue {
   overview: OverviewPayload | null;
   isSyncing: boolean;
   isOffline: boolean;
+  isForeground: boolean;
   lastSyncedAtMs: number | null;
   dataVersion: number;
   atmosphereMode: EffectiveAtmosphereMode;
@@ -32,6 +33,8 @@ interface SolarAppContextValue {
   invalidateAndSyncAll: (forceSync?: boolean) => Promise<void>;
   updateUserProfile: (nextUser: UserProfile) => void;
   onLogout: (forgetDevice?: boolean) => Promise<void>;
+  registerBackInterceptor: (handler: () => boolean) => () => void;
+  dispatchBackPress: () => boolean;
 }
 
 const SolarAppContext = createContext<SolarAppContextValue | null>(null);
@@ -169,6 +172,7 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
   );
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isOffline, setIsOffline] = useState<boolean>(false);
+  const [isForeground, setIsForeground] = useState<boolean>(AppState.currentState === "active");
   const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number | null>(() =>
     solarClient.readSwrUpdatedAt(`overview_${initialCtx}`)
   );
@@ -178,6 +182,7 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
   const lastFetchRef = useRef<number>(0);
   const prefetchedCtxRef = useRef<string>("");
   const isForegroundRef = useRef<boolean>(true);
+  const backInterceptorsRef = useRef<Set<() => boolean>>(new Set());
   const mountedRef = useRef<boolean>(true);
   const activeContextRef = useRef<string>(initialCtx);
   const overviewRef = useRef<OverviewPayload | null>(overview);
@@ -242,7 +247,7 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
             if (mountedRef.current) {
               solarClient.prefetchAllModules(ctx, sid, siblingContexts).catch(() => {});
             }
-          }, 80);
+          }, 180);
         }
       } else {
         setIsOffline(true);
@@ -285,6 +290,7 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
     const sub = AppState.addEventListener("change", (nextState: AppStateStatus) => {
       const active = nextState === "active";
       isForegroundRef.current = active;
+      if (mountedRef.current) setIsForeground(active);
       if (active && Date.now() - lastFetchRef.current > 20000) {
         hydrateFromSwrAndServer(activeContext, false);
       }
@@ -379,6 +385,21 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
     return "sunny";
   }, [atmosphereOverride, overview?.meta?.atmosphereMode]);
 
+  const registerBackInterceptor = useCallback((handler: () => boolean) => {
+    backInterceptorsRef.current.add(handler);
+    return () => {
+      backInterceptorsRef.current.delete(handler);
+    };
+  }, []);
+
+  const dispatchBackPress = useCallback(() => {
+    const handlers = Array.from(backInterceptorsRef.current);
+    for (let i = handlers.length - 1; i >= 0; i--) {
+      if (handlers[i]()) return true;
+    }
+    return false;
+  }, []);
+
   const isAtmospherePreview = atmosphereOverride !== null;
 
   const value = useMemo<SolarAppContextValue>(
@@ -389,6 +410,7 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       overview,
       isSyncing,
       isOffline,
+      isForeground,
       lastSyncedAtMs,
       dataVersion,
       atmosphereMode,
@@ -399,6 +421,8 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       invalidateAndSyncAll,
       updateUserProfile,
       onLogout,
+      registerBackInterceptor,
+      dispatchBackPress,
     }),
     [
       user,
@@ -407,6 +431,7 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       overview,
       isSyncing,
       isOffline,
+      isForeground,
       lastSyncedAtMs,
       dataVersion,
       atmosphereMode,
@@ -416,6 +441,8 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       invalidateAndSyncAll,
       updateUserProfile,
       onLogout,
+      registerBackInterceptor,
+      dispatchBackPress,
     ]
   );
 

@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo, startTransition } from "react";
-import { StyleSheet, View } from "react-native";
+import React, { useState, useEffect, useCallback, useMemo, useRef, startTransition } from "react";
+import { Animated, BackHandler, Easing, StyleSheet, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
@@ -24,13 +24,16 @@ import { DiagnosticsScreen } from "./src/screens/DiagnosticsScreen";
 import { SavingsScreen } from "./src/screens/SavingsScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { AtmosphericBackground } from "./src/components/AtmosphericBackground";
+import { enableAndroidLayoutAnimations } from "./src/components/AppleMotion";
 import { ContextSwitcherModal } from "./src/components/ContextSwitcherModal";
 import { LinkAccountModal } from "./src/components/LinkAccountModal";
 import { FloatingPillTabBar, TabId, TabItemDef } from "./src/components/FloatingPillTabBar";
+import { triggerHaptic } from "./src/api/secureVault";
 import { getAtmospherePalette } from "./src/theme/solarTheme";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 SystemUI.setBackgroundColorAsync("#F6F6F3").catch(() => {});
+enableAndroidLayoutAnimations();
 
 const TAB_ICONS: Array<{ id: TabId; Icon: TabItemDef["Icon"] }> = [
   { id: "cockpit", Icon: Sun },
@@ -47,27 +50,58 @@ const TabSceneContainer: React.FC<{
   mounted: boolean;
   children: React.ReactNode;
 }> = React.memo(({ active, mounted, children }) => {
+  const fadeAnim = useRef(new Animated.Value(active ? 1 : 0)).current;
+  const liftAnim = useRef(new Animated.Value(0)).current;
+  const prevActiveRef = useRef<boolean>(active);
+
+  useEffect(() => {
+    if (active && !prevActiveRef.current) {
+      fadeAnim.setValue(0.25);
+      liftAnim.setValue(6);
+      Animated.parallel([
+        Animated.timing(fadeAnim, {
+          toValue: 1,
+          duration: 145,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.spring(liftAnim, {
+          toValue: 0,
+          stiffness: 400,
+          damping: 32,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    } else if (!active && prevActiveRef.current) {
+      fadeAnim.setValue(0);
+    }
+    prevActiveRef.current = active;
+  }, [active, fadeAnim, liftAnim]);
+
   if (!mounted && !active) return null;
 
   return (
     <TabActiveContext.Provider value={active}>
-      <View
+      <Animated.View
         collapsable={false}
         style={[
           styles.tabScreen,
-          active ? styles.tabScreenActive : styles.tabScreenInactive,
+          active
+            ? [styles.tabScreenActive, { opacity: fadeAnim, transform: [{ translateY: liftAnim }] }]
+            : styles.tabScreenInactive,
         ]}
         pointerEvents={active ? "auto" : "none"}
         importantForAccessibility={active ? "auto" : "no-hide-descendants"}
       >
         {children}
-      </View>
+      </Animated.View>
     </TabActiveContext.Provider>
   );
 });
 
 const MainShell: React.FC = React.memo(() => {
-  const { user, activeContext, setActiveContext, updateUserProfile, atmosphereMode } = useSolarApp();
+  const { user, activeContext, setActiveContext, updateUserProfile, atmosphereMode, dispatchBackPress } =
+    useSolarApp();
   const { lang, copy } = useAppLanguage();
   const [activeTab, setActiveTab] = useState<TabId>("cockpit");
   const [mountedTabs, setMountedTabs] = useState<Record<TabId, boolean>>({
@@ -93,7 +127,7 @@ const MainShell: React.FC = React.memo(() => {
           startTransition(() => {
             setMountedTabs((prev) => (prev[tabId] ? prev : { ...prev, [tabId]: true }));
           });
-        }, 160 + 140 * index);
+        }, 420 + 220 * index);
         timers.push(t);
       });
     });
@@ -126,6 +160,31 @@ const MainShell: React.FC = React.memo(() => {
       handleSelectTab(targetTab);
     });
   }, [handleSelectTab]);
+
+  // Native Android hardware back button/gesture support:
+  // 1) close open bottom sheets -> 2) clear screen sub-states -> 3) return to Cockpit -> 4) exit app
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (linkOpen) {
+        setLinkOpen(false);
+        return true;
+      }
+      if (switcherOpen) {
+        setSwitcherOpen(false);
+        return true;
+      }
+      if (dispatchBackPress()) {
+        return true;
+      }
+      if (activeTab !== "cockpit") {
+        triggerHaptic("light");
+        handleSelectTab("cockpit");
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [linkOpen, switcherOpen, activeTab, dispatchBackPress, handleSelectTab]);
 
   const handleNavigateHistory = useCallback(() => {
     handleSelectTab("history");

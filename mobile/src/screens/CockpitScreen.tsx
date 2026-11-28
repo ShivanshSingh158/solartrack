@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from "react";
+import React, { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -26,7 +26,11 @@ import { useSolarApp } from "../context/SolarAppContext";
 import { useIsTabActive } from "../context/TabActiveContext";
 import { TachometerGauge } from "../components/TachometerGauge";
 import { RollingNumber } from "../components/RollingNumber";
-import { SpringPressable } from "../components/AppleMotion";
+import {
+  AnimatedProgressFill,
+  configureNextEase,
+  SpringPressable,
+} from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { ShimmerHost, SkeletonBox } from "../components/SkeletonBox";
 import {
@@ -81,7 +85,9 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
       user,
       activeContext,
       overview,
+      isSyncing,
       isOffline,
+      isForeground,
       atmosphereMode,
       isAtmospherePreview,
       refreshOverview,
@@ -172,6 +178,13 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
 
     const alertBanner = overview?.alertBanner || null;
     const showGridCutOnly = alertBanner?.type === "grid_cut";
+    const prevGridCutRef = useRef(showGridCutOnly);
+    useEffect(() => {
+      if (prevGridCutRef.current !== showGridCutOnly) {
+        prevGridCutRef.current = showGridCutOnly;
+        configureNextEase("ease");
+      }
+    }, [showGridCutOnly]);
     const weeklyLossInr = overview?.panelHygiene?.weeklyLossInr ?? 0;
     const powerLossPct = overview?.panelHygiene?.powerLossPct ?? 0;
     const rainHold = overview?.panelHygiene?.rainHold || null;
@@ -260,10 +273,25 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
           weather={overview?.weather}
           loading={isBootstrapping}
           isPreview={isAtmospherePreview}
-          active={isTabActive}
+          active={isTabActive && isForeground}
         />
 
-        <ShimmerHost isDark={false} active={isBootstrapping && isTabActive} style={styles.body}>
+        <ShimmerHost
+          isDark={false}
+          active={isBootstrapping && !isOffline && isTabActive && isForeground}
+          style={styles.body}
+        >
+          {isBootstrapping && isOffline && !isSyncing ? (
+            <View style={styles.retryCard}>
+              <Text style={styles.retryHintText}>{copy.common.loadFailedHint}</Text>
+              <SpringPressable
+                onPress={() => refreshOverview(true)}
+                style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
+              >
+                <Text style={styles.retryPillText}>{copy.common.tapToRetry}</Text>
+              </SpringPressable>
+            </View>
+          ) : null}
             {/* Clean 1-Row Energy Summary Card (identical column geometry & optically aligned text) */}
             <View style={styles.metricsStrip}>
               <View style={styles.metricCol}>
@@ -483,17 +511,14 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                 )}
               </View>
 
-              <View style={styles.cleanTrack}>
-                <LinearGradient
-                  colors={rainHold ? ["#0EA5E9", "#0284C7"] : ["#10B981", "#059669"]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 0 }}
-                  style={[
-                    styles.cleanFill,
-                    { width: `${overview?.panelHygiene.cleanlinessScorePct ?? 0}%` },
-                  ]}
-                />
-              </View>
+              <AnimatedProgressFill
+                progress={(overview?.panelHygiene.cleanlinessScorePct ?? 0) / 100}
+                height={6}
+                borderRadius={3}
+                trackColor="rgba(15, 23, 42, 0.07)"
+                colors={rainHold ? ["#0EA5E9", "#0284C7"] : ["#10B981", "#059669"]}
+                style={{ marginBottom: 7 }}
+              />
 
               {isBootstrapping ? (
                 <SkeletonBox width="65%" height={13} borderRadius={5} />
@@ -625,6 +650,22 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
   },
+  retryCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 14,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.08)",
+    marginBottom: 12,
+    gap: 10,
+  },
+  retryHintText: { flex: 1, fontSize: 12.5, fontWeight: "600", color: "#64748B" },
+  retryPillBtn: { paddingHorizontal: 13, paddingVertical: 6.5, borderRadius: 999 },
+  retryPillText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   gridCutText: {
     fontSize: 12,
     fontWeight: "600",

@@ -1,22 +1,20 @@
 import React, { useState, useCallback } from "react";
 import {
-  Modal,
   View,
   Text,
   TextInput,
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { BlurView } from "expo-blur";
 import { Eye, EyeOff, X } from "lucide-react-native";
 import { solarClient, UserProfile } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
-import { SpringPressable } from "./AppleMotion";
+import { AnimatedBottomSheet } from "./AnimatedBottomSheet";
+import { configureNextEase, SpringPressable } from "./AppleMotion";
 
 interface LinkAccountModalProps {
   visible: boolean;
@@ -36,10 +34,12 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
 
     const handleSubmit = useCallback(async () => {
       if (!username.trim() || !password.trim()) {
+        configureNextEase("snappy");
         setError("Enter both Waaree username and password.");
         return;
       }
       setLoading(true);
+      configureNextEase("snappy");
       setError(null);
       const res = await solarClient.linkAccount(username, password);
       setLoading(false);
@@ -50,6 +50,7 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
         onLinked(res.user);
         onClose();
       } else {
+        configureNextEase("snappy");
         setError(res.error || "Could not verify Waaree credentials.");
       }
     }, [username, password, onLinked, onClose]);
@@ -61,9 +62,8 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
       }
     }, [loading, onClose]);
 
-    const formContent = (
-      <>
-        <View style={styles.grabber} />
+    return (
+      <AnimatedBottomSheet visible={visible} onClose={handleClose} keyboardAvoiding>
         <View style={styles.headerRow}>
           <View style={{ flex: 1, marginRight: 10 }}>
             <Text style={styles.title}>{mc.linkModalTitle}</Text>
@@ -157,58 +157,12 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
             )}
           </LinearGradient>
         </SpringPressable>
-      </>
-    );
-
-    return (
-      <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose}>
-        <KeyboardAvoidingView
-          style={styles.backdrop}
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-        >
-          <View style={styles.sheetClip}>
-            {Platform.OS === "ios" ? (
-              <BlurView intensity={85} tint="light" style={styles.sheetBlur}>
-                {formContent}
-              </BlurView>
-            ) : (
-              <View style={styles.sheetBlur}>{formContent}</View>
-            )}
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
+      </AnimatedBottomSheet>
     );
   }
 );
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.36)",
-    justifyContent: "flex-end",
-  },
-  sheetClip: {
-    borderTopLeftRadius: 30,
-    borderTopRightRadius: 30,
-    overflow: "hidden",
-    backgroundColor:
-      Platform.OS === "ios" ? "rgba(248, 250, 252, 0.90)" : "#F8FAFC",
-    borderTopWidth: 1,
-    borderColor: "#FFFFFF",
-  },
-  sheetBlur: {
-    paddingHorizontal: 22,
-    paddingTop: 12,
-    paddingBottom: 34,
-  },
-  grabber: {
-    alignSelf: "center",
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: "rgba(17, 24, 39, 0.16)",
-    marginBottom: 16,
-  },
   headerRow: {
     flexDirection: "row",
     justifyContent: "space-between",

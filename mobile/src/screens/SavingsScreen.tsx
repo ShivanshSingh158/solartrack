@@ -1,13 +1,17 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { View, Text, StyleSheet, ScrollView, RefreshControl } from "react-native";
+import { Animated, View, Text, StyleSheet, ScrollView, RefreshControl } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { LinearGradient } from "expo-linear-gradient";
+import { ChevronDown } from "lucide-react-native";
 import { solarClient, SavingsPayload } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useSolarApp } from "../context/SolarAppContext";
 import { useIsTabActive } from "../context/TabActiveContext";
-import { SpringPressable } from "../components/AppleMotion";
+import {
+  AnimatedProgressFill,
+  configureNextEase,
+  SpringPressable,
+} from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { RollingNumber } from "../components/RollingNumber";
 import { ShimmerHost, SkeletonBox } from "../components/SkeletonBox";
@@ -20,7 +24,8 @@ function formatCompactInr(val: number): string {
 }
 
 export const SavingsScreen: React.FC = React.memo(() => {
-  const { activeContext, atmosphereMode, overview, dataVersion, invalidateAndSyncAll } = useSolarApp();
+  const { activeContext, atmosphereMode, overview, dataVersion, invalidateAndSyncAll, isForeground } =
+    useSolarApp();
   const isTabActive = useIsTabActive();
   const { copy } = useAppLanguage();
   const sc = copy.savings;
@@ -31,35 +36,68 @@ export const SavingsScreen: React.FC = React.memo(() => {
     solarClient.readMemCache<SavingsPayload>(`savings_${activeContext}`)
   );
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<boolean>(false);
   const [showWhatIf, setShowWhatIf] = useState<boolean>(false);
+  const chevronAnim = useRef(new Animated.Value(0)).current;
   const [simTariff, setSimTariff] = useState<number | null>(null);
   const [applyingRate, setApplyingRate] = useState<boolean>(false);
   const [rateSavedNotice, setRateSavedNotice] = useState<boolean>(false);
   const requestSeqRef = useRef<number>(0);
+  const dataRef = useRef<SavingsPayload | null>(data);
+  dataRef.current = data;
+  const prevTabActiveRef = useRef<boolean>(isTabActive);
+  const hasOverview = Boolean(overview);
+
+  useEffect(() => {
+    Animated.spring(chevronAnim, {
+      toValue: showWhatIf ? 1 : 0,
+      stiffness: 340,
+      damping: 26,
+      useNativeDriver: true,
+    }).start();
+  }, [showWhatIf, chevronAnim]);
 
   const loadSavings = useCallback(async () => {
     const reqId = ++requestSeqRef.current;
+    setLoadError(false);
     const key = `savings_${activeContext}`;
     const mem = solarClient.readMemCache<SavingsPayload>(key);
+    let hasLocal = Boolean(mem);
     if (mem) {
       setData(mem);
       setSimTariff(null);
     } else {
       const cached = await solarClient.readSwrCache<SavingsPayload>(key);
       if (requestSeqRef.current !== reqId) return;
-      if (cached) setData(cached);
+      if (cached) {
+        hasLocal = true;
+        setData(cached);
+      }
     }
     const fresh = await solarClient.getSavings(activeContext);
     if (requestSeqRef.current !== reqId) return;
     if (fresh) {
+      setLoadError(false);
       setData(fresh);
       setSimTariff(null);
+    } else if (!hasLocal && !dataRef.current) {
+      setLoadError(true);
     }
   }, [activeContext]);
 
   useEffect(() => {
-    loadSavings();
-  }, [loadSavings, dataVersion]);
+    if (hasOverview || isTabActive) {
+      loadSavings();
+    }
+  }, [loadSavings, dataVersion, hasOverview, isTabActive]);
+
+  useEffect(() => {
+    const justFocused = isTabActive && !prevTabActiveRef.current;
+    prevTabActiveRef.current = isTabActive;
+    if (justFocused && (!dataRef.current || loadError)) {
+      loadSavings();
+    }
+  }, [isTabActive, loadError, loadSavings]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -87,8 +125,12 @@ export const SavingsScreen: React.FC = React.memo(() => {
     setApplyingRate(false);
     if (updated) {
       triggerHaptic("success");
+      configureNextEase("spring");
       setRateSavedNotice(true);
-      setTimeout(() => setRateSavedNotice(false), 3000);
+      setTimeout(() => {
+        configureNextEase("ease");
+        setRateSavedNotice(false);
+      }, 3000);
       setSimTariff(null);
       await invalidateAndSyncAll(true);
     }
@@ -114,6 +156,25 @@ export const SavingsScreen: React.FC = React.memo(() => {
     };
   }, [pnl]);
 
+  const pnlSweepAnim = useRef(new Animated.Value(0)).current;
+  const [pnlBarWidth, setPnlBarWidth] = useState(0);
+  const pnlSignature = pnlSegments
+    ? `${pnlSegments.earnedPct.toFixed(1)}_${pnlSegments.weatherPct.toFixed(1)}`
+    : "none";
+
+  useEffect(() => {
+    if (!pnlSegments) return;
+    pnlSweepAnim.stopAnimation();
+    pnlSweepAnim.setValue(0.08);
+    Animated.spring(pnlSweepAnim, {
+      toValue: 1,
+      stiffness: 200,
+      damping: 25,
+      mass: 0.9,
+      useNativeDriver: true,
+    }).start();
+  }, [pnlSignature, pnlSegments, pnlSweepAnim]);
+
   return (
     <ScrollView
       style={styles.container}
@@ -136,7 +197,22 @@ export const SavingsScreen: React.FC = React.memo(() => {
         <LanguageSwitchPill compact />
       </View>
 
-      <ShimmerHost isDark={false} active={isHydrating && isTabActive}>
+      {isHydrating && loadError ? (
+        <View style={styles.retryCard}>
+          <Text style={styles.retryHintText}>{copy.common.loadFailedHint}</Text>
+          <SpringPressable
+            onPress={() => {
+              triggerHaptic("light");
+              loadSavings();
+            }}
+            style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
+          >
+            <Text style={styles.retryPillText}>{copy.common.tapToRetry}</Text>
+          </SpringPressable>
+        </View>
+      ) : null}
+
+      <ShimmerHost isDark={false} active={isHydrating && !loadError && isTabActive && isForeground}>
           {/* Unified White Hero Card (matches Cockpit / History minimalist geometry) */}
           <View style={styles.heroCard}>
             <View style={styles.heroTopRow}>
@@ -178,17 +254,14 @@ export const SavingsScreen: React.FC = React.memo(() => {
               {sc.heroSub}
             </Text>
 
-            <View style={styles.track}>
-              <LinearGradient
-                colors={["#10B981", "#059669"]}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0 }}
-                style={[
-                  styles.fill,
-                  { width: `${Math.max(3, Math.min(100, recoveredPct))}%` },
-                ]}
-              />
-            </View>
+            <AnimatedProgressFill
+              progress={Math.max(0.03, Math.min(1, recoveredPct / 100))}
+              height={6}
+              borderRadius={3}
+              trackColor="rgba(15, 23, 42, 0.07)"
+              colors={["#10B981", "#059669"]}
+              style={{ marginTop: 12, marginBottom: 14 }}
+            />
 
             {/* Open Hairline-Divided 3-Column ROI Strip (aligned identical baseline) */}
             <View style={styles.roiColsRow}>
@@ -394,6 +467,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
             <SpringPressable
               onPress={() => {
                 triggerHaptic("light");
+                configureNextEase("spring");
                 setShowWhatIf((v) => !v);
               }}
               style={styles.rowBetween}
@@ -408,9 +482,25 @@ export const SavingsScreen: React.FC = React.memo(() => {
                   </Text>
                 ) : null}
               </View>
-              <Text style={[styles.actionLink, { color: palette.accentColor }]}>
-                {showWhatIf ? sc.hide : sc.adjust}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <Text style={[styles.actionLink, { color: palette.accentColor }]}>
+                  {showWhatIf ? sc.hide : sc.adjust}
+                </Text>
+                <Animated.View
+                  style={{
+                    transform: [
+                      {
+                        rotate: chevronAnim.interpolate({
+                          inputRange: [0, 1],
+                          outputRange: ["0deg", "180deg"],
+                        }),
+                      },
+                    ],
+                  }}
+                >
+                  <ChevronDown size={15} color={palette.accentColor} />
+                </Animated.View>
+              </View>
             </SpringPressable>
 
             {showWhatIf && (
@@ -420,6 +510,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
                   <SpringPressable
                     onPress={() => {
                       triggerHaptic("light");
+                      configureNextEase("snappy");
                       setSimTariff(Math.max(1, parseFloat((activeTariff - 0.5).toFixed(2))));
                     }}
                     style={styles.stepCircle}
@@ -436,6 +527,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
                   <SpringPressable
                     onPress={() => {
                       triggerHaptic("light");
+                      configureNextEase("snappy");
                       setSimTariff(Math.min(30, parseFloat((activeTariff + 0.5).toFixed(2))));
                     }}
                     style={styles.stepCircle}
@@ -471,19 +563,45 @@ export const SavingsScreen: React.FC = React.memo(() => {
             </View>
 
             {pnlSegments ? (
-              <View style={styles.pnlBarTrack}>
-                {pnlSegments.earnedPct > 0.5 ? (
-                  <View style={[styles.pnlSeg, { width: `${pnlSegments.earnedPct}%`, backgroundColor: "#059669" }]} />
-                ) : null}
-                {pnlSegments.weatherPct > 0.5 ? (
-                  <View style={[styles.pnlSeg, { width: `${pnlSegments.weatherPct}%`, backgroundColor: "#0284C7" }]} />
-                ) : null}
-                {pnlSegments.dustPct > 0.5 ? (
-                  <View style={[styles.pnlSeg, { width: `${pnlSegments.dustPct}%`, backgroundColor: "#D97706" }]} />
-                ) : null}
-                {pnlSegments.pendingPct > 0.5 ? (
-                  <View style={[styles.pnlSeg, { width: `${pnlSegments.pendingPct}%`, backgroundColor: "#94A3B8" }]} />
-                ) : null}
+              <View
+                style={styles.pnlBarTrack}
+                onLayout={(e) => {
+                  const w = e.nativeEvent.layout.width;
+                  if (w > 0) setPnlBarWidth(w);
+                }}
+              >
+                <Animated.View
+                  style={{
+                    flex: 1,
+                    flexDirection: "row",
+                    gap: 2,
+                    transform:
+                      pnlBarWidth > 0
+                        ? [
+                            {
+                              translateX: pnlSweepAnim.interpolate({
+                                inputRange: [0, 1],
+                                outputRange: [-pnlBarWidth / 2, 0],
+                              }),
+                            },
+                            { scaleX: pnlSweepAnim },
+                          ]
+                        : [{ scaleX: pnlSweepAnim }],
+                  }}
+                >
+                  {pnlSegments.earnedPct > 0.5 ? (
+                    <View style={[styles.pnlSeg, { width: `${pnlSegments.earnedPct}%`, backgroundColor: "#059669" }]} />
+                  ) : null}
+                  {pnlSegments.weatherPct > 0.5 ? (
+                    <View style={[styles.pnlSeg, { width: `${pnlSegments.weatherPct}%`, backgroundColor: "#0284C7" }]} />
+                  ) : null}
+                  {pnlSegments.dustPct > 0.5 ? (
+                    <View style={[styles.pnlSeg, { width: `${pnlSegments.dustPct}%`, backgroundColor: "#D97706" }]} />
+                  ) : null}
+                  {pnlSegments.pendingPct > 0.5 ? (
+                    <View style={[styles.pnlSeg, { width: `${pnlSegments.pendingPct}%`, backgroundColor: "#94A3B8" }]} />
+                  ) : null}
+                </Animated.View>
               </View>
             ) : null}
 
@@ -764,4 +882,20 @@ const styles = StyleSheet.create({
   envCol: { flex: 1, minWidth: 0, alignItems: "flex-start", paddingHorizontal: 10, gap: 3 },
   envVal: { fontSize: 17.5, fontWeight: "800", color: "#0F172A" },
   envLabel: { fontSize: 11, fontWeight: "500", color: "#64748B" },
+  retryCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 14,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.08)",
+    marginBottom: 12,
+    gap: 10,
+  },
+  retryHintText: { flex: 1, fontSize: 12.5, fontWeight: "600", color: "#64748B" },
+  retryPillBtn: { paddingHorizontal: 13, paddingVertical: 6.5, borderRadius: 999 },
+  retryPillText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
 });

@@ -596,6 +596,19 @@ class SolarApiClient {
   private memCache: Record<string, any> = {};
   private swrUpdatedAt: Record<string, number> = {};
   private protocolByOrigin: Record<string, "v2" | "v1"> = {};
+  private inFlightGets = new Map<string, Promise<any>>();
+
+  private coalesce<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const existing = this.inFlightGets.get(key);
+    if (existing) return existing as Promise<T>;
+    const task = fn().finally(() => {
+      if (this.inFlightGets.get(key) === task) {
+        this.inFlightGets.delete(key);
+      }
+    });
+    this.inFlightGets.set(key, task);
+    return task;
+  }
 
   getBaseUrl(): string {
     return this.baseUrl;
@@ -831,7 +844,7 @@ class SolarApiClient {
     } catch {}
   }
 
-  private async fetchOrigin(path: string, options: RequestInit = {}, timeoutMs = 12000): Promise<Response> {
+  private async fetchOrigin(path: string, options: RequestInit = {}, timeoutMs = 22000): Promise<Response> {
     const doFetch = async (origin: string, ms: number): Promise<Response> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), ms);
@@ -854,15 +867,20 @@ class SolarApiClient {
       currentOrigin.includes("127.0.0.1") ||
       currentOrigin.includes("10.0.2.2") ||
       /^http:\/\/(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))/.test(currentOrigin);
+    const isIdempotentGet = !options.method || options.method.toUpperCase() === "GET";
 
     try {
       return await doFetch(currentOrigin, isLocal ? 2500 : timeoutMs);
     } catch (err) {
       const remoteOrigin = getOriginFromApiUrl(DEFAULT_REMOTE_URL);
       if (currentOrigin !== remoteOrigin) {
-        const res = await doFetch(remoteOrigin, 15000);
+        const res = await doFetch(remoteOrigin, timeoutMs);
         this.setBaseUrl(DEFAULT_REMOTE_URL);
         return res;
+      }
+      if (isIdempotentGet && !isLocal) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        return await doFetch(currentOrigin, timeoutMs);
       }
       throw err;
     }
@@ -1292,6 +1310,7 @@ class SolarApiClient {
   }
 
   async getOverview(context = "combined", force = false): Promise<OverviewPayload | null> {
+    return this.coalesce(`ov:${this.getOrigin()}:${context}:${force ? "1" : "0"}`, async () => {
     try {
       const q = `?context=${encodeURIComponent(context)}${force ? "&force=true" : ""}`;
       if (this.getProtocol() !== "v1") {
@@ -1563,12 +1582,16 @@ class SolarApiClient {
     } catch {
       return null;
     }
+    });
   }
 
   async getHistory(
     context = "combined",
     opts: { mode?: "day" | "week" | "month" | "year"; date?: string; ym?: string; year?: number } = {}
   ): Promise<HistoryPayload | null> {
+    const modeKey = opts.mode || "day";
+    const coalesceKey = `hist:${this.getOrigin()}:${context}:${modeKey}:${opts.date || ""}:${opts.ym || ""}:${opts.year || ""}`;
+    return this.coalesce(coalesceKey, async () => {
     try {
       const mode = opts.mode || "day";
       const ist = getIstParts();
@@ -1916,9 +1939,11 @@ class SolarApiClient {
     } catch {
       return null;
     }
+    });
   }
 
   async getHealth(stationId?: string): Promise<HealthPayload | null> {
+    return this.coalesce(`hlth:${this.getOrigin()}:${stationId || "primary"}`, async () => {
     try {
       const q = stationId ? `?stationId=${encodeURIComponent(stationId)}` : "";
       if (this.getProtocol() !== "v1") {
@@ -2052,9 +2077,11 @@ class SolarApiClient {
     } catch {
       return null;
     }
+    });
   }
 
   async getSavings(context = "combined"): Promise<SavingsPayload | null> {
+    return this.coalesce(`sav:${this.getOrigin()}:${context}`, async () => {
     try {
       if (this.getProtocol() !== "v1") {
         const res = await this.fetchOrigin(`/api/app/v2/savings?context=${encodeURIComponent(context)}`, {
@@ -2200,9 +2227,11 @@ class SolarApiClient {
     } catch {
       return null;
     }
+    });
   }
 
   async getSettings(): Promise<AppSettingsPayload | null> {
+    return this.coalesce(`settings:${this.getOrigin()}`, async () => {
     try {
       const { parsed } = await this.requestJson(`/settings`, `/api/settings`, {
         headers: this.getHeaders(),
@@ -2213,40 +2242,45 @@ class SolarApiClient {
     } catch {
       return null;
     }
+    });
   }
 
   /**
    * Background-warms all tab modules (History across all timeframes, Health, Savings, Settings)
-   * and sibling contexts in parallel so switching tabs or solar modules renders at 0ms.
+   * and sibling contexts in gentle waves so Home renders first and switching tabs hits 0ms.
    */
   async prefetchAllModules(context = "combined", stationId?: string, extraContexts: string[] = []): Promise<void> {
     const ist = getIstParts();
     const prevWeekDt = new Date(`${ist.ymd}T12:00:00Z`);
     prevWeekDt.setUTCDate(prevWeekDt.getUTCDate() - 7);
     const prevWeekEndYmd = prevWeekDt.toISOString().slice(0, 10);
+
     await Promise.allSettled([
       this.getHistory(context, { mode: "day" }),
       this.getHistory(context, { mode: "week" }),
-      this.getHistory(context, { mode: "week", date: prevWeekEndYmd }),
-      this.getHistory(context, { mode: "month" }),
-      this.getHistory(context, { mode: "year" }),
       this.getHealth(stationId || (context !== "combined" ? context : undefined)),
       this.getSavings(context),
+    ]);
+
+    await new Promise((r) => setTimeout(r, 150));
+
+    await Promise.allSettled([
+      this.getHistory(context, { mode: "month" }),
+      this.getHistory(context, { mode: "year" }),
+      this.getHistory(context, { mode: "week", date: prevWeekEndYmd }),
       this.getSettings(),
     ]);
+
     const siblings = Array.from(new Set(extraContexts)).filter((ctx) => ctx && ctx !== context);
-    if (siblings.length > 0) {
-      await Promise.allSettled(
-        siblings.map((ctx) =>
-          Promise.allSettled([
-            this.getOverview(ctx, false),
-            this.getHistory(ctx, { mode: "day" }),
-            this.getHistory(ctx, { mode: "week" }),
-            ctx !== "combined" ? this.getHealth(ctx) : Promise.resolve(null),
-            this.getSavings(ctx),
-          ])
-        )
-      );
+    for (const ctx of siblings) {
+      await new Promise((r) => setTimeout(r, 200));
+      await Promise.allSettled([
+        this.getOverview(ctx, false),
+        this.getHistory(ctx, { mode: "day" }),
+        this.getHistory(ctx, { mode: "week" }),
+        ctx !== "combined" ? this.getHealth(ctx) : Promise.resolve(null),
+        this.getSavings(ctx),
+      ]);
     }
   }
 

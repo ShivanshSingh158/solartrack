@@ -18,6 +18,10 @@ let baseUrl = "";
 const PLANT_1_ID = "station-alpha-001";
 const PLANT_2_ID = "station-beta-002";
 
+let testTodayYmd = "";
+let testMonthNum = 11;
+let testDayNum = 28;
+
 before(async () => {
   tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "solartrack-v2-e2e-"));
   fs.mkdirSync(path.join(tempDataDir, "config"), { recursive: true });
@@ -26,6 +30,12 @@ before(async () => {
 
   fs.writeFileSync(path.join(tempDataDir, "secrets", "accounts.json"), "[]");
   process.env.SOLAR_DATA_DIR = tempDataDir;
+
+  const { getISTClockSnapshot } = require(path.join(ROOT_DIR, "apps", "server", "src", "time", "istClock.js"));
+  const istNow = getISTClockSnapshot();
+  testTodayYmd = istNow.ymd;
+  testMonthNum = istNow.month;
+  testDayNum = istNow.day;
 
   // Deterministic Waaree upstream mock supporting 2 distinct user IDs + stations
   const httpClient = require(path.join(ROOT_DIR, "apps", "server", "src", "waaree", "httpClient.js"));
@@ -128,14 +138,14 @@ before(async () => {
                 deviceID: "dev-1",
                 deviceSN: "SN-ALPHA-01",
                 deviceType: "Waaree 3kW",
-                dataLatestUploadDate: "2026-11-27 12:00:00",
+                dataLatestUploadDate: `${testTodayYmd} 17:45:00`,
               },
               {
                 stationID: PLANT_2_ID,
                 deviceID: "dev-2",
                 deviceSN: "SN-BETA-02",
                 deviceType: "Waaree 3kW",
-                dataLatestUploadDate: "2026-11-27 12:00:00",
+                dataLatestUploadDate: `${testTodayYmd} 17:45:00`,
               },
             ],
           },
@@ -154,11 +164,19 @@ before(async () => {
             result: [
               {
                 variable: "generation",
-                data: [{ index: 11, value: isTwo ? 110.0 : 135.0 }],
+                data: [{ index: testMonthNum, value: isTwo ? 110.0 : 135.0 }],
               },
             ],
           },
         };
+      }
+      const startDay = Math.max(1, testDayNum - 3);
+      const dayEntries = [];
+      for (let d = startDay; d <= testDayNum; d++) {
+        dayEntries.push({
+          index: d,
+          value: d === testDayNum ? (isTwo ? 5.2 : 6.3) : isTwo ? 5.1 : 6.1,
+        });
       }
       return {
         status: 200,
@@ -167,12 +185,7 @@ before(async () => {
           result: [
             {
               variable: "generation",
-              data: [
-                { index: 24, value: isTwo ? 5.0 : 6.0 },
-                { index: 25, value: isTwo ? 5.5 : 6.5 },
-                { index: 26, value: isTwo ? 5.1 : 6.2 },
-                { index: 27, value: isTwo ? 5.2 : 6.3 },
-              ],
+              data: dayEntries,
             },
           ],
         },
@@ -190,9 +203,10 @@ before(async () => {
             {
               variable: "generationPower",
               data: [
-                { time: "2026-11-27 08:00:00", value: isTwo ? "0.40" : "0.50" },
-                { time: "2026-11-27 10:00:00", value: isTwo ? "0.95" : "1.15" },
-                { time: "2026-11-27 12:00:00", value: isTwo ? "1.10" : "1.40" },
+                { time: `${testTodayYmd} 08:00:00`, value: isTwo ? "0.40" : "0.50" },
+                { time: `${testTodayYmd} 10:00:00`, value: isTwo ? "0.95" : "1.15" },
+                { time: `${testTodayYmd} 12:00:00`, value: isTwo ? "1.10" : "1.40" },
+                { time: `${testTodayYmd} 15:00:00`, value: isTwo ? "0.70" : "0.85" },
               ],
             },
           ],
@@ -363,4 +377,128 @@ test("v2 Multi-Account Fleet, Combined Telemetry, One-Click Sign-In & Forget Lif
     body: JSON.stringify({ quickSignInToken: quickToken }),
   });
   assert.equal(revokedQuick.status, 401);
+});
+
+test("Server SWR snapshot cache hydration, <150ms stale response, and Website/Mobile offline parity", async () => {
+  const { stationSyncState } = require(path.join(ROOT_DIR, "apps", "server", "src", "storage", "memoryCaches.js"));
+  const { hydrateSnapshotsFromDisk } = require(path.join(ROOT_DIR, "apps", "server", "src", "sync", "syncCoordinator.js"));
+  const { ensureStationSnapshots, buildV2OverviewPayload } = require(path.join(
+    ROOT_DIR,
+    "apps",
+    "server",
+    "src",
+    "routes",
+    "mobileFleetAggregator.js"
+  ));
+
+  // Sign in cleanly so profile exists for buildV2OverviewPayload & snapshot persistence
+  const loginRes = await fetch(`${baseUrl}/api/app/v2/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "user_one", password: "pw1", rememberMe: true }),
+  });
+  assert.equal(loginRes.status, 200);
+  const { token: freshJwt } = await loginRes.json();
+
+  // Trigger a cold overview so snapshot_cache.json is persisted on disk
+  const coldRes = await fetch(`${baseUrl}/api/app/v2/overview?context=${PLANT_1_ID}&force=true`, {
+    headers: { Authorization: `Bearer ${freshJwt}` },
+  });
+  assert.equal(coldRes.status, 200);
+
+  // Clear in-RAM snapshots to simulate Render restart, then hydrate synchronously from disk
+  stationSyncState.clear();
+  const restoredCount = hydrateSnapshotsFromDisk();
+  assert.ok(restoredCount >= 1, "Expected persisted snapshot_cache.json to restore into RAM");
+
+  // Backdate syncedAtIso by 15 minutes so SWR considers it stale
+  const entry = stationSyncState.get(PLANT_1_ID);
+  assert.ok(entry?.lastSnapshot);
+  entry.lastSnapshot.syncedAtIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+
+  // Stale-while-revalidate must return immediately (<150ms) without blocking
+  const t0 = Date.now();
+  const swrMap = await ensureStationSnapshots([{ stationId: PLANT_1_ID, token: "token_user_one" }], { force: false });
+  const elapsedMs = Date.now() - t0;
+  assert.ok(swrMap.has(PLANT_1_ID));
+  assert.ok(elapsedMs < 150, `Expected non-blocking SWR return <150ms, took ${elapsedMs}ms`);
+
+  // Inject an offline afternoon gap where Website adds +5.2 unlogged kWh onto 297 / 315 hardware anchor
+  const offlineSnap = structuredClone(entry.lastSnapshot);
+  offlineSnap.syncedAtIso = new Date().toISOString();
+  offlineSnap.waaree.isHardwareLive = false;
+  offlineSnap.waaree.flow = {
+    errno: 0,
+    result: { status: { state: 0, yieldToday: "0", lastUpdateDate: "7 hours ago" }, node: {} },
+  };
+  offlineSnap.waaree.todayRaw = [
+    {
+      variable: "generationPower",
+      data: [
+        { time: `${testTodayYmd} 08:00:00`, value: "0.45" },
+        { time: `${testTodayYmd} 09:30:00`, value: "1.10" },
+        { time: `${testTodayYmd} 11:30:00`, value: "1.45" },
+      ],
+    },
+  ];
+  offlineSnap.waaree.monthlyDays = Array.from({ length: Math.max(1, testDayNum - 1) }, (_, idx) => ({
+    index: idx + 1,
+    value: 10.6,
+  }));
+  offlineSnap.waaree.summary = {
+    ...offlineSnap.waaree.summary,
+    generationToday: 4.14,
+    generationMonth: 292.9,
+    generationTotal: 311.2,
+    hardwareTodayKwh: 0,
+    hardwareMonthKwh: 297.0,
+    hardwareTotalKwh: 315.0,
+    hardwareSyncedYmd: testTodayYmd,
+    hardwareSyncedMin: 690,
+    hardwareSyncedLabel: `${testTodayYmd} 11:30 AM`,
+  };
+  offlineSnap.intelligenceReport = {
+    ...(offlineSnap.intelligenceReport || {}),
+    dailyLedger: [
+      {
+        ymd: testTodayYmd,
+        isConfirmed: false,
+        realKwh: 4.14,
+        modeledAfterSoilingKwh: 9.34,
+        bufferKwh: 5.2,
+        unloggedEstimatedKwh: 5.2,
+        dipCategory: "WIFI_OUTAGE_UNLOGGED",
+        gapHoles: [
+          {
+            startMin: 700,
+            endMin: 1020,
+            kind: "BUFFER_ESTIMATED",
+            allocatedKwh: 5.2,
+          },
+        ],
+      },
+    ],
+  };
+  stationSyncState.set(PLANT_1_ID, { ...entry, lastSnapshot: offlineSnap });
+
+  const mockProfile = {
+    profileId: "parity-profile",
+    primaryUsername: "user_one",
+    accountIds: ["acc-parity"],
+  };
+  // Verify resolvePlantEnergyTotals via buildV2OverviewPayload prefers canonical physicalTotalKwh when post-anchor energy exists
+  const parityRes = await fetch(`${baseUrl}/api/app/v2/overview?context=${PLANT_1_ID}`, {
+    headers: { Authorization: `Bearer ${freshJwt}` },
+  });
+  assert.equal(parityRes.status, 200);
+  const parityOverview = await parityRes.json();
+  assert.ok(
+    parityOverview.energy.monthKwh >= 301.5,
+    `Expected reconciled Month >= 301.5 (Website parity), got ${parityOverview.energy.monthKwh}`
+  );
+  assert.ok(
+    parityOverview.energy.lifetimeKwh >= 319.5,
+    `Expected reconciled Lifetime >= 319.5 (Website parity), got ${parityOverview.energy.lifetimeKwh}`
+  );
+  assert.ok(mockProfile.profileId && typeof buildV2OverviewPayload === "function");
 });

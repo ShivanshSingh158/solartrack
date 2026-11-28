@@ -62,6 +62,14 @@ async function computeAndServeSolarIntelligence(
   let weather = weatherOverride || null;
   if (!weather || force) {
     try {
+      const backfillTask = ensureHistoricalAtmosphereBackfill(
+        lat,
+        lon,
+        commissioningYmd,
+        force,
+        tiltDegrees,
+        azimuthDegrees
+      ).catch(() => null);
       const [liveWeather] = await Promise.all([
         fetchOpenMeteoWeather(lat, lon, {
           force,
@@ -69,14 +77,10 @@ async function computeAndServeSolarIntelligence(
           azimuth: azimuthDegrees,
           dayTtlMin: settings.weatherCacheTtlMin,
         }),
-        ensureHistoricalAtmosphereBackfill(
-          lat,
-          lon,
-          commissioningYmd,
-          force,
-          tiltDegrees,
-          azimuthDegrees
-        ),
+        Promise.race([
+          backfillTask,
+          new Promise((resolve) => setTimeout(resolve, 1200)),
+        ]),
       ]);
       weather = liveWeather;
     } catch (e) {

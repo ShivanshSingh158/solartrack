@@ -1,12 +1,13 @@
 const solarTruth = require("@solar-track/core/physics");
 const {
   DAY_RAW_CACHE_FILE,
+  SNAPSHOT_CACHE_FILE,
   FLOW_CACHE_TTL_MS,
   EARNINGS_CACHE_TTL_MS,
   DEVICE_LIST_CACHE_TTL_MS,
 } = require("../config/env");
 const { loadSettings, buildPhysicsArgsFromSettings } = require("../config/settingsStore");
-const { loadJsonFileSafe, loadHistoryCache } = require("../storage/jsonFileStore");
+const { loadJsonFileSafe, saveJsonFileSafe, loadHistoryCache } = require("../storage/jsonFileStore");
 const {
   completedRawDayCache,
   stationSyncState,
@@ -59,6 +60,54 @@ const {
   detectWaareeNewData,
 } = require("./alignment");
 const { broadcastSseEvent } = require("./sseBroker");
+
+const SNAPSHOT_PERSIST_INTERVAL_MS = 25000;
+let lastSnapshotPersistAt = 0;
+
+/**
+ * Restore per-station RAM snapshots from persisted disk/Upstash snapshot_cache on server boot
+ * so the very first HTTP request after restart serves real data in <100ms instead of blocking.
+ */
+function hydrateSnapshotsFromDisk() {
+  try {
+    const disk = loadJsonFileSafe(SNAPSHOT_CACHE_FILE, {});
+    if (!disk || typeof disk !== "object") return 0;
+    let count = 0;
+    for (const [sid, entry] of Object.entries(disk)) {
+      if (!sid || !entry?.lastSnapshot) continue;
+      if (!stationSyncState.has(sid)) {
+        stationSyncState.set(sid, entry);
+        count += 1;
+      }
+    }
+    if (count > 0) {
+      console.log(`[Live Sync] Restored ${count} station snapshot(s) from persistent cache`);
+    }
+    return count;
+  } catch (err) {
+    console.warn("[Live Sync] Snapshot restore skipped:", err.message);
+    return 0;
+  }
+}
+
+function persistSnapshotsToDisk(forceWrite = false) {
+  const now = Date.now();
+  if (!forceWrite && now - lastSnapshotPersistAt < SNAPSHOT_PERSIST_INTERVAL_MS) {
+    return;
+  }
+  try {
+    const out = {};
+    for (const [sid, entry] of stationSyncState.entries()) {
+      if (sid && entry?.lastSnapshot) {
+        out[sid] = entry;
+      }
+    }
+    if (Object.keys(out).length > 0) {
+      lastSnapshotPersistAt = now;
+      saveJsonFileSafe(SNAPSHOT_CACHE_FILE, out);
+    }
+  } catch {}
+}
 
 /**
  * Execute the full simultaneous Weather + Waaree synchronization pipeline for one station,
@@ -181,7 +230,11 @@ async function runSimultaneousSync(
         (isGeneratingNow && rawAgeMs > 150000) ||
         (prevYestZero && monthAgeMs > 300000));
 
-    let monthlyDays = prevState?.lastSnapshot?.waaree?.monthlyDays || [];
+    const histCacheDisk = loadHistoryCache();
+    const rawCacheDisk = loadJsonFileSafe(DAY_RAW_CACHE_FILE, {});
+    let monthlyDays = Array.isArray(prevState?.lastSnapshot?.waaree?.monthlyDays)
+      ? prevState.lastSnapshot.waaree.monthlyDays
+      : extractMonthlyDays(histCacheDisk[`${stationId}_month_${istClock.year}_${istClock.month}`] || []);
     let monthTotal = prevState?.lastSnapshot?.waaree?.summary?.generationMonth || 0;
     let lifetimeTotal = prevState?.lastSnapshot?.waaree?.summary?.generationTotal || 0;
     const prevSummary = prevState?.lastSnapshot?.waaree?.summary || null;
@@ -219,10 +272,19 @@ async function runSimultaneousSync(
     let otherYearsTotal = prevState?.otherYearsTotal || 0;
     let currentYearMonths = Array.isArray(prevState?.lastSnapshot?.waaree?.yearMonths)
       ? prevState.lastSnapshot.waaree.yearMonths
-      : loadHistoryCache()[`${stationId}_year_months_${istClock.year}`] || [];
+      : histCacheDisk[`${stationId}_year_months_${istClock.year}`] || [];
     let generationYesterday = prevState?.lastSnapshot?.waaree?.summary?.generationYesterday || 0;
-    let todayRaw = prevState?.lastSnapshot?.waaree?.todayRaw || [];
-    let yesterdayRaw = prevState?.lastSnapshot?.waaree?.yesterdayRaw || [];
+    let todayRaw = Array.isArray(prevState?.lastSnapshot?.waaree?.todayRaw)
+      ? prevState.lastSnapshot.waaree.todayRaw
+      : Array.isArray(rawCacheDisk[`${stationId}_${istClock.ymd}`])
+      ? rawCacheDisk[`${stationId}_${istClock.ymd}`]
+      : [];
+    const yestParts = shiftISTYmd(-1);
+    let yesterdayRaw = Array.isArray(prevState?.lastSnapshot?.waaree?.yesterdayRaw)
+      ? prevState.lastSnapshot.waaree.yesterdayRaw
+      : Array.isArray(rawCacheDisk[`${stationId}_${yestParts.ymd}`])
+      ? rawCacheDisk[`${stationId}_${yestParts.ymd}`]
+      : [];
     let lastSyncedDay = prevState?.lastSnapshot?.waaree?.lastSyncedDay || null;
     let lastRawFetchAt = prevState?.lastRawFetchAt || 0;
     let lastMonthFetchAt = prevState?.lastMonthFetchAt || 0;
@@ -230,7 +292,6 @@ async function runSimultaneousSync(
     let lastEarningsFetchAt = prevState?.lastEarningsFetchAt || 0;
     let lastDeviceFetchAt = prevState?.lastDeviceFetchAt || 0;
     let lastReconnectBackfillAt = prevState?.lastReconnectBackfillAt || 0;
-    const yestParts = shiftISTYmd(-1);
     const commissioningYmd = resolved.commissioningYmd || "2026-10-28";
     const phys = buildPhysicsArgsFromSettings(settings, parseFloat(resolved.capacity) || 3.0);
     const sysCap = phys.dcCapacityKwp;
@@ -331,15 +392,22 @@ async function runSimultaneousSync(
             : prevMonthDays.find((d) => d.index === yestParts.day)?.value || 0;
         generationYesterday = yestMonthlyVal;
         const canCacheYestRaw = yestMonthlyVal > 0 && istClock.yesterdayDay === yestParts.day;
-        await sleep(350);
-        yesterdayRaw = await fetchWaareeRawDayInternal(
-          stationId,
-          { year: yestParts.year, month: yestParts.month, day: yestParts.day },
-          yestParts.ymd,
-          token,
-          canCacheYestRaw,
-          Boolean(statusTransitionedOnline || isSealTrigger || forceWaaree)
-        );
+        if (
+          yesterdayRaw.length === 0 ||
+          forceWaaree ||
+          statusTransitionedOnline ||
+          isSealTrigger
+        ) {
+          await sleep(350);
+          yesterdayRaw = await fetchWaareeRawDayInternal(
+            stationId,
+            { year: yestParts.year, month: yestParts.month, day: yestParts.day },
+            yestParts.ymd,
+            token,
+            canCacheYestRaw,
+            Boolean(statusTransitionedOnline || isSealTrigger || forceWaaree)
+          );
+        }
         lastRawFetchAt = Date.now();
 
         // Dongle Reconnect / Startup Backfill Queue (rate-limited to 1x per 15 min)
@@ -648,10 +716,22 @@ async function runSimultaneousSync(
     let realElectrical = activeDev?.deviceID ? getCachedDeviceRealAll(activeDev.deviceID) : null;
     let alarmsData = null;
 
-    if (activeDev?.deviceID && !isBackoffActive()) {
+    const isNightStandbyWindow =
+      istClock.minutesSinceMidnight < 340 || istClock.minutesSinceMidnight > 1110;
+    if (
+      activeDev?.deviceID &&
+      !isBackoffActive() &&
+      (isGeneratingNow || !isNightStandbyWindow || forceWaaree)
+    ) {
       try {
         const wsAgeMs = trigger === "scheduled" ? 25000 : 30000;
-        const freshReal = await fetchDeviceRealAllWebSocket(activeDev.deviceID, token, wsAgeMs);
+        const wsTimeoutMs = isGeneratingNow ? 3800 : 1500;
+        const freshReal = await fetchDeviceRealAllWebSocket(
+          activeDev.deviceID,
+          token,
+          wsAgeMs,
+          wsTimeoutMs
+        );
         if (freshReal) {
           realElectrical = freshReal;
         }
@@ -696,7 +776,17 @@ async function runSimultaneousSync(
             (resolvedTodayKwh > 0 || todayRawSummary.count > 0)))
     );
 
-    if (!hardwareSyncedYmd && (hardwareMonthKwh !== null || hardwareTotalKwh !== null)) {
+    if (
+      (hardwareMonthKwh !== null || hardwareTotalKwh !== null) &&
+      todayTruthCheck.isFromToday &&
+      isHardwareLive &&
+      (hardwareTodayKwh ?? 0) >= Math.max(0.1, resolvedTodayKwh - 0.15) &&
+      (!hardwareSyncedYmd || hardwareSyncedYmd < istClock.ymd)
+    ) {
+      hardwareSyncedYmd = istClock.ymd;
+      hardwareSyncedMin = todayTruthCheck.latestPacketMinute ?? istClock.minutesSinceMidnight;
+      hardwareSyncedLabel = `${istClock.ymd} ${istClock.clockLabel}`;
+    } else if (!hardwareSyncedYmd && (hardwareMonthKwh !== null || hardwareTotalKwh !== null)) {
       const flowTs = parseIstUploadTimestamp(flowStatus.lastUpdateDate);
       if (flowTs) {
         hardwareSyncedYmd = flowTs.ymd;
@@ -810,6 +900,7 @@ async function runSimultaneousSync(
       lastPreSunriseYmd: isPreSunriseWindow ? istClock.ymd : prevState?.lastPreSunriseYmd || null,
       lastNewDataEvent: newPacketEvent || prevState?.lastNewDataEvent || null,
     });
+    persistSnapshotsToDisk(Boolean(force || !prevState || isSealTrigger || dayRolloverDetected));
 
     broadcastSseEvent(stationId, "sync_snapshot", snapshot);
     if (dayRolloverDetected || preSunriseNeeded) {
@@ -871,13 +962,13 @@ function startSyncSchedulers() {
               runSimultaneousSync(sid, { force: false, trigger: "startup" })
                 .catch(() => {})
                 .finally(resolve);
-            }, idx * 500);
+            }, idx * 350);
           })
       )
     ).then(() => {
       evaluateAndDispatchFleetAlerts().catch(() => {});
     });
-  }, 1500);
+  }, 250);
 
   const rolloverInterval = setInterval(() => {
     const ist = getISTDateParts();
@@ -999,6 +1090,7 @@ function startSyncSchedulers() {
 }
 
 module.exports = {
+  hydrateSnapshotsFromDisk,
   runSimultaneousSync,
   startSyncSchedulers,
 };

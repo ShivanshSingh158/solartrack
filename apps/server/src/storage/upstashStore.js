@@ -9,6 +9,7 @@ const {
   CACHE_FILE,
   WEATHER_HISTORY_CACHE_FILE,
   DAY_RAW_CACHE_FILE,
+  SNAPSHOT_CACHE_FILE,
   ALERT_STATE_FILE,
 } = require("../config/env");
 
@@ -41,6 +42,7 @@ function getManagedFiles() {
     { key: "history_cache", filePath: CACHE_FILE },
     { key: "day_raw_cache", filePath: DAY_RAW_CACHE_FILE },
     { key: "weather_history_cache", filePath: WEATHER_HISTORY_CACHE_FILE },
+    { key: "snapshot_cache", filePath: SNAPSHOT_CACHE_FILE },
     { key: "alert_state", filePath: ALERT_STATE_FILE },
   ];
 }
