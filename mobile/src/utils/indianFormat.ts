@@ -32,7 +32,12 @@ export function formatShortDateIN(input: string | null | undefined, fallback = "
  * Returns current date in Asia/Kolkata as `YYYY-MM-DD` (internal API key)
  * and `DD-MM-YYYY` (Indian display format).
  */
-export function getTodayIstParts(): { ymd: string; displayIN: string; hour: number } {
+export function getTodayIstParts(): {
+  ymd: string;
+  displayIN: string;
+  hour: number;
+  minuteOfDay: number;
+} {
   try {
     const now = new Date();
     const parts = new Intl.DateTimeFormat("en-US", {
@@ -41,6 +46,7 @@ export function getTodayIstParts(): { ymd: string; displayIN: string; hour: numb
       month: "2-digit",
       day: "2-digit",
       hour: "2-digit",
+      minute: "2-digit",
       hour12: false,
     }).formatToParts(now);
     const pick = (t: string) => parts.find((p) => p.type === t)?.value || "01";
@@ -48,13 +54,24 @@ export function getTodayIstParts(): { ymd: string; displayIN: string; hour: numb
     const m = pick("month");
     const d = pick("day");
     const hr = parseInt(pick("hour"), 10) % 24;
-    return { ymd: `${y}-${m}-${d}`, displayIN: `${d}-${m}-${y}`, hour: hr };
+    const min = parseInt(pick("minute"), 10) % 60;
+    return {
+      ymd: `${y}-${m}-${d}`,
+      displayIN: `${d}-${m}-${y}`,
+      hour: hr,
+      minuteOfDay: hr * 60 + min,
+    };
   } catch {
     const now = new Date();
     const y = now.getFullYear();
     const m = String(now.getMonth() + 1).padStart(2, "0");
     const d = String(now.getDate()).padStart(2, "0");
-    return { ymd: `${y}-${m}-${d}`, displayIN: `${d}-${m}-${y}`, hour: now.getHours() };
+    return {
+      ymd: `${y}-${m}-${d}`,
+      displayIN: `${d}-${m}-${y}`,
+      hour: now.getHours(),
+      minuteOfDay: now.getHours() * 60 + now.getMinutes(),
+    };
   }
 }
 

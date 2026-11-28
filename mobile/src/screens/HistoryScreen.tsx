@@ -8,6 +8,8 @@ import {
   Pressable,
   useWindowDimensions,
   PanResponder,
+  Animated,
+  Easing,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
@@ -19,6 +21,7 @@ import Svg, {
   Line,
   Circle,
   Rect,
+  Polygon,
   Text as SvgText,
 } from "react-native-svg";
 import { ChevronLeft, ChevronRight } from "lucide-react-native";
@@ -144,6 +147,14 @@ interface CurveCoordPoint extends HistoryCurvePoint {
   prevY: number | null;
 }
 
+interface SunBeaconInfo {
+  x: number;
+  y: number;
+  kwLabel: string;
+  isLiveConfirmed: boolean;
+  nowIdx: number;
+}
+
 interface CurveGeometry {
   coords: CurveCoordPoint[];
   actualSegments: Array<{ linePath: string; areaPath: string }>;
@@ -152,16 +163,137 @@ interface CurveGeometry {
   prevDayLinePath: string;
   expectedLinePath: string;
   expectedAreaPath: string;
+  expectedElapsedLinePath: string;
+  expectedRemainingLinePath: string;
   yTicks: Array<{ kw: number; y: number }>;
   noonX: number | null;
   gapRects: Array<{ x: number; w: number }>;
   lastActualIdx: number;
+  sunInfo: SunBeaconInfo | null;
   plantLines: Array<{ stationId: string; plantName: string; color: string; path: string }>;
 }
 
 /**
- * Memoized static curve canvas: renders paths & Sunrise/Sunset axis labels once
- * so dragging the scrub crosshair never rebuilds spline geometry or SVG <Path> nodes.
+ * Memoized native-driver Sun corona beacon matching the web Solar Generation Curve:
+ * Breathing outer aura + slowly rotating 12-ray corona + luminous core orb.
+ */
+const LiveSunBeacon = React.memo<{
+  sun: SunBeaconInfo;
+  dimmed: boolean;
+}>(({ sun, dimmed }) => {
+  const pulseAnim = useRef(new Animated.Value(0)).current;
+  const spinAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const pulseLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 1400,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 0,
+          duration: 1400,
+          easing: Easing.inOut(Easing.sin),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    const spinLoop = Animated.loop(
+      Animated.timing(spinAnim, {
+        toValue: 1,
+        duration: 22000,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      })
+    );
+    pulseLoop.start();
+    spinLoop.start();
+    return () => {
+      pulseLoop.stop();
+      spinLoop.stop();
+    };
+  }, [pulseAnim, spinAnim]);
+
+  const haloScale = pulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.88, 1.18],
+  });
+  const haloOpacity = pulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.55, 0.22],
+  });
+  const rotateDeg = spinAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0deg", "360deg"],
+  });
+
+  const coreColor = sun.isLiveConfirmed ? "#10B981" : "#F59E0B";
+  const haloColor = sun.isLiveConfirmed
+    ? "rgba(16, 185, 129, 0.28)"
+    : "rgba(245, 158, 11, 0.30)";
+
+  return (
+    <View
+      pointerEvents="none"
+      style={[
+        styles.sunBeaconWrap,
+        {
+          left: sun.x - 18,
+          top: sun.y - 18,
+          opacity: dimmed ? 0.25 : 1,
+        },
+      ]}
+    >
+      <Animated.View
+        style={[
+          styles.sunHaloRing,
+          {
+            backgroundColor: haloColor,
+            transform: [{ scale: haloScale }],
+            opacity: haloOpacity,
+          },
+        ]}
+      />
+      <Animated.View style={[styles.sunRaysBox, { transform: [{ rotate: rotateDeg }] }]}>
+        <Svg width={36} height={36} viewBox="-18 -18 36 36">
+          {Array.from({ length: 12 }).map((_, rIdx) => {
+            const angle = (rIdx * 30 * Math.PI) / 180;
+            const r1 = 8.2;
+            const r2 = rIdx % 2 === 0 ? 12.2 : 10.4;
+            return (
+              <Line
+                key={rIdx}
+                x1={Math.cos(angle) * r1}
+                y1={Math.sin(angle) * r1}
+                x2={Math.cos(angle) * r2}
+                y2={Math.sin(angle) * r2}
+                stroke={coreColor}
+                strokeWidth={1.5}
+                strokeLinecap="round"
+                opacity={0.9}
+              />
+            );
+          })}
+        </Svg>
+      </Animated.View>
+      <View
+        style={[
+          styles.sunCoreOrb,
+          {
+            backgroundColor: coreColor,
+          },
+        ]}
+      />
+    </View>
+  );
+});
+
+/**
+ * Memoized static curve canvas: renders horizon ribbon, sunbeam cone, elapsed/future
+ * curves, and Sunrise/Sunset axis labels so scrubbing never rebuilds spline <Path> nodes.
  */
 const DayCurveStaticSvg = React.memo<{
   chartW: number;
@@ -169,12 +301,14 @@ const DayCurveStaticSvg = React.memo<{
   padLeft: number;
   padRight: number;
   padTop: number;
+  plotW: number;
   plotH: number;
   baselineY: number;
   geometry: CurveGeometry;
   showDcOverlay: boolean;
   showPrevDayOverlay: boolean;
   comparePlants: boolean;
+  isScrubbing: boolean;
   sunriseText: string;
   sunsetText: string;
   positiveColor: string;
@@ -186,167 +320,264 @@ const DayCurveStaticSvg = React.memo<{
     padLeft,
     padRight,
     padTop,
+    plotW,
     plotH,
     baselineY,
     geometry,
     showDcOverlay,
     showPrevDayOverlay,
     comparePlants,
+    isScrubbing,
     sunriseText,
     sunsetText,
     positiveColor,
     solarGoldColor,
-  }) => (
-    <Svg width={chartW} height={chartH}>
-      <Defs>
-        <SvgGrad id="actGrad" x1="0" y1="0" x2="0" y2="1">
-          <Stop offset="0%" stopColor="#10B981" stopOpacity={0.26} />
-          <Stop offset="100%" stopColor="#10B981" stopOpacity={0.02} />
-        </SvgGrad>
-        <SvgGrad id="skyGrad" x1="0" y1="0" x2="0" y2="1">
-          <Stop offset="0%" stopColor="#F59E0B" stopOpacity={0.13} />
-          <Stop offset="100%" stopColor="#F59E0B" stopOpacity={0.0} />
-        </SvgGrad>
-      </Defs>
+  }) => {
+    const sun = geometry.sunInfo;
+    const beamColor = sun?.isLiveConfirmed ? "#10B981" : "#F59E0B";
+    const sunLabelAnchor = sun
+      ? sun.x < padLeft + 46
+        ? "start"
+        : sun.x > chartW - padRight - 46
+        ? "end"
+        : "middle"
+      : "middle";
 
-      {geometry.yTicks.map((tick, tIdx) => (
-        <React.Fragment key={`y_${tIdx}`}>
-          <Line
-            x1={padLeft}
-            y1={tick.y}
-            x2={chartW - padRight}
-            y2={tick.y}
-            stroke={tick.kw === 0 ? "rgba(15,23,42,0.14)" : "rgba(15,23,42,0.06)"}
-            strokeWidth={tick.kw === 0 ? 1.1 : 1}
-            strokeDasharray={tick.kw === 0 ? undefined : "4,4"}
-          />
-          <SvgText
-            x={padLeft - 6}
-            y={tick.y + 3.5}
-            textAnchor="end"
-            fill="#94A3B8"
-            fontSize={9.5}
-            fontWeight="600"
-          >
-            {tick.kw.toFixed(1)}
-          </SvgText>
-        </React.Fragment>
-      ))}
+    return (
+      <Svg width={chartW} height={chartH}>
+        <Defs>
+          <SvgGrad id="actGrad" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0%" stopColor="#10B981" stopOpacity={0.28} />
+            <Stop offset="100%" stopColor="#10B981" stopOpacity={0.02} />
+          </SvgGrad>
+          <SvgGrad id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0%" stopColor="#F59E0B" stopOpacity={0.14} />
+            <Stop offset="100%" stopColor="#F59E0B" stopOpacity={0.01} />
+          </SvgGrad>
+          <SvgGrad id="horizonGrad" x1="0" y1="0" x2="1" y2="0">
+            <Stop offset="0%" stopColor="#F59E0B" stopOpacity={0.55} />
+            <Stop offset="25%" stopColor="#38BDF8" stopOpacity={0.45} />
+            <Stop offset="50%" stopColor="#0EA5E9" stopOpacity={0.62} />
+            <Stop offset="75%" stopColor="#38BDF8" stopOpacity={0.45} />
+            <Stop offset="100%" stopColor="#F97316" stopOpacity={0.55} />
+          </SvgGrad>
+          <SvgGrad id="sunBeamGrad" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0%" stopColor={beamColor} stopOpacity={0.32} />
+            <Stop offset="100%" stopColor={beamColor} stopOpacity={0.0} />
+          </SvgGrad>
+        </Defs>
 
-      {geometry.noonX != null ? (
-        <Line
-          x1={geometry.noonX}
-          y1={padTop}
-          x2={geometry.noonX}
-          y2={baselineY}
-          stroke="rgba(15,23,42,0.05)"
-          strokeWidth={1}
-          strokeDasharray="3,4"
-        />
-      ) : null}
-
-      {geometry.gapRects.map((gr, i) => (
-        <Rect
-          key={`gap_${i}`}
-          x={gr.x}
-          y={padTop}
-          width={gr.w}
-          height={plotH}
-          fill="rgba(245, 158, 11, 0.08)"
-        />
-      ))}
-
-      {/* Sunrise & Sunset X-axis endpoints only (zero colliding middle labels) */}
-      <SvgText
-        x={padLeft}
-        y={baselineY + 16}
-        textAnchor="start"
-        fill="#64748B"
-        fontSize={10}
-        fontWeight="600"
-      >
-        {sunriseText}
-      </SvgText>
-      <SvgText
-        x={chartW - padRight}
-        y={baselineY + 16}
-        textAnchor="end"
-        fill="#64748B"
-        fontSize={10}
-        fontWeight="600"
-      >
-        {sunsetText}
-      </SvgText>
-
-      {geometry.expectedAreaPath ? (
-        <Path d={geometry.expectedAreaPath} fill="url(#skyGrad)" />
-      ) : null}
-      {geometry.expectedLinePath ? (
-        <Path
-          d={geometry.expectedLinePath}
-          fill="none"
-          stroke={solarGoldColor}
-          strokeWidth={1.7}
-          strokeDasharray="4,4"
-          strokeLinecap="round"
-        />
-      ) : null}
-
-      {showPrevDayOverlay && geometry.prevDayLinePath ? (
-        <Path
-          d={geometry.prevDayLinePath}
-          fill="none"
-          stroke="#64748B"
-          strokeWidth={1.7}
-          strokeDasharray="3,3"
-          strokeLinecap="round"
-        />
-      ) : null}
-
-      {showDcOverlay &&
-        geometry.dcLossBandPaths.map((d, i) => (
-          <Path key={`dcband_${i}`} d={d} fill="rgba(99, 102, 241, 0.14)" />
+        {geometry.yTicks.map((tick, tIdx) => (
+          <React.Fragment key={`y_${tIdx}`}>
+            <Line
+              x1={padLeft}
+              y1={tick.y}
+              x2={chartW - padRight}
+              y2={tick.y}
+              stroke={tick.kw === 0 ? "rgba(15,23,42,0.12)" : "rgba(15,23,42,0.06)"}
+              strokeWidth={tick.kw === 0 ? 1 : 1}
+              strokeDasharray={tick.kw === 0 ? undefined : "4,4"}
+            />
+            <SvgText
+              x={padLeft - 6}
+              y={tick.y + 3.5}
+              textAnchor="end"
+              fill="#94A3B8"
+              fontSize={9.5}
+              fontWeight="600"
+            >
+              {tick.kw.toFixed(1)}
+            </SvgText>
+          </React.Fragment>
         ))}
-      {showDcOverlay && geometry.dcLinePath ? (
-        <Path
-          d={geometry.dcLinePath}
-          fill="none"
-          stroke="#6366F1"
-          strokeWidth={1.9}
-          strokeLinecap="round"
-        />
-      ) : null}
 
-      {!comparePlants
-        ? geometry.actualSegments.map((seg, idx) => (
-            <React.Fragment key={`seg_${idx}`}>
-              {seg.areaPath ? <Path d={seg.areaPath} fill="url(#actGrad)" /> : null}
-              {seg.linePath ? (
-                <Path
-                  d={seg.linePath}
-                  fill="none"
-                  stroke={positiveColor}
-                  strokeWidth={2.4}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              ) : null}
-            </React.Fragment>
-          ))
-        : geometry.plantLines.map((pl) =>
-            pl.path ? (
+        {geometry.noonX != null ? (
+          <Line
+            x1={geometry.noonX}
+            y1={padTop}
+            x2={geometry.noonX}
+            y2={baselineY}
+            stroke="rgba(15,23,42,0.05)"
+            strokeWidth={1}
+            strokeDasharray="3,4"
+          />
+        ) : null}
+
+        {geometry.gapRects.map((gr, i) => (
+          <Rect
+            key={`gap_${i}`}
+            x={gr.x}
+            y={padTop}
+            width={gr.w}
+            height={plotH}
+            fill="rgba(245, 158, 11, 0.08)"
+          />
+        ))}
+
+        {/* Sunrise-to-Sunset subtle sky gradient ribbon along horizon baseline */}
+        <Rect
+          x={padLeft}
+          y={baselineY - 1}
+          width={plotW}
+          height={2.5}
+          rx={1.25}
+          fill="url(#horizonGrad)"
+        />
+
+        {/* Sunrise & Sunset X-axis endpoints only (zero colliding middle labels) */}
+        <SvgText
+          x={padLeft}
+          y={baselineY + 16}
+          textAnchor="start"
+          fill="#64748B"
+          fontSize={10}
+          fontWeight="600"
+        >
+          {sunriseText}
+        </SvgText>
+        <SvgText
+          x={chartW - padRight}
+          y={baselineY + 16}
+          textAnchor="end"
+          fill="#64748B"
+          fontSize={10}
+          fontWeight="600"
+        >
+          {sunsetText}
+        </SvgText>
+
+        {geometry.expectedAreaPath ? (
+          <Path d={geometry.expectedAreaPath} fill="url(#skyGrad)" />
+        ) : null}
+
+        {sun ? (
+          <>
+            {geometry.expectedElapsedLinePath ? (
               <Path
-                key={pl.stationId}
-                d={pl.path}
+                d={geometry.expectedElapsedLinePath}
                 fill="none"
-                stroke={pl.color}
-                strokeWidth={2.2}
+                stroke={solarGoldColor}
+                strokeWidth={1.9}
+                strokeDasharray="4,3"
                 strokeLinecap="round"
+                opacity={0.95}
               />
-            ) : null
-          )}
-    </Svg>
-  )
+            ) : null}
+            {geometry.expectedRemainingLinePath ? (
+              <Path
+                d={geometry.expectedRemainingLinePath}
+                fill="none"
+                stroke={solarGoldColor}
+                strokeWidth={1.55}
+                strokeDasharray="4,4"
+                strokeLinecap="round"
+                opacity={0.48}
+              />
+            ) : null}
+          </>
+        ) : geometry.expectedLinePath ? (
+          <Path
+            d={geometry.expectedLinePath}
+            fill="none"
+            stroke={solarGoldColor}
+            strokeWidth={1.7}
+            strokeDasharray="4,4"
+            strokeLinecap="round"
+          />
+        ) : null}
+
+        {showPrevDayOverlay && geometry.prevDayLinePath ? (
+          <Path
+            d={geometry.prevDayLinePath}
+            fill="none"
+            stroke="#64748B"
+            strokeWidth={1.7}
+            strokeDasharray="3,3"
+            strokeLinecap="round"
+          />
+        ) : null}
+
+        {showDcOverlay &&
+          geometry.dcLossBandPaths.map((d, i) => (
+            <Path key={`dcband_${i}`} d={d} fill="rgba(99, 102, 241, 0.14)" />
+          ))}
+        {showDcOverlay && geometry.dcLinePath ? (
+          <Path
+            d={geometry.dcLinePath}
+            fill="none"
+            stroke="#6366F1"
+            strokeWidth={1.9}
+            strokeLinecap="round"
+          />
+        ) : null}
+
+        {!comparePlants
+          ? geometry.actualSegments.map((seg, idx) => (
+              <React.Fragment key={`seg_${idx}`}>
+                {seg.areaPath ? <Path d={seg.areaPath} fill="url(#actGrad)" /> : null}
+                {seg.linePath ? (
+                  <Path
+                    d={seg.linePath}
+                    fill="none"
+                    stroke={positiveColor}
+                    strokeWidth={2.5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                ) : null}
+              </React.Fragment>
+            ))
+          : geometry.plantLines.map((pl) =>
+              pl.path ? (
+                <Path
+                  key={pl.stationId}
+                  d={pl.path}
+                  fill="none"
+                  stroke={pl.color}
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
+                />
+              ) : null
+            )}
+
+        {/* Website-style live sunbeam drop cone + kW readout on active daytime today */}
+        {sun ? (
+          <>
+            <Polygon
+              points={`${(sun.x - 10).toFixed(1)},${(sun.y + 4).toFixed(1)} ${(sun.x + 10).toFixed(
+                1
+              )},${(sun.y + 4).toFixed(1)} ${(sun.x + 20).toFixed(1)},${(baselineY - 1).toFixed(
+                1
+              )} ${(sun.x - 20).toFixed(1)},${(baselineY - 1).toFixed(1)}`}
+              fill="url(#sunBeamGrad)"
+            />
+            <Line
+              x1={sun.x}
+              x2={sun.x}
+              y1={sun.y + 7}
+              y2={baselineY}
+              stroke={beamColor}
+              strokeWidth={1.15}
+              strokeDasharray="3,3"
+              opacity={0.68}
+            />
+            {!isScrubbing && sun.kwLabel ? (
+              <SvgText
+                x={sun.x}
+                y={Math.max(padTop + 10, sun.y - 16)}
+                textAnchor={sunLabelAnchor}
+                fill={sun.isLiveConfirmed ? "#065F46" : "#B45309"}
+                fontSize={10.5}
+                fontWeight="700"
+              >
+                {sun.kwLabel}
+              </SvgText>
+            ) : null}
+          </>
+        ) : null}
+      </Svg>
+    );
+  }
 );
 
 /**
@@ -358,7 +589,7 @@ const DayScrubOverlaySvg = React.memo<{
   padTop: number;
   baselineY: number;
   activePoint: CurveCoordPoint | null;
-  isScrubbing: boolean;
+  visible: boolean;
   showDcOverlay: boolean;
   showPrevDayOverlay: boolean;
 }>(
@@ -368,11 +599,11 @@ const DayScrubOverlaySvg = React.memo<{
     padTop,
     baselineY,
     activePoint,
-    isScrubbing,
+    visible,
     showDcOverlay,
     showPrevDayOverlay,
   }) => {
-    if (!activePoint) return null;
+    if (!visible || !activePoint) return null;
     return (
       <Svg
         pointerEvents="none"
@@ -385,8 +616,8 @@ const DayScrubOverlaySvg = React.memo<{
           y1={padTop}
           x2={activePoint.x}
           y2={baselineY}
-          stroke={isScrubbing ? "rgba(15,23,42,0.34)" : "rgba(15,23,42,0.16)"}
-          strokeWidth={isScrubbing ? 1.3 : 1}
+          stroke="rgba(15,23,42,0.34)"
+          strokeWidth={1.3}
           strokeDasharray="3,3"
         />
         <Circle
@@ -621,6 +852,14 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const requestSeqRef = useRef<number>(0);
   const monthScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const didAutoScrollMonthRef = useRef<string>("");
+  const [nowMinuteOfDay, setNowMinuteOfDay] = useState<number>(() => todayParts.minuteOfDay);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setNowMinuteOfDay(getTodayIstParts().minuteOfDay);
+    }, 30000);
+    return () => clearInterval(id);
+  }, []);
 
   const hydrateInstant = useCallback(
     (ctx: string, m: HistoryMode, d: string, weekEnd: string, ym: string, yr: number) => {
@@ -742,6 +981,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const plotH = chartH - padTop - padBottom;
   const baselineY = padTop + plotH;
 
+  const isDaytimeToday =
+    selectedDate === todayYmd && !(overview?.systemStatus?.isNight ?? false);
+
   const curveGeometry = useMemo<CurveGeometry>(() => {
     const pts = data?.hourlyCurve || [];
     if (pts.length === 0) {
@@ -753,10 +995,13 @@ export const HistoryScreen: React.FC = React.memo(() => {
         prevDayLinePath: "",
         expectedLinePath: "",
         expectedAreaPath: "",
+        expectedElapsedLinePath: "",
+        expectedRemainingLinePath: "",
         yTicks: [],
         noonX: null,
         gapRects: [],
         lastActualIdx: -1,
+        sunInfo: null,
         plantLines: [],
       };
     }
@@ -804,6 +1049,63 @@ export const HistoryScreen: React.FC = React.memo(() => {
             1
           )} L ${expPts[0].x.toFixed(1)} ${baselineY.toFixed(1)} Z`
         : "";
+
+    let sunInfo: SunBeaconInfo | null = null;
+    let expectedElapsedLinePath = "";
+    let expectedRemainingLinePath = "";
+    if (isDaytimeToday && coords.length >= 2 && nowMinuteOfDay >= firstMin && nowMinuteOfDay <= lastMin) {
+      let nowIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < coords.length; i++) {
+        const dist = Math.abs(coords[i].minute - nowMinuteOfDay);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nowIdx = i;
+        }
+      }
+      const clampedIdx = Math.min(coords.length - 2, Math.max(0, nowIdx));
+      const cA = coords[clampedIdx];
+      const cB = coords[clampedIdx + 1];
+      const segSpan = Math.max(1, cB.minute - cA.minute);
+      const frac = Math.max(0, Math.min(1, (nowMinuteOfDay - cA.minute) / segSpan));
+      const sunX = minToX(nowMinuteOfDay);
+      const interpExpKw = cA.expectedKw + (cB.expectedKw - cA.expectedKw) * frac;
+      const sunExpY = kwToY(interpExpKw);
+
+      // Snap sun onto live AC dot if generating right now; otherwise ride Expected curve seamlessly
+      let livePoint: CurveCoordPoint | null = null;
+      for (let i = coords.length - 1; i >= 0; i--) {
+        if (coords[i].actY != null && Math.abs(coords[i].minute - nowMinuteOfDay) <= 20) {
+          livePoint = coords[i];
+          break;
+        }
+      }
+      const isLiveConfirmed = Boolean(livePoint && livePoint.actualKw != null && livePoint.actualKw > 0.02);
+      const sunY = isLiveConfirmed && livePoint?.actY != null ? livePoint.actY : sunExpY;
+      const kwNum = isLiveConfirmed ? livePoint!.actualKw! : interpExpKw;
+      const kwLabel =
+        kwNum > 0.02
+          ? `${isLiveConfirmed ? "" : "~"}${kwNum.toFixed(2)} kW`
+          : "";
+
+      sunInfo = {
+        x: sunX,
+        y: sunY,
+        kwLabel,
+        isLiveConfirmed,
+        nowIdx,
+      };
+
+      const splitPoint = { x: sunX, y: sunExpY };
+      const elapsedExpPts = [...coords.filter((c) => c.minute < nowMinuteOfDay).map((c) => ({ x: c.x, y: c.expY })), splitPoint];
+      const remainingExpPts = [splitPoint, ...coords.filter((c) => c.minute > nowMinuteOfDay).map((c) => ({ x: c.x, y: c.expY }))];
+      if (elapsedExpPts.length >= 2) {
+        expectedElapsedLinePath = buildSmoothSpline(elapsedExpPts, padTop, baselineY, 0.22);
+      }
+      if (remainingExpPts.length >= 2) {
+        expectedRemainingLinePath = buildSmoothSpline(remainingExpPts, padTop, baselineY, 0.22);
+      }
+    }
 
     const rawSegs: Array<Array<{ x: number; y: number; minute: number }>> = [];
     let currentSeg: Array<{ x: number; y: number; minute: number }> = [];
@@ -884,13 +1186,16 @@ export const HistoryScreen: React.FC = React.memo(() => {
       prevDayLinePath,
       expectedLinePath,
       expectedAreaPath,
+      expectedElapsedLinePath,
+      expectedRemainingLinePath,
       yTicks,
       noonX,
       gapRects,
       lastActualIdx,
+      sunInfo,
       plantLines,
     };
-  }, [data, plotW, plotH, baselineY, showDcOverlay, showPrevDayOverlay]);
+  }, [data, plotW, plotH, baselineY, showDcOverlay, showPrevDayOverlay, isDaytimeToday, nowMinuteOfDay]);
 
   const coordsLengthRef = useRef(0);
   coordsLengthRef.current = curveGeometry.coords.length;
@@ -938,7 +1243,18 @@ export const HistoryScreen: React.FC = React.memo(() => {
       return curveGeometry.coords[scrubIdx];
     }
     if (curveGeometry.lastActualIdx >= 0 && curveGeometry.coords[curveGeometry.lastActualIdx]) {
-      return curveGeometry.coords[curveGeometry.lastActualIdx];
+      const lastPt = curveGeometry.coords[curveGeometry.lastActualIdx];
+      // If inverter stopped hours earlier during Today daylight, show current IST time instead of stale point
+      if (
+        curveGeometry.sunInfo &&
+        Math.abs(curveGeometry.coords[curveGeometry.sunInfo.nowIdx]?.minute - lastPt.minute) > 25
+      ) {
+        return curveGeometry.coords[curveGeometry.sunInfo.nowIdx];
+      }
+      return lastPt;
+    }
+    if (curveGeometry.sunInfo && curveGeometry.coords[curveGeometry.sunInfo.nowIdx]) {
+      return curveGeometry.coords[curveGeometry.sunInfo.nowIdx];
     }
     return curveGeometry.coords[Math.floor(curveGeometry.coords.length / 2)];
   }, [curveGeometry, scrubIdx]);
@@ -1229,24 +1545,29 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     padLeft={padLeft}
                     padRight={padRight}
                     padTop={padTop}
+                    plotW={plotW}
                     plotH={plotH}
                     baselineY={baselineY}
                     geometry={curveGeometry}
                     showDcOverlay={showDcOverlay}
                     showPrevDayOverlay={showPrevDayOverlay}
                     comparePlants={comparePlants}
+                    isScrubbing={isScrubbing}
                     sunriseText={sunriseAxis}
                     sunsetText={sunsetAxis}
                     positiveColor="#059669"
                     solarGoldColor="#F59E0B"
                   />
+                  {curveGeometry.sunInfo ? (
+                    <LiveSunBeacon sun={curveGeometry.sunInfo} dimmed={isScrubbing} />
+                  ) : null}
                   <DayScrubOverlaySvg
                     chartW={chartW}
                     chartH={chartH}
                     padTop={padTop}
                     baselineY={baselineY}
                     activePoint={activePoint}
-                    isScrubbing={isScrubbing}
+                    visible={isScrubbing || !curveGeometry.sunInfo}
                     showDcOverlay={showDcOverlay}
                     showPrevDayOverlay={showPrevDayOverlay}
                   />
@@ -1788,6 +2109,33 @@ const styles = StyleSheet.create({
   chartSkeletonWrap: {
     paddingHorizontal: 16,
     paddingVertical: 14,
+  },
+  sunBeaconWrap: {
+    position: "absolute",
+    width: 36,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sunHaloRing: {
+    position: "absolute",
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+  },
+  sunRaysBox: {
+    position: "absolute",
+    width: 36,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sunCoreOrb: {
+    width: 11,
+    height: 11,
+    borderRadius: 5.5,
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
   },
   scrubRow: {
     flexDirection: "row",
