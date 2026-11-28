@@ -1,5 +1,6 @@
 const fs = require("fs");
 const solarTruth = require("@solar-track/core/physics");
+const { buildCanonicalSolarSnapshot } = require("@solar-track/core/snapshot");
 const {
   DAY_RAW_CACHE_FILE,
   DEVICE_LIST_CACHE_TTL_MS,
@@ -114,13 +115,77 @@ function resolveContextPlants(fleetPlants, contextParam) {
 }
 
 /**
- * Ensure snapshots exist in stationSyncState (sequentially to respect Waaree 400ms stagger).
+ * Compute canonical Web-equivalent solar telemetry snapshot for one station.
+ */
+function computePlantCanonicalSummary(plant, snap, settings) {
+  if (!snap) return null;
+  const w = snap.waaree || {};
+  const sum = w.summary || {};
+  try {
+    const cap =
+      plant?.capacityKwp || Number(settings?.dcCapacityKwp) || Number(sum.capacity) || 3.0;
+    return buildCanonicalSolarSnapshot({
+      settings: {
+        ...settings,
+        dcCapacityKwp: cap,
+        systemCapacity: cap,
+        plantDisplayName: plant?.plantName || settings?.plantDisplayName,
+      },
+      weatherData: snap.weather || null,
+      summaryData: {
+        ...sum,
+        capacity: String(cap),
+      },
+      flowData: w.flow || null,
+      monthDays: w.monthlyDays || [],
+      prevMonthDays: w.prevMonthDays || [],
+      todayRaw: w.todayRaw || [],
+      yesterdayRaw: w.yesterdayRaw || [],
+      lastSyncedDay: w.lastSyncedDay || null,
+      intelligenceReport: snap.intelligenceReport || null,
+      realElectrical: snap.realElectrical || null,
+      alarms: w.alarms || null,
+      commissioningYmd: plant?.createdDate ? String(plant.createdDate).slice(0, 10) : undefined,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function resolvePlantEnergyTotals(plant, snap, settings, canonicalArg = null) {
+  const w = snap?.waaree || {};
+  const sum = w.summary || {};
+  const flowStatus = w.flow?.result?.status || {};
+  const canonical = canonicalArg ?? computePlantCanonicalSummary(plant, snap, settings);
+  const canonicalTodayKwh = Number(canonical?.today?.displayKwh ?? 0);
+  const todayKwh = round2(
+    Math.max(
+      Number(sum.generationToday ?? 0),
+      Number(sum.hardwareTodayKwh ?? 0),
+      Number(sum.flowYieldTodayRaw ?? 0),
+      parseFloat(flowStatus.yieldToday || "0") || 0,
+      Number.isFinite(canonicalTodayKwh) ? canonicalTodayKwh : 0
+    )
+  );
+  const yesterdayKwh = round2(canonical?.yesterday?.displayKwh ?? sum.generationYesterday ?? 0);
+  const monthKwh = round1(sum.hardwareMonthKwh ?? sum.generationMonth ?? canonical?.month?.physicalTotalKwh ?? 0);
+  const lifetimeKwh = round1(sum.hardwareTotalKwh ?? sum.generationTotal ?? canonical?.lifetime?.kwh ?? 0);
+  return { canonical, todayKwh, yesterdayKwh, monthKwh, lifetimeKwh };
+}
+
+/**
+ * Ensure snapshots exist and stay reasonably fresh in stationSyncState (sequentially to respect Waaree stagger).
  */
 async function ensureStationSnapshots(plants, { force = false } = {}) {
   const snapshots = new Map();
+  const nowMs = Date.now();
   for (const p of plants) {
     let entry = stationSyncState.get(p.stationId);
-    if (force || !entry?.lastSnapshot) {
+    const syncedAtMs = entry?.lastSnapshot?.syncedAtIso
+      ? Date.parse(entry.lastSnapshot.syncedAtIso)
+      : 0;
+    const ageMs = syncedAtMs > 0 ? nowMs - syncedAtMs : Infinity;
+    if (force || !entry?.lastSnapshot || ageMs > 35000) {
       try {
         const snap = await runSimultaneousSync(p.stationId, {
           force,
@@ -263,6 +328,7 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
     const solarFlowVal = parseFloat(w.flow?.result?.node?.solar?.power?.value || "0") || 0;
     const deviceFlowVal = parseFloat(w.flow?.result?.node?.device?.power?.value || "0") || 0;
     const modbus = snap.realElectrical || null;
+    const canonical = computePlantCanonicalSummary(p, snap, settings);
 
     const hardwareLiveKw = round2(
       modbus?.grid?.totalAcKw != null && modbus.grid.totalAcKw > 0
@@ -271,10 +337,10 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
         ? solarFlowVal
         : deviceFlowVal > 0
         ? deviceFlowVal
-        : sum.livePowerKw ?? 0
+        : sum.livePowerKw ?? canonical?.truth?.safeGenerationKw ?? 0
     );
 
-    const isOnline = Boolean(w.isHardwareLive);
+    const isOnline = Boolean(w.isHardwareLive || canonical?.truth?.isOnline);
     if (isOnline) {
       onlineCount += 1;
       anyLiveHardware = true;
@@ -307,11 +373,12 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
     const useSatelliteEstimate = !isOnline && !plantIsNight && !gridCutCandidate && hardwareLiveKw <= 0.02;
     const liveKw = useSatelliteEstimate ? estKwNow : hardwareLiveKw;
 
-    const rawTodayKwh = round2(sum.generationToday ?? 0);
+    const totals = resolvePlantEnergyTotals(p, snap, settings, canonical);
+    const rawTodayKwh = totals.todayKwh;
     const todayKwh = useSatelliteEstimate ? round2(Math.max(rawTodayKwh, estCumKwhNow)) : rawTodayKwh;
-    const yesterdayKwh = round2(sum.generationYesterday ?? 0);
-    const monthKwh = round1(sum.hardwareMonthKwh ?? sum.generationMonth ?? 0);
-    const lifetimeKwh = round1(sum.hardwareTotalKwh ?? sum.generationTotal ?? 0);
+    const yesterdayKwh = totals.yesterdayKwh;
+    const monthKwh = totals.monthKwh;
+    const lifetimeKwh = totals.lifetimeKwh;
 
     totalHardwareLiveKw += hardwareLiveKw;
     totalLiveKw += liveKw;
@@ -710,11 +777,12 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
   let summaryLifetimeKwh = 0;
 
   for (const p of targetPlants) {
-    const sum = snapshots.get(p.stationId)?.waaree?.summary || {};
-    summaryTodayKwh += Number(sum.generationToday ?? 0);
-    summaryYesterdayKwh += Number(sum.generationYesterday ?? 0);
-    summaryMonthKwh += Number(sum.hardwareMonthKwh ?? sum.generationMonth ?? 0);
-    summaryLifetimeKwh += Number(sum.hardwareTotalKwh ?? sum.generationTotal ?? 0);
+    const snap = snapshots.get(p.stationId);
+    const totals = resolvePlantEnergyTotals(p, snap, settings);
+    summaryTodayKwh += totals.todayKwh;
+    summaryYesterdayKwh += totals.yesterdayKwh;
+    summaryMonthKwh += totals.monthKwh;
+    summaryLifetimeKwh += totals.lifetimeKwh;
   }
 
   // 1. DAY MODE: True 5-minute curve (`generationPower`) + DC input (`pvPower`) + Previous Day + Expected curve
@@ -1309,16 +1377,14 @@ async function buildV2SavingsPayload({ profile, contextParam }) {
 
   for (const p of targetPlants) {
     totalCap += p.capacityKwp || 3.0;
-    const sum = snapshots.get(p.stationId)?.waaree?.summary || {};
-    const tKwh = Number(sum.generationToday ?? 0);
-    const mKwh = Number(sum.hardwareMonthKwh ?? sum.generationMonth ?? 0);
-    const lKwh = Number(sum.hardwareTotalKwh ?? sum.generationTotal ?? 0);
-    todayKwh += tKwh;
-    monthKwh += mKwh;
-    lifetimeKwh += lKwh;
+    const snap = snapshots.get(p.stationId);
+    const totals = resolvePlantEnergyTotals(p, snap, settings);
+    todayKwh += totals.todayKwh;
+    monthKwh += totals.monthKwh;
+    lifetimeKwh += totals.lifetimeKwh;
     // Always compute strictly in INR using user's INR electricity tariff
-    monthInr += Math.round(mKwh * tariff);
-    lifetimeInr += Math.round(lKwh * tariff);
+    monthInr += Math.round(totals.monthKwh * tariff);
+    lifetimeInr += Math.round(totals.lifetimeKwh * tariff);
   }
 
   const todayInr = Math.round(todayKwh * tariff);

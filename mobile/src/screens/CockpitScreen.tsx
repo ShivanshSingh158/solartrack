@@ -187,7 +187,11 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
 
     const statusDotColor = showGridCutOnly
       ? "#DC2626"
-      : isOffline || isEstimatedDay
+      : isEstimatedDay
+      ? "#D97706"
+      : overview?.meta?.dataState === "LIVE"
+      ? "#10B981"
+      : isOffline
       ? "#D97706"
       : "#10B981";
 

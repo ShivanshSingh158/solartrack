@@ -405,6 +405,10 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
       ? "#94A3B8"
       : dataState === "ESTIMATED" && !isPreview
       ? "#D97706"
+      : dataState === "LIVE" && !isPreview
+      ? isDarkTheme
+        ? "#34D399"
+        : "#10B981"
       : sky.dotColor;
 
     return (
