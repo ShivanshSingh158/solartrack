@@ -1,14 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  RefreshControl,
-  TouchableOpacity,
-} from "react-native";
+import { View, Text, StyleSheet, ScrollView, RefreshControl, TouchableOpacity } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { LinearGradient } from "expo-linear-gradient";
 import { solarClient, HealthPayload } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
@@ -34,7 +26,8 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
   const insets = useSafeAreaInsets();
 
-  const initialSid = activeContext && activeContext !== "combined" ? activeContext : user.stationId || "";
+  const initialSid =
+    activeContext && activeContext !== "combined" ? activeContext : user.stationId || "";
   const [selectedStationId, setSelectedStationId] = useState<string>(initialSid);
   const [data, setData] = useState<HealthPayload | null>(() =>
     solarClient.readMemCache<HealthPayload>(`health_${initialSid || "primary"}`)
@@ -90,6 +83,16 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
   const isHydrating = !data;
   const mpptStrings = data?.mppt && data.mppt.length > 0 ? data.mppt : [];
   const thermalSafety = data?.thermalSafety || null;
+  const tempDisplay =
+    data?.inverter?.cellTempC ?? thermalSafety?.cellTempC ?? data?.inverter?.temperatureC ?? null;
+  const syncPctDisplay =
+    data?.inverter?.loggerDeliveryPct ??
+    (data?.sync14Days?.length
+      ? Math.round(
+          (data.sync14Days.filter((d) => d.status !== "offline").length / data.sync14Days.length) *
+            100
+        )
+      : null);
 
   const syncColor = (st: string) => {
     if (st === "complete") return palette.positiveColor;
@@ -98,19 +101,24 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
     return "#CBD5E1";
   };
 
+  const isOnlineHero = data?.inverter?.status === "Generating";
+
   return (
     <AtmosphericBackground mode={atmosphereMode}>
       <ScrollView
         style={styles.container}
-        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 22) }]}
+        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
         }
         showsVerticalScrollIndicator={false}
       >
+        {/* Clean Aligned Header */}
         <View style={styles.headerRow}>
-          <View style={{ flex: 1, marginRight: 10 }}>
-            <Text style={[styles.title, { color: palette.textPrimary }]}>{hc.title}</Text>
+          <View style={styles.headerTitleWrap}>
+            <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
+              {hc.title}
+            </Text>
             <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
               {data?.fleetSummary.statusLabel
                 ? localizeSystemStatus(data.fleetSummary.statusLabel, lang)
@@ -135,127 +143,164 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
         )}
 
         <ShimmerHost isDark={false}>
-          {/* Static Hero Glass Inverter Stage + Inline Data Skeletons */}
-          <LinearGradient
-            colors={["#FFFFFF", "#F8F9FA", "#F1F3F5"]}
-            style={[
-              styles.heroBanner,
-              { borderColor: palette.hairline, shadowColor: palette.shadowColor },
-            ]}
-          >
-            <View style={styles.heroTop}>
-              <Text style={[styles.inverterModel, { color: palette.textPrimary }]} numberOfLines={1}>
+          {/* Unified White Hero Inverter Stage */}
+          <View style={styles.heroCard}>
+            <View style={styles.heroTopRow}>
+              <Text style={styles.inverterModel} numberOfLines={1}>
                 {data?.inverter?.model || hc.machineDefault}
               </Text>
               {isHydrating || !data.inverter ? (
-                <SkeletonBox width={68} height={18} borderRadius={6} />
+                <SkeletonBox width={74} height={20} borderRadius={10} />
               ) : (
-                <Text style={[styles.statusWord, { color: palette.positiveColor }]}>
-                  {localizeSystemStatus(data.inverter.status, lang)}
-                </Text>
+                <View style={[styles.statusBadge, !isOnlineHero && styles.statusBadgeMuted]}>
+                  <View
+                    style={[
+                      styles.statusDot,
+                      { backgroundColor: isOnlineHero ? palette.positiveColor : "#64748B" },
+                    ]}
+                  />
+                  <Text
+                    style={[
+                      styles.statusWord,
+                      { color: isOnlineHero ? palette.positiveColor : "#475569" },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {localizeSystemStatus(data.inverter.status, lang)}
+                  </Text>
+                </View>
               )}
             </View>
+
             {isHydrating || !data.inverter ? (
-              <SkeletonBox width={180} height={13} borderRadius={5} style={{ marginTop: 6, marginBottom: 14 }} />
+              <SkeletonBox width={190} height={13} borderRadius={5} style={{ marginTop: 6, marginBottom: 14 }} />
             ) : (
-              <Text style={[styles.packetText, TABULAR_NUMS, { color: palette.textMuted }]}>
+              <Text style={[styles.packetText, TABULAR_NUMS]} numberOfLines={1}>
                 {hc.lastCheck}: {formatDateInsideTextIN(data.inverter.lastPacketLabel)}
                 {data.inverter.deviceSN ? ` · SN ${data.inverter.deviceSN}` : ""}
               </Text>
             )}
 
-            <View style={styles.coreMetrics}>
-              <View style={styles.coreCol}>
-                <Text style={[styles.eyebrow, { color: palette.textMuted }]} numberOfLines={1}>
-                  {hc.machineHeat}
-                </Text>
-                {isHydrating || !data.inverter ? (
-                  <SkeletonBox width={64} height={26} borderRadius={7} />
-                ) : (
-                  <RollingNumber
-                    value={data.inverter.temperatureC != null ? String(data.inverter.temperatureC) : "--"}
-                    suffix={data.inverter.temperatureC != null ? "°C" : ""}
-                    style={[styles.coreVal, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.coreUnit, { color: palette.textMuted }]}
-                  />
-                )}
-              </View>
-              <View style={styles.coreCol}>
-                <Text style={[styles.eyebrow, { color: palette.textMuted }]} numberOfLines={1}>
+            {/* Equal 3-Column Hairline Strip (identical alignment to Home & Savings) */}
+            <View style={styles.heroMetricsRow}>
+              <View style={styles.heroMetricCol}>
+                <Text style={styles.heroColLabel} numberOfLines={1}>
                   {hc.conversion}
                 </Text>
                 {isHydrating || !data.inverter ? (
-                  <SkeletonBox width={64} height={26} borderRadius={7} />
+                  <SkeletonBox width={58} height={22} borderRadius={6} />
                 ) : (
                   <RollingNumber
-                    value={data.inverter.efficiencyPct != null ? String(data.inverter.efficiencyPct) : "--"}
+                    value={
+                      data.inverter.efficiencyPct != null
+                        ? data.inverter.efficiencyPct.toFixed(1)
+                        : "--"
+                    }
                     suffix={data.inverter.efficiencyPct != null ? "%" : ""}
-                    style={[styles.coreVal, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.coreUnit, { color: palette.textMuted }]}
+                    style={styles.heroColVal}
+                    suffixStyle={styles.heroColUnit}
+                  />
+                )}
+              </View>
+
+              <View style={styles.colDivider} />
+
+              <View style={styles.heroMetricCol}>
+                <Text style={styles.heroColLabel} numberOfLines={1}>
+                  {hc.machineHeat}
+                </Text>
+                {isHydrating || !data.inverter ? (
+                  <SkeletonBox width={58} height={22} borderRadius={6} />
+                ) : (
+                  <RollingNumber
+                    value={tempDisplay != null ? tempDisplay.toFixed(1) : "--"}
+                    suffix={tempDisplay != null ? "°C" : ""}
+                    style={styles.heroColVal}
+                    suffixStyle={styles.heroColUnit}
+                  />
+                )}
+              </View>
+
+              <View style={styles.colDivider} />
+
+              <View style={styles.heroMetricCol}>
+                <Text style={styles.heroColLabel} numberOfLines={1}>
+                  {hc.syncScore}
+                </Text>
+                {isHydrating ? (
+                  <SkeletonBox width={54} height={22} borderRadius={6} />
+                ) : (
+                  <RollingNumber
+                    value={syncPctDisplay != null ? String(syncPctDisplay) : "--"}
+                    suffix={syncPctDisplay != null ? "%" : ""}
+                    style={[styles.heroColVal, { color: palette.positiveColor }]}
+                    suffixStyle={[styles.heroColUnit, { color: palette.positiveColor }]}
                   />
                 )}
               </View>
             </View>
-          </LinearGradient>
+          </View>
 
-          {/* All Wired DC Solar MPPT Strings */}
+          {/* Section 1: DC Solar Panel Strings */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
+            <Text style={styles.eyebrow}>
               {hc.panelWires} ({isHydrating ? "--" : `${mpptStrings.length} ${hc.activeWord}`})
             </Text>
 
             {isHydrating ? (
               <View style={styles.tripleRow}>
-                <SkeletonBox width={70} height={36} borderRadius={6} />
-                <SkeletonBox width={64} height={36} borderRadius={6} />
-                <SkeletonBox width={72} height={36} borderRadius={6} />
+                <SkeletonBox width={70} height={34} borderRadius={6} />
+                <SkeletonBox width={64} height={34} borderRadius={6} />
+                <SkeletonBox width={72} height={34} borderRadius={6} />
               </View>
             ) : mpptStrings.length === 0 ? (
-              <Text style={[styles.subLabel, { color: palette.textMuted }]}>
-                {hc.waitingPanels}
-              </Text>
+              <Text style={styles.waitingText}>{hc.waitingPanels}</Text>
             ) : (
               mpptStrings.map((ch, idx) => (
                 <View
                   key={ch.string}
                   style={[
-                    styles.mpptBlock,
-                    idx > 0 && { marginTop: 12, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.hairline },
+                    idx > 0 && {
+                      marginTop: 12,
+                      paddingTop: 12,
+                      borderTopWidth: StyleSheet.hairlineWidth,
+                      borderTopColor: palette.hairline,
+                    },
                   ]}
                 >
-                  <Text style={[styles.mpptTitle, { color: palette.textPrimary }]}>{ch.string}</Text>
+                  <Text style={styles.mpptTitle}>{ch.string}</Text>
                   <View style={styles.tripleRow}>
                     <View style={styles.tripleCol}>
-                      <Text style={[styles.subLabel, { color: palette.textMuted }]} numberOfLines={1}>
+                      <Text style={styles.subLabel} numberOfLines={1}>
                         {hc.voltage}
                       </Text>
                       <RollingNumber
                         value={ch.voltageV.toFixed(1)}
                         suffix=" V"
-                        style={[styles.valText, { color: palette.textPrimary }]}
-                        suffixStyle={[styles.unitSmall, { color: palette.textMuted }]}
+                        style={styles.valText}
+                        suffixStyle={styles.unitSmall}
                       />
                     </View>
                     <View style={styles.tripleCol}>
-                      <Text style={[styles.subLabel, { color: palette.textMuted }]} numberOfLines={1}>
+                      <Text style={styles.subLabel} numberOfLines={1}>
                         {hc.current}
                       </Text>
                       <RollingNumber
                         value={ch.currentA.toFixed(1)}
                         suffix=" A"
-                        style={[styles.valText, { color: palette.textPrimary }]}
-                        suffixStyle={[styles.unitSmall, { color: palette.textMuted }]}
+                        style={styles.valText}
+                        suffixStyle={styles.unitSmall}
                       />
                     </View>
                     <View style={styles.tripleCol}>
-                      <Text style={[styles.subLabel, { color: palette.textMuted }]} numberOfLines={1}>
+                      <Text style={styles.subLabel} numberOfLines={1}>
                         {hc.dcPower}
                       </Text>
                       <RollingNumber
                         value={String(ch.powerW)}
                         suffix=" W"
-                        style={[styles.valText, { color: palette.textPrimary }]}
-                        suffixStyle={[styles.unitSmall, { color: palette.textMuted }]}
+                        style={styles.valText}
+                        suffixStyle={styles.unitSmall}
                       />
                     </View>
                   </View>
@@ -264,78 +309,84 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
             )}
           </View>
 
-          {/* AC Grid Output Section */}
+          {/* Section 2: AC Grid Output Line */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
             <View style={styles.rowBetween}>
-              <Text style={[styles.eyebrow, { color: palette.textMuted, marginBottom: 0 }]}>
+              <Text style={[styles.eyebrow, { marginBottom: 0 }]}>
                 {hc.homeGridTitle} · {data?.grid?.phaseCount === 3 ? hc.phase3 : hc.phase1}
               </Text>
-              <Text style={[styles.gridState, { color: palette.positiveColor }]}>
+              <Text style={[styles.gridState, { color: palette.positiveColor }]} numberOfLines={1}>
                 {localizeSystemStatus(data?.grid?.status, lang)}
               </Text>
             </View>
-            <View style={[styles.quadGrid, { marginTop: 10 }]}>
+            <View style={[styles.quadGrid, { marginTop: 12 }]}>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.gridVolt}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.gridVolt}
+                </Text>
                 {isHydrating || !data.grid ? (
                   <SkeletonBox width={60} height={20} borderRadius={6} />
                 ) : (
                   <RollingNumber
                     value={data.grid.voltageV != null ? data.grid.voltageV.toFixed(1) : "--"}
                     suffix={data.grid.voltageV != null ? " V" : ""}
-                    style={[styles.valText, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.unitSmall, { color: palette.textMuted }]}
+                    style={styles.valText}
+                    suffixStyle={styles.unitSmall}
                   />
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.gridSpeed}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.gridSpeed}
+                </Text>
                 {isHydrating || !data.grid ? (
                   <SkeletonBox width={60} height={20} borderRadius={6} />
                 ) : (
                   <RollingNumber
                     value={data.grid.frequencyHz != null ? data.grid.frequencyHz.toFixed(2) : "--"}
                     suffix={data.grid.frequencyHz != null ? " Hz" : ""}
-                    style={[styles.valText, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.unitSmall, { color: palette.textMuted }]}
+                    style={styles.valText}
+                    suffixStyle={styles.unitSmall}
                   />
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.acCurrent}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.acCurrent}
+                </Text>
                 {isHydrating || !data.grid ? (
                   <SkeletonBox width={60} height={20} borderRadius={6} />
                 ) : (
                   <RollingNumber
                     value={data.grid.currentA != null ? data.grid.currentA.toFixed(1) : "--"}
                     suffix={data.grid.currentA != null ? " A" : ""}
-                    style={[styles.valText, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.unitSmall, { color: palette.textMuted }]}
+                    style={styles.valText}
+                    suffixStyle={styles.unitSmall}
                   />
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.acOutput}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.acOutput}
+                </Text>
                 {isHydrating || !data.grid ? (
                   <SkeletonBox width={60} height={20} borderRadius={6} />
                 ) : (
                   <RollingNumber
                     value={data.grid.powerKw != null ? data.grid.powerKw.toFixed(2) : "--"}
                     suffix={data.grid.powerKw != null ? " kW" : ""}
-                    style={[styles.valText, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.unitSmall, { color: palette.textMuted }]}
+                    style={styles.valText}
+                    suffixStyle={styles.unitSmall}
                   />
                 )}
               </View>
             </View>
           </View>
 
-          {/* Compact Thermal & Safety Row */}
+          {/* Section 3: Thermal & Safety */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
             <View style={styles.rowBetween}>
-              <Text style={[styles.eyebrow, { color: palette.textMuted, marginBottom: 0 }]}>
-                {hc.safetyTitle}
-              </Text>
+              <Text style={[styles.eyebrow, { marginBottom: 0 }]}>{hc.safetyTitle}</Text>
               <Text
                 style={[
                   styles.gridState,
@@ -346,6 +397,7 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
                         : palette.positiveColor,
                   },
                 ]}
+                numberOfLines={1}
               >
                 {thermalSafety?.isoStatus === "Protected"
                   ? hc.safeWord
@@ -356,33 +408,42 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
                   : hc.monitoringWord}
               </Text>
             </View>
-            <View style={[styles.quadGrid, { marginTop: 10 }]}>
+            <View style={[styles.quadGrid, { marginTop: 12 }]}>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.boostHeat}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.outsideAir}
+                </Text>
                 {isHydrating ? (
                   <SkeletonBox width={58} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.valText, TABULAR_NUMS, { color: palette.textPrimary }]}>
-                    {thermalSafety?.boostTempC != null ? `${thermalSafety.boostTempC} °C` : "--"}
-                  </Text>
-                )}
-              </View>
-              <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.outsideAir}</Text>
-                {isHydrating ? (
-                  <SkeletonBox width={58} height={20} borderRadius={6} />
-                ) : (
-                  <Text style={[styles.valText, TABULAR_NUMS, { color: palette.textPrimary }]}>
+                  <Text style={[styles.valText, TABULAR_NUMS]} numberOfLines={1}>
                     {thermalSafety?.ambientTempC != null ? `${thermalSafety.ambientTempC} °C` : "--"}
                   </Text>
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.heatLoss}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.boostHeat}
+                </Text>
                 {isHydrating ? (
                   <SkeletonBox width={58} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.valText, TABULAR_NUMS, { color: palette.solarGoldColor }]}>
+                  <Text style={[styles.valText, TABULAR_NUMS]} numberOfLines={1}>
+                    {thermalSafety?.boostTempC != null ? `${thermalSafety.boostTempC} °C` : "--"}
+                  </Text>
+                )}
+              </View>
+              <View style={styles.quadCell}>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.heatLoss}
+                </Text>
+                {isHydrating ? (
+                  <SkeletonBox width={58} height={20} borderRadius={6} />
+                ) : (
+                  <Text
+                    style={[styles.valText, TABULAR_NUMS, { color: palette.solarGoldColor }]}
+                    numberOfLines={1}
+                  >
                     {thermalSafety?.conversionLossWatts != null
                       ? `${thermalSafety.conversionLossWatts} W`
                       : "--"}
@@ -390,7 +451,9 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.wireSafety}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.wireSafety}
+                </Text>
                 {isHydrating ? (
                   <SkeletonBox width={68} height={20} borderRadius={6} />
                 ) : (
@@ -405,6 +468,7 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
                             : palette.positiveColor,
                       },
                     ]}
+                    numberOfLines={1}
                   >
                     {thermalSafety?.isoResistanceMohm != null
                       ? `${thermalSafety.isoResistanceMohm} MΩ`
@@ -419,25 +483,25 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
             </View>
           </View>
 
-          {/* Meter & Saved Memory */}
+          {/* Section 4: Hardware Registers & Auto Recovery */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
             <View style={styles.rowBetween}>
-              <Text style={[styles.eyebrow, { color: palette.textMuted, marginBottom: 0 }]}>
-                {hc.meterMemory}
-              </Text>
+              <Text style={[styles.eyebrow, { marginBottom: 0 }]}>{hc.meterMemory}</Text>
               {data?.registerSync?.lastUploadLabel ? (
-                <Text style={[styles.alarmTime, TABULAR_NUMS, { color: palette.textMuted }]}>
+                <Text style={[styles.syncTimestamp, TABULAR_NUMS]} numberOfLines={1}>
                   {localizeCleanLabel(data.registerSync.lastUploadLabel, lang)}
                 </Text>
               ) : null}
             </View>
-            <View style={[styles.quadGrid, { marginTop: 10 }]}>
+            <View style={[styles.quadGrid, { marginTop: 12 }]}>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.machineMonth}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.machineMonth}
+                </Text>
                 {isHydrating || !data.registerSync ? (
                   <SkeletonBox width={64} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.valText, TABULAR_NUMS, { color: palette.textPrimary }]}>
+                  <Text style={[styles.valText, TABULAR_NUMS]} numberOfLines={1}>
                     {data.registerSync.hardwareMonthKwh != null
                       ? `${data.registerSync.hardwareMonthKwh} kWh`
                       : "--"}
@@ -445,11 +509,13 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.onlineSaved}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.onlineSaved}
+                </Text>
                 {isHydrating || !data.registerSync ? (
                   <SkeletonBox width={64} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.valText, TABULAR_NUMS, { color: palette.textPrimary }]}>
+                  <Text style={[styles.valText, TABULAR_NUMS]} numberOfLines={1}>
                     {data.registerSync.cloudBaseMonthKwh != null
                       ? `${data.registerSync.cloudBaseMonthKwh} kWh`
                       : "--"}
@@ -457,11 +523,13 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.machineTotal}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.machineTotal}
+                </Text>
                 {isHydrating || !data.registerSync ? (
                   <SkeletonBox width={68} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.valText, TABULAR_NUMS, { color: palette.textPrimary }]}>
+                  <Text style={[styles.valText, TABULAR_NUMS]} numberOfLines={1}>
                     {data.registerSync.hardwareTotalKwh != null
                       ? `${data.registerSync.hardwareTotalKwh} kWh`
                       : "--"}
@@ -469,11 +537,16 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={[styles.subLabel, { color: palette.textMuted }]}>{hc.autoRecovered}</Text>
+                <Text style={styles.subLabel} numberOfLines={1}>
+                  {hc.autoRecovered}
+                </Text>
                 {isHydrating || !data.registerSync ? (
                   <SkeletonBox width={60} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.valText, TABULAR_NUMS, { color: palette.positiveColor }]}>
+                  <Text
+                    style={[styles.valText, TABULAR_NUMS, { color: palette.positiveColor }]}
+                    numberOfLines={1}
+                  >
                     {data.registerSync.recoveredGapKwh
                       ? `+${data.registerSync.recoveredGapKwh} kWh`
                       : "0.0 kWh"}
@@ -483,30 +556,29 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
             </View>
           </View>
 
-          {/* 14-Day Data Logger Health Strip */}
+          {/* Section 5: 14-Day Data Logger Sync Log */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
             <View style={styles.rowBetween}>
-              <Text style={[styles.eyebrow, { color: palette.textMuted, marginBottom: 0 }]}>
-                {hc.days14Title}
-              </Text>
-              {selectedDayIdx != null && data?.sync14Days[selectedDayIdx] && (
-                <Text style={[styles.inspectDay, TABULAR_NUMS, { color: palette.accentColor }]}>
-                  {formatDateIN(data.sync14Days[selectedDayIdx].ymd)}:{" "}
+              <Text style={[styles.eyebrow, { marginBottom: 0 }]}>{hc.days14Title}</Text>
+              {selectedDayIdx != null && data?.sync14Days[selectedDayIdx] ? (
+                <Text style={[styles.inspectDay, TABULAR_NUMS, { color: palette.accentColor }]} numberOfLines={1}>
+                  {formatDateIN(data.sync14Days[selectedDayIdx].ymd)} ·{" "}
                   {data.sync14Days[selectedDayIdx].kwh} kWh
                 </Text>
-              )}
+              ) : null}
             </View>
             {isHydrating ? (
               <View style={styles.syncStrip}>
                 {Array.from({ length: 14 }).map((_, i) => (
-                  <SkeletonBox key={i} width={16} height={22} borderRadius={6} style={{ flex: 1 }} />
+                  <SkeletonBox key={i} width={16} height={24} borderRadius={6} style={{ flex: 1 }} />
                 ))}
               </View>
             ) : (
-              <View style={[styles.syncStrip, { marginTop: 8 }]}>
+              <View style={styles.syncStrip}>
                 {(data.sync14Days || []).map((d, i) => (
                   <TouchableOpacity
                     key={d.ymd}
+                    activeOpacity={0.75}
                     onPress={() => {
                       triggerHaptic("light");
                       setSelectedDayIdx(i);
@@ -515,23 +587,19 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
                       styles.syncBar,
                       {
                         backgroundColor: syncColor(d.status),
-                        opacity: selectedDayIdx === null || selectedDayIdx === i ? 1 : 0.45,
+                        opacity: selectedDayIdx === null || selectedDayIdx === i ? 1 : 0.4,
                       },
                     ]}
                   />
                 ))}
               </View>
             )}
-            <View style={styles.legendLine}>
-              <Text style={[styles.legendText, { color: palette.textMuted }]}>
-                {hc.days14Legend}
-              </Text>
-            </View>
+            <Text style={styles.legendText}>{hc.days14Legend}</Text>
           </View>
 
-          {/* Today's Alerts */}
-          <View style={styles.sectionBlock}>
-            <Text style={[styles.eyebrow, { color: palette.textMuted }]}>{hc.alertsTitle}</Text>
+          {/* Section 6: Today's Alerts */}
+          <View style={styles.sectionBlockLast}>
+            <Text style={styles.eyebrow}>{hc.alertsTitle}</Text>
             {isHydrating ? (
               <SkeletonBox width="65%" height={16} borderRadius={6} />
             ) : (data.alarms?.length || 0) === 0 ? (
@@ -544,10 +612,8 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
                   key={`${a.code}_${idx}`}
                   style={[styles.alarmRow, { borderBottomColor: palette.hairline }]}
                 >
-                  <Text style={[styles.alarmTitle, { color: palette.textPrimary }]}>
-                    {a.content || `Code ${a.code}`}
-                  </Text>
-                  <Text style={[styles.alarmTime, TABULAR_NUMS, { color: palette.textMuted }]}>
+                  <Text style={styles.alarmTitle}>{a.content || `Code ${a.code}`}</Text>
+                  <Text style={[styles.alarmTime, TABULAR_NUMS]}>
                     {formatDateInsideTextIN(a.time)}
                   </Text>
                 </View>
@@ -569,54 +635,83 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: 14,
   },
-  title: { fontSize: 24, fontWeight: "700", letterSpacing: -0.6 },
-  subtitle: { fontSize: 13, marginTop: 2, fontWeight: "500" },
-  switcherWrap: { marginBottom: 16 },
-  heroBanner: {
-    borderRadius: 24,
+  headerTitleWrap: { flex: 1, minWidth: 0, marginRight: 10 },
+  title: { fontSize: 24, fontWeight: "800", letterSpacing: -0.6 },
+  subtitle: { fontSize: 12.5, marginTop: 2, fontWeight: "500" },
+  switcherWrap: { marginBottom: 14 },
+  heroCard: {
+    borderRadius: 22,
     borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.06)",
+    backgroundColor: "#FFFFFF",
     padding: 18,
-    marginBottom: 8,
-    shadowOffset: { width: 0, height: 8 },
+    marginBottom: 4,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.04,
-    shadowRadius: 16,
+    shadowRadius: 10,
     elevation: 2,
   },
-  heroTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  inverterModel: { fontSize: 16.5, fontWeight: "700", flex: 1, marginRight: 8, letterSpacing: -0.3 },
-  statusWord: { fontSize: 12.5, fontWeight: "700" },
-  packetText: { fontSize: 11.5, marginTop: 4, marginBottom: 16 },
-  coreMetrics: { flexDirection: "row", justifyContent: "space-between" },
-  coreCol: { flex: 1 },
-  eyebrow: { fontSize: 10, fontWeight: "700", letterSpacing: 0.6, marginBottom: 8 },
-  coreVal: { fontSize: 27, fontWeight: "700", letterSpacing: -0.7 },
-  coreUnit: { fontSize: 15, fontWeight: "600" },
-  sectionBlock: { paddingVertical: 18, borderBottomWidth: StyleSheet.hairlineWidth },
-  mpptBlock: {},
-  mpptTitle: { fontSize: 12, fontWeight: "700", marginBottom: 6, letterSpacing: 0.3 },
-  rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
-  gridState: { fontSize: 12, fontWeight: "700" },
-  tripleRow: { flexDirection: "row", justifyContent: "space-between" },
-  tripleCol: { flex: 1 },
-  quadGrid: {
+  heroTopRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    rowGap: 12,
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 8,
   },
-  quadCell: {
-    width: "50%",
-    paddingRight: 8,
+  inverterModel: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#0F172A",
+    flex: 1,
+    minWidth: 0,
+    letterSpacing: -0.3,
   },
-  subLabel: { fontSize: 11.5, marginBottom: 3 },
-  valText: { fontSize: 16, fontWeight: "700" },
-  unitSmall: { fontSize: 11.5, fontWeight: "600" },
-  syncStrip: { flexDirection: "row", gap: 4, marginTop: 4 },
-  syncBar: { flex: 1, height: 22, borderRadius: 6 },
+  statusBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: "rgba(5, 150, 105, 0.1)",
+  },
+  statusBadgeMuted: { backgroundColor: "rgba(100, 116, 139, 0.1)" },
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  statusWord: { fontSize: 11.5, fontWeight: "700" },
+  packetText: { fontSize: 11.5, color: "#64748B", marginTop: 4, marginBottom: 14 },
+  heroMetricsRow: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "rgba(15, 23, 42, 0.08)",
+  },
+  heroMetricCol: { flex: 1, minWidth: 0, paddingHorizontal: 4, gap: 2 },
+  heroColLabel: { fontSize: 9.5, fontWeight: "700", letterSpacing: 0.5, color: "#64748B" },
+  heroColVal: { fontSize: 21, fontWeight: "800", color: "#0F172A", letterSpacing: -0.5 },
+  heroColUnit: { fontSize: 12.5, fontWeight: "600", color: "#64748B" },
+  colDivider: { width: StyleSheet.hairlineWidth, backgroundColor: "#E2E8F0", marginVertical: 2 },
+  sectionBlock: { paddingVertical: 18, borderBottomWidth: StyleSheet.hairlineWidth },
+  sectionBlockLast: { paddingVertical: 18 },
+  eyebrow: { fontSize: 10.5, fontWeight: "800", letterSpacing: 0.7, color: "#64748B", marginBottom: 10 },
+  rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
+  waitingText: { fontSize: 12.5, color: "#64748B", fontWeight: "500" },
+  mpptTitle: { fontSize: 12, fontWeight: "700", color: "#0F172A", marginBottom: 6, letterSpacing: 0.3 },
+  tripleRow: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
+  tripleCol: { flex: 1, minWidth: 0 },
+  quadGrid: { flexDirection: "row", flexWrap: "wrap", rowGap: 14 },
+  quadCell: { width: "50%", paddingRight: 10 },
+  subLabel: { fontSize: 11.5, color: "#64748B", fontWeight: "600", marginBottom: 3 },
+  valText: { fontSize: 16, fontWeight: "700", color: "#0F172A" },
+  unitSmall: { fontSize: 11.5, fontWeight: "600", color: "#64748B" },
+  gridState: { fontSize: 12, fontWeight: "700" },
+  syncTimestamp: { fontSize: 11, color: "#64748B", fontWeight: "600", flexShrink: 1 },
+  syncStrip: { flexDirection: "row", gap: 4, marginTop: 10 },
+  syncBar: { flex: 1, height: 24, borderRadius: 6 },
   inspectDay: { fontSize: 11.5, fontWeight: "700" },
-  legendLine: { marginTop: 8 },
-  legendText: { fontSize: 11 },
+  legendText: { fontSize: 11, color: "#64748B", marginTop: 8 },
   noAlarmsText: { fontSize: 13.5, fontWeight: "600" },
   alarmRow: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
-  alarmTitle: { fontSize: 13.5, fontWeight: "600" },
-  alarmTime: { fontSize: 11.5, marginTop: 2 },
+  alarmTitle: { fontSize: 13.5, fontWeight: "600", color: "#0F172A" },
+  alarmTime: { fontSize: 11.5, color: "#64748B", marginTop: 2 },
 });

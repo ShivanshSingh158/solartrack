@@ -1,14 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  RefreshControl,
-} from "react-native";
+import { View, Text, StyleSheet, ScrollView, RefreshControl } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { solarClient, SavingsPayload } from "../api/solarClient";
+import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useSolarApp } from "../context/SolarAppContext";
 import { AtmosphericBackground } from "../components/AtmosphericBackground";
@@ -19,8 +14,13 @@ import { ShimmerHost, SkeletonBox } from "../components/SkeletonBox";
 import { getAtmospherePalette, TABULAR_NUMS } from "../theme/solarTheme";
 import { formatDateRangeIN } from "../utils/indianFormat";
 
+function formatCompactInr(val: number): string {
+  const n = Math.round(Number(val) || 0);
+  return `₹${n.toLocaleString("en-IN")}`;
+}
+
 export const SavingsScreen: React.FC = React.memo(() => {
-  const { activeContext, atmosphereMode, overview, dataVersion } = useSolarApp();
+  const { activeContext, atmosphereMode, overview, dataVersion, invalidateAndSyncAll } = useSolarApp();
   const { copy } = useAppLanguage();
   const sc = copy.savings;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
@@ -32,6 +32,8 @@ export const SavingsScreen: React.FC = React.memo(() => {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [showWhatIf, setShowWhatIf] = useState<boolean>(false);
   const [simTariff, setSimTariff] = useState<number | null>(null);
+  const [applyingRate, setApplyingRate] = useState<boolean>(false);
+  const [rateSavedNotice, setRateSavedNotice] = useState<boolean>(false);
   const requestSeqRef = useRef<number>(0);
 
   const loadSavings = useCallback(async () => {
@@ -64,10 +66,10 @@ export const SavingsScreen: React.FC = React.memo(() => {
     setRefreshing(false);
   }, [loadSavings]);
 
-  const isHydrating = !data;
   const baseTariff = data?.tariffPerKwh ?? 7.35;
   const activeTariff = simTariff ?? baseTariff;
   const tariffMultiplier = baseTariff > 0 ? activeTariff / baseTariff : 1;
+  const isRateChanged = Math.abs(activeTariff - baseTariff) >= 0.01;
 
   const projectedAnnualDisplay = data
     ? Math.round(data.savings.projectedAnnualInr * tariffMultiplier)
@@ -77,22 +79,57 @@ export const SavingsScreen: React.FC = React.memo(() => {
       ? (data.payback.remainingInr / projectedAnnualDisplay).toFixed(1)
       : "--";
 
+  const handleApplyRate = useCallback(async () => {
+    if (!isRateChanged) return;
+    setApplyingRate(true);
+    const updated = await solarClient.updateSettings({ tariffPerKwh: activeTariff });
+    setApplyingRate(false);
+    if (updated) {
+      triggerHaptic("success");
+      setRateSavedNotice(true);
+      setTimeout(() => setRateSavedNotice(false), 3000);
+      setSimTariff(null);
+      await invalidateAndSyncAll(true);
+    }
+  }, [isRateChanged, activeTariff, invalidateAndSyncAll]);
+
+  const isHydrating = !data;
   const pnl = data?.monthlyPnl || null;
+  const recoveredPct = data?.payback?.recoveredPct ?? 0;
+
+  // Normalized stacked width segments for Month Gain & Loss bridge bar
+  const pnlSegments = useMemo(() => {
+    if (!pnl) return null;
+    const earned = Math.max(0, Number(pnl.earnedInr) || 0);
+    const weather = Math.max(0, Number(pnl.weatherLossInr) || 0);
+    const dust = Math.max(0, Number(pnl.dustLossInr) || 0);
+    const pending = Math.max(0, Number(pnl.pendingSyncInr) || 0);
+    const total = Math.max(1, earned + weather + dust + pending);
+    return {
+      earnedPct: (earned / total) * 100,
+      weatherPct: (weather / total) * 100,
+      dustPct: (dust / total) * 100,
+      pendingPct: (pending / total) * 100,
+    };
+  }, [pnl]);
 
   return (
     <AtmosphericBackground mode={atmosphereMode}>
       <ScrollView
         style={styles.container}
-        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 22) }]}
+        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
         }
         showsVerticalScrollIndicator={false}
       >
+        {/* Clean Header */}
         <View style={styles.headerRow}>
-          <View style={{ flex: 1, marginRight: 10 }}>
-            <Text style={[styles.title, { color: palette.textPrimary }]}>{sc.title}</Text>
-            <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
+          <View style={styles.headerTitleWrap}>
+            <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
+              {sc.title}
+            </Text>
+            <Text style={[styles.subtitle, TABULAR_NUMS, { color: palette.textMuted }]} numberOfLines={1}>
               {overview?.meta.plantName || sc.title} · ₹{baseTariff.toFixed(2)} {sc.subtitleRate}
             </Text>
           </View>
@@ -100,117 +137,125 @@ export const SavingsScreen: React.FC = React.memo(() => {
         </View>
 
         <ShimmerHost isDark={false}>
-          {/* Off-White Frosted Savings Hero Stage */}
-          <LinearGradient
-            colors={["#FFFFFF", "#F9FAFB", "#F3F4F6"]}
-            start={{ x: 0.1, y: 0 }}
-            end={{ x: 0.9, y: 1 }}
-            style={[
-              styles.heroStage,
-              { borderColor: palette.hairline, shadowColor: palette.shadowColor },
-            ]}
-          >
-            <Text style={[styles.heroEyebrow, { color: palette.positiveColor }]}>
-              {sc.heroEyebrow}
-            </Text>
-            {isHydrating ? (
-              <SkeletonBox width={148} height={44} borderRadius={10} style={{ marginVertical: 4 }} />
-            ) : (
-              <RollingNumber
-                prefix="₹"
-                value={data.savings.lifetimeInr.toLocaleString("en-IN")}
-                style={[styles.heroVal, { color: palette.textPrimary }]}
-              />
-            )}
-            <Text style={[styles.heroSub, { color: palette.textSecondary }]}>
-              {sc.heroSub}
-            </Text>
-          </LinearGradient>
-
-          {/* Payback ROI Progress + Cost / Subsidy Breakdown */}
-          <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <View style={styles.rowBetween}>
-              <Text style={[styles.rowTitle, { color: palette.textPrimary }]}>{sc.paybackTitle}</Text>
+          {/* Unified White Hero Card (matches Cockpit / History minimalist geometry) */}
+          <View style={styles.heroCard}>
+            <View style={styles.heroTopRow}>
+              <View style={styles.heroBadgeRow}>
+                <View style={[styles.greenDot, { backgroundColor: palette.positiveColor }]} />
+                <Text style={[styles.heroEyebrow, { color: palette.positiveColor }]} numberOfLines={1}>
+                  {sc.heroEyebrow}
+                </Text>
+              </View>
               {isHydrating ? (
-                <SkeletonBox width={88} height={16} borderRadius={5} />
+                <SkeletonBox width={88} height={20} borderRadius={10} />
               ) : (
-                <RollingNumber
-                  value={data.payback.recoveredPct}
-                  suffix={sc.recoveredSuffix}
-                  style={[styles.pctText, { color: palette.positiveColor }]}
-                  suffixStyle={[styles.pctText, { color: palette.positiveColor }]}
-                />
+                <View style={styles.roiPill}>
+                  <Text style={[styles.roiPillText, TABULAR_NUMS, { color: palette.positiveColor }]} numberOfLines={1}>
+                    {recoveredPct}% {sc.recoveredSuffix}
+                  </Text>
+                </View>
               )}
             </View>
 
-            <View style={[styles.track, { backgroundColor: "rgba(17, 24, 39, 0.08)" }]}>
+            <View style={styles.heroValueRow}>
+              {isHydrating ? (
+                <SkeletonBox width={156} height={42} borderRadius={10} />
+              ) : (
+                <RollingNumber
+                  prefix="₹"
+                  value={data.savings.lifetimeInr.toLocaleString("en-IN")}
+                  style={[styles.heroVal, { color: palette.textPrimary }]}
+                />
+              )}
+              {!isHydrating && data?.payback?.estimatedYears != null ? (
+                <Text style={[styles.yrsLeftInline, TABULAR_NUMS, { color: palette.textMuted }]} numberOfLines={1}>
+                  ~{data.payback.estimatedYears} {sc.yrsLeft}
+                </Text>
+              ) : null}
+            </View>
+
+            <Text style={[styles.heroSub, { color: palette.textMuted }]} numberOfLines={1}>
+              {sc.heroSub}
+            </Text>
+
+            <View style={styles.track}>
               <LinearGradient
                 colors={["#10B981", "#059669"]}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 0 }}
                 style={[
                   styles.fill,
-                  { width: `${Math.max(2, Math.min(100, data?.payback.recoveredPct ?? 0))}%` },
+                  { width: `${Math.max(3, Math.min(100, recoveredPct))}%` },
                 ]}
               />
             </View>
 
-            <View style={styles.rowBetween}>
-              {isHydrating ? (
-                <>
-                  <SkeletonBox width={150} height={14} borderRadius={5} />
-                  <SkeletonBox width={70} height={14} borderRadius={5} />
-                </>
-              ) : (
-                <>
-                  <Text style={[styles.subCaption, TABULAR_NUMS, { color: palette.textMuted }]}>
-                    ₹{data.payback.recoveredInr.toLocaleString("en-IN")} {sc.netCostOf} ₹
-                    {data.payback.netInvestmentInr.toLocaleString("en-IN")} {sc.netCostLabel}
+            {/* Open Hairline-Divided 3-Column ROI Strip (aligned identical baseline) */}
+            <View style={styles.roiColsRow}>
+              <View style={styles.roiCol}>
+                <Text style={styles.roiColLabel} numberOfLines={1}>
+                  {sc.totalCostCap}
+                </Text>
+                {isHydrating ? (
+                  <SkeletonBox width={68} height={17} borderRadius={5} />
+                ) : (
+                  <Text
+                    style={[styles.roiColVal, TABULAR_NUMS]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {formatCompactInr(data.payback.systemCost)}
                   </Text>
-                  <Text style={[styles.subCaption, TABULAR_NUMS, { color: palette.textSecondary }]}>
-                    ~{data.payback.estimatedYears ?? "--"} {sc.yrsLeft}
-                  </Text>
-                </>
-              )}
-            </View>
-
-            {/* Subsidy & Remaining Balance Strip */}
-            {!isHydrating && data?.payback ? (
-              <View style={[styles.subsidyRow, { backgroundColor: palette.glassBg, borderColor: palette.hairline }]}>
-                <View style={styles.subsidyCol}>
-                  <Text style={[styles.subMicro, { color: palette.textMuted }]} numberOfLines={1}>
-                    {sc.totalCostCap}
-                  </Text>
-                  <Text style={[styles.subMicroVal, TABULAR_NUMS, { color: palette.textPrimary }]}>
-                    ₹{data.payback.systemCost.toLocaleString("en-IN")}
-                  </Text>
-                </View>
-                <View style={styles.subsidyCol}>
-                  <Text style={[styles.subMicro, { color: palette.positiveColor }]} numberOfLines={1}>
-                    {sc.govtHelpCap}
-                  </Text>
-                  <Text style={[styles.subMicroVal, TABULAR_NUMS, { color: palette.positiveColor }]}>
-                    -₹{data.payback.govtSubsidyInr.toLocaleString("en-IN")}
-                  </Text>
-                </View>
-                <View style={styles.subsidyCol}>
-                  <Text style={[styles.subMicro, { color: palette.textMuted }]} numberOfLines={1}>
-                    {sc.balanceLeftCap}
-                  </Text>
-                  <Text style={[styles.subMicroVal, TABULAR_NUMS, { color: palette.textPrimary }]}>
-                    ₹{data.payback.remainingInr.toLocaleString("en-IN")}
-                  </Text>
-                </View>
+                )}
               </View>
-            ) : null}
+              <View style={styles.colDivider} />
+              <View style={styles.roiCol}>
+                <Text style={[styles.roiColLabel, { color: palette.positiveColor }]} numberOfLines={1}>
+                  {sc.govtHelpCap}
+                </Text>
+                {isHydrating ? (
+                  <SkeletonBox width={68} height={17} borderRadius={5} />
+                ) : (
+                  <Text
+                    style={[styles.roiColVal, TABULAR_NUMS, { color: palette.positiveColor }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    -{formatCompactInr(data.payback.govtSubsidyInr)}
+                  </Text>
+                )}
+              </View>
+              <View style={styles.colDivider} />
+              <View style={styles.roiCol}>
+                <Text style={styles.roiColLabel} numberOfLines={1}>
+                  {sc.balanceLeftCap}
+                </Text>
+                {isHydrating ? (
+                  <SkeletonBox width={68} height={17} borderRadius={5} />
+                ) : (
+                  <Text
+                    style={[styles.roiColVal, TABULAR_NUMS]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    {formatCompactInr(data.payback.remainingInr)}
+                  </Text>
+                )}
+              </View>
+            </View>
           </View>
 
-          {/* Clean Hairline Savings Breakdown */}
+          {/* Section 1: Open Hairline Savings Breakdown */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <Text style={[styles.eyebrow, { color: palette.textMuted }]}>{sc.breakdownCap}</Text>
+            <Text style={styles.eyebrow}>{sc.breakdownCap}</Text>
 
             <View style={[styles.ledgerRow, { borderBottomColor: palette.hairline }]}>
-              <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]}>{sc.todayRow}</Text>
+              <Text style={styles.ledgerLabel} numberOfLines={1}>
+                {sc.todayRow}
+              </Text>
               {isHydrating ? (
                 <SkeletonBox width={64} height={18} borderRadius={6} />
               ) : (
@@ -223,9 +268,11 @@ export const SavingsScreen: React.FC = React.memo(() => {
             </View>
 
             <View style={[styles.ledgerRow, { borderBottomColor: palette.hairline }]}>
-              <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]}>{sc.monthRow}</Text>
+              <Text style={styles.ledgerLabel} numberOfLines={1}>
+                {sc.monthRow}
+              </Text>
               {isHydrating ? (
-                <SkeletonBox width={72} height={18} borderRadius={6} />
+                <SkeletonBox width={74} height={18} borderRadius={6} />
               ) : (
                 <RollingNumber
                   prefix="₹"
@@ -236,24 +283,21 @@ export const SavingsScreen: React.FC = React.memo(() => {
             </View>
 
             <View style={[styles.ledgerRow, { borderBottomColor: palette.hairline }]}>
-              <View>
-                <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]}>
+              <View style={styles.ledgerLeft}>
+                <Text style={styles.ledgerLabel} numberOfLines={1}>
                   {sc.billCycleRow}
                 </Text>
                 {isHydrating ? (
-                  <SkeletonBox width={160} height={12} borderRadius={5} style={{ marginTop: 4 }} />
+                  <SkeletonBox width={150} height={12} borderRadius={4} style={{ marginTop: 3 }} />
                 ) : (
-                  <Text style={[styles.ledgerSub, TABULAR_NUMS, { color: palette.textMuted }]}>
-                    {formatDateRangeIN(
-                      data.discomCycle.cycleStartYmd,
-                      data.discomCycle.cycleEndYmd
-                    )}{" "}
-                    · {data.discomCycle.cycleKwh} kWh
+                  <Text style={[styles.ledgerSub, TABULAR_NUMS]} numberOfLines={1}>
+                    {formatDateRangeIN(data.discomCycle.cycleStartYmd, data.discomCycle.cycleEndYmd)} ·{" "}
+                    {data.discomCycle.cycleKwh} kWh
                   </Text>
                 )}
               </View>
               {isHydrating ? (
-                <SkeletonBox width={72} height={18} borderRadius={6} />
+                <SkeletonBox width={74} height={18} borderRadius={6} />
               ) : (
                 <RollingNumber
                   prefix="₹"
@@ -264,29 +308,192 @@ export const SavingsScreen: React.FC = React.memo(() => {
             </View>
 
             <View style={styles.ledgerRowNoBorder}>
-              <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]}>
+              <Text style={styles.ledgerLabel} numberOfLines={1}>
                 {sc.projectedYrRow}
               </Text>
               {isHydrating ? (
-                <SkeletonBox width={78} height={18} borderRadius={6} />
+                <SkeletonBox width={82} height={18} borderRadius={6} />
               ) : (
                 <RollingNumber
                   prefix="₹"
-                  value={projectedAnnualDisplay.toLocaleString("en-IN")}
+                  value={data.savings.projectedAnnualInr.toLocaleString("en-IN")}
                   style={[styles.ledgerVal, { color: palette.positiveColor }]}
                 />
               )}
             </View>
           </View>
 
-          {/* This Month Gain & Loss */}
+          {/* Section 2: Saving Options & Economics Summary */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
-              {sc.pnlCap} ({pnl?.daysCount ?? "--"} {sc.pnlDays})
-            </Text>
+            <Text style={styles.eyebrow}>{sc.savingOptsCap}</Text>
+            <View style={styles.quadGrid}>
+              <View style={styles.quadCell}>
+                <Text style={styles.quadLabel} numberOfLines={1}>
+                  {sc.washCostLabel}
+                </Text>
+                {isHydrating ? (
+                  <SkeletonBox width={64} height={18} borderRadius={5} />
+                ) : (
+                  <Text style={[styles.quadVal, TABULAR_NUMS]} numberOfLines={1}>
+                    ₹{Math.round(data.payback.panelWashCostInr ?? 0).toLocaleString("en-IN")}
+                  </Text>
+                )}
+              </View>
+              <View style={styles.quadCell}>
+                <Text style={styles.quadLabel} numberOfLines={1}>
+                  {sc.rateRiseLabel}
+                </Text>
+                {isHydrating ? (
+                  <SkeletonBox width={64} height={18} borderRadius={5} />
+                ) : (
+                  <Text style={[styles.quadVal, TABULAR_NUMS]} numberOfLines={1}>
+                    {(data.payback.tariffEscalationPct ?? 0).toFixed(1)}%/yr
+                  </Text>
+                )}
+              </View>
+              <View style={styles.quadCell}>
+                <Text style={styles.quadLabel} numberOfLines={1}>
+                  {sc.lcoeLabel}
+                </Text>
+                {isHydrating ? (
+                  <SkeletonBox width={70} height={18} borderRadius={5} />
+                ) : (
+                  <Text style={[styles.quadVal, TABULAR_NUMS]} numberOfLines={1}>
+                    {data.payback.lcoeInrPerKwh != null
+                      ? `₹${data.payback.lcoeInrPerKwh.toFixed(2)}/kWh`
+                      : "--"}
+                  </Text>
+                )}
+              </View>
+              <View style={styles.quadCell}>
+                <Text style={styles.quadLabel} numberOfLines={1}>
+                  {sc.tenYrProfitLabel}
+                </Text>
+                {isHydrating ? (
+                  <SkeletonBox width={74} height={18} borderRadius={5} />
+                ) : (
+                  <Text
+                    style={[styles.quadVal, TABULAR_NUMS, { color: palette.positiveColor }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
+                    {data.payback.netProfit10YrInr != null
+                      ? `${data.payback.netProfit10YrInr >= 0 ? "+" : ""}${formatCompactInr(
+                          data.payback.netProfit10YrInr
+                        )}`
+                      : "--"}
+                  </Text>
+                )}
+              </View>
+            </View>
+          </View>
+
+          {/* Section 3: Collapsible Interactive Tariff Rate Simulator */}
+          <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
+            <SpringPressable
+              onPress={() => {
+                triggerHaptic("light");
+                setShowWhatIf((v) => !v);
+              }}
+              style={styles.rowBetween}
+            >
+              <View style={styles.ledgerLeft}>
+                <Text style={styles.sectionTitle} numberOfLines={1}>
+                  {sc.whatIfTitle}
+                </Text>
+                {rateSavedNotice ? (
+                  <Text style={[styles.savedNoticeText, { color: palette.positiveColor }]}>
+                    {copy.settings.savedInline}
+                  </Text>
+                ) : null}
+              </View>
+              <Text style={[styles.actionLink, { color: palette.accentColor }]}>
+                {showWhatIf ? sc.hide : sc.adjust}
+              </Text>
+            </SpringPressable>
+
+            {showWhatIf && (
+              <View style={styles.whatIfWrap}>
+                <Text style={styles.subCaption}>{sc.whatIfSub}</Text>
+                <View style={styles.stepperRow}>
+                  <SpringPressable
+                    onPress={() => {
+                      triggerHaptic("light");
+                      setSimTariff(Math.max(1, parseFloat((activeTariff - 0.5).toFixed(2))));
+                    }}
+                    style={styles.stepCircle}
+                  >
+                    <Text style={styles.stepChar}>−</Text>
+                  </SpringPressable>
+                  <RollingNumber
+                    prefix="₹"
+                    value={activeTariff.toFixed(2)}
+                    suffix=" / kWh"
+                    style={styles.simTariffText}
+                    suffixStyle={styles.simTariffUnit}
+                  />
+                  <SpringPressable
+                    onPress={() => {
+                      triggerHaptic("light");
+                      setSimTariff(Math.min(30, parseFloat((activeTariff + 0.5).toFixed(2))));
+                    }}
+                    style={styles.stepCircle}
+                  >
+                    <Text style={styles.stepChar}>+</Text>
+                  </SpringPressable>
+                </View>
+                <Text style={[styles.simResult, TABULAR_NUMS, { color: palette.positiveColor }]}>
+                  {sc.whatIfProj} ₹{projectedAnnualDisplay.toLocaleString("en-IN")}/yr ·{" "}
+                  {sc.whatIfPayback} {simPaybackYears} {sc.yrsWord}
+                </Text>
+                {isRateChanged && (
+                  <SpringPressable
+                    onPress={handleApplyRate}
+                    disabled={applyingRate}
+                    style={[styles.applyRateBtn, { backgroundColor: palette.accentColor }]}
+                  >
+                    <Text style={styles.applyRateText}>
+                      {applyingRate ? copy.settings.savingBtn : `${sc.applyRateBtn} (₹${activeTariff.toFixed(2)})`}
+                    </Text>
+                  </SpringPressable>
+                )}
+              </View>
+            )}
+          </View>
+
+          {/* Section 4: Month Cash Gain & Loss Bridge */}
+          <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.eyebrow, { marginBottom: 0 }]}>
+                {sc.pnlCap} ({pnl?.daysCount ?? "--"} {sc.pnlDays})
+              </Text>
+            </View>
+
+            {pnlSegments ? (
+              <View style={styles.pnlBarTrack}>
+                {pnlSegments.earnedPct > 0.5 ? (
+                  <View style={[styles.pnlSeg, { width: `${pnlSegments.earnedPct}%`, backgroundColor: "#059669" }]} />
+                ) : null}
+                {pnlSegments.weatherPct > 0.5 ? (
+                  <View style={[styles.pnlSeg, { width: `${pnlSegments.weatherPct}%`, backgroundColor: "#0284C7" }]} />
+                ) : null}
+                {pnlSegments.dustPct > 0.5 ? (
+                  <View style={[styles.pnlSeg, { width: `${pnlSegments.dustPct}%`, backgroundColor: "#D97706" }]} />
+                ) : null}
+                {pnlSegments.pendingPct > 0.5 ? (
+                  <View style={[styles.pnlSeg, { width: `${pnlSegments.pendingPct}%`, backgroundColor: "#94A3B8" }]} />
+                ) : null}
+              </View>
+            ) : null}
 
             <View style={[styles.ledgerRow, { borderBottomColor: palette.hairline }]}>
-              <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]}>{sc.pnlEarned}</Text>
+              <View style={styles.dotLabelRow}>
+                <View style={[styles.legendDot, { backgroundColor: "#059669" }]} />
+                <Text style={styles.ledgerLabel} numberOfLines={1}>
+                  {sc.pnlEarned}
+                </Text>
+              </View>
               {isHydrating ? (
                 <SkeletonBox width={70} height={17} borderRadius={5} />
               ) : (
@@ -297,9 +504,12 @@ export const SavingsScreen: React.FC = React.memo(() => {
             </View>
 
             <View style={[styles.ledgerRow, { borderBottomColor: palette.hairline }]}>
-              <Text style={[styles.ledgerLabel, { color: palette.textSecondary }]}>
-                {sc.pnlWeather}
-              </Text>
+              <View style={styles.dotLabelRow}>
+                <View style={[styles.legendDot, { backgroundColor: "#0284C7" }]} />
+                <Text style={[styles.ledgerLabel, { color: "#475569" }]} numberOfLines={1}>
+                  {sc.pnlWeather}
+                </Text>
+              </View>
               {isHydrating ? (
                 <SkeletonBox width={64} height={17} borderRadius={5} />
               ) : (
@@ -309,10 +519,19 @@ export const SavingsScreen: React.FC = React.memo(() => {
               )}
             </View>
 
-            <View style={pnl?.pendingSyncInr ? [styles.ledgerRow, { borderBottomColor: palette.hairline }] : styles.ledgerRowNoBorder}>
-              <Text style={[styles.ledgerLabel, { color: palette.textSecondary }]}>
-                {sc.pnlDust}
-              </Text>
+            <View
+              style={
+                pnl && pnl.pendingSyncInr > 10
+                  ? [styles.ledgerRow, { borderBottomColor: palette.hairline }]
+                  : styles.ledgerRowNoBorder
+              }
+            >
+              <View style={styles.dotLabelRow}>
+                <View style={[styles.legendDot, { backgroundColor: "#D97706" }]} />
+                <Text style={[styles.ledgerLabel, { color: "#475569" }]} numberOfLines={1}>
+                  {sc.pnlDust}
+                </Text>
+              </View>
               {isHydrating ? (
                 <SkeletonBox width={60} height={17} borderRadius={5} />
               ) : (
@@ -324,111 +543,58 @@ export const SavingsScreen: React.FC = React.memo(() => {
 
             {pnl && pnl.pendingSyncInr > 10 ? (
               <View style={styles.ledgerRowNoBorder}>
-                <Text style={[styles.ledgerLabel, { color: palette.textMuted }]}>
-                  {sc.pnlPending}
-                </Text>
-                <Text style={[styles.ledgerVal, TABULAR_NUMS, { color: palette.textMuted }]}>
+                <View style={styles.dotLabelRow}>
+                  <View style={[styles.legendDot, { backgroundColor: "#94A3B8" }]} />
+                  <Text style={[styles.ledgerLabel, { color: "#64748B" }]} numberOfLines={1}>
+                    {sc.pnlPending}
+                  </Text>
+                </View>
+                <Text style={[styles.ledgerVal, TABULAR_NUMS, { color: "#64748B" }]}>
                   ~₹{pnl.pendingSyncInr.toLocaleString("en-IN")}
                 </Text>
               </View>
             ) : null}
           </View>
 
-          {/* Collapsible Rate Simulator */}
-          <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <SpringPressable onPress={() => setShowWhatIf((v) => !v)} style={styles.rowBetween}>
-              <Text style={[styles.rowTitle, { color: palette.textPrimary }]}>
-                {sc.whatIfTitle}
-              </Text>
-              <Text style={[styles.actionLink, { color: palette.accentColor }]}>
-                {showWhatIf ? sc.hide : sc.adjust}
-              </Text>
-            </SpringPressable>
-
-            {showWhatIf && (
-              <View style={styles.whatIfBox}>
-                <Text style={[styles.subCaption, { color: palette.textMuted, marginBottom: 10 }]}>
-                  {sc.whatIfSub}
-                </Text>
-                <View style={styles.stepperRow}>
-                  <SpringPressable
-                    onPress={() => {
-                      setSimTariff(Math.max(3, parseFloat((activeTariff - 0.5).toFixed(2))));
-                    }}
-                    style={[
-                      styles.stepCircle,
-                      { backgroundColor: palette.glassBg, borderColor: palette.hairline },
-                    ]}
-                  >
-                    <Text style={[styles.stepChar, { color: palette.textPrimary }]}>−</Text>
-                  </SpringPressable>
-                  <RollingNumber
-                    prefix="₹"
-                    value={activeTariff.toFixed(2)}
-                    suffix=" / kWh"
-                    style={[styles.simTariffText, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.simTariffUnit, { color: palette.textMuted }]}
-                  />
-                  <SpringPressable
-                    onPress={() => {
-                      setSimTariff(Math.min(20, parseFloat((activeTariff + 0.5).toFixed(2))));
-                    }}
-                    style={[
-                      styles.stepCircle,
-                      { backgroundColor: palette.glassBg, borderColor: palette.hairline },
-                    ]}
-                  >
-                    <Text style={[styles.stepChar, { color: palette.textPrimary }]}>+</Text>
-                  </SpringPressable>
-                </View>
-                <Text style={[styles.simResult, TABULAR_NUMS, { color: palette.positiveColor }]}>
-                  {sc.whatIfProj} ₹{projectedAnnualDisplay.toLocaleString("en-IN")}/yr ·{" "}
-                  {sc.whatIfPayback}
-                  {simPaybackYears} {sc.yrsWord}
-                </Text>
-              </View>
-            )}
-          </View>
-
-          {/* Environmental Impact */}
-          <View style={styles.sectionBlock}>
-            <Text style={[styles.eyebrow, { color: palette.textMuted }]}>{sc.natureCap}</Text>
-            <View style={styles.envRow}>
+          {/* Section 5: Impact on Nature (aligned 3-column strip matching Home) */}
+          <View style={styles.sectionBlockLast}>
+            <Text style={styles.eyebrow}>{sc.natureCap}</Text>
+            <View style={styles.envStrip}>
               <View style={styles.envCol}>
                 {isHydrating ? (
-                  <SkeletonBox width={60} height={20} borderRadius={6} />
+                  <SkeletonBox width={62} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.envVal, TABULAR_NUMS, { color: palette.textPrimary }]}>
+                  <Text style={[styles.envVal, TABULAR_NUMS]} numberOfLines={1}>
                     {data.environmental.co2AvoidedKg.toLocaleString("en-IN")} kg
                   </Text>
                 )}
-                <Text style={[styles.envLabel, { color: palette.textMuted }]} numberOfLines={1}>
+                <Text style={styles.envLabel} numberOfLines={1}>
                   {sc.co2Stop}
                 </Text>
               </View>
-              <View style={[styles.colDiv, { backgroundColor: palette.hairline }]} />
+              <View style={styles.colDivider} />
               <View style={styles.envCol}>
                 {isHydrating ? (
                   <SkeletonBox width={40} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.envVal, TABULAR_NUMS, { color: palette.textPrimary }]}>
+                  <Text style={[styles.envVal, TABULAR_NUMS]} numberOfLines={1}>
                     {data.environmental.treesEquivalent}
                   </Text>
                 )}
-                <Text style={[styles.envLabel, { color: palette.textMuted }]} numberOfLines={1}>
+                <Text style={styles.envLabel} numberOfLines={1}>
                   {sc.treesWord}
                 </Text>
               </View>
-              <View style={[styles.colDiv, { backgroundColor: palette.hairline }]} />
+              <View style={styles.colDivider} />
               <View style={styles.envCol}>
                 {isHydrating ? (
-                  <SkeletonBox width={58} height={20} borderRadius={6} />
+                  <SkeletonBox width={56} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.envVal, TABULAR_NUMS, { color: palette.textPrimary }]}>
+                  <Text style={[styles.envVal, TABULAR_NUMS]} numberOfLines={1}>
                     {data.environmental.coalSavedKg} kg
                   </Text>
                 )}
-                <Text style={[styles.envLabel, { color: palette.textMuted }]} numberOfLines={1}>
+                <Text style={styles.envLabel} numberOfLines={1}>
                   {sc.coalWord}
                 </Text>
               </View>
@@ -449,90 +615,154 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: 14,
   },
-  title: { fontSize: 24, fontWeight: "700", letterSpacing: -0.6 },
-  subtitle: { fontSize: 13, marginTop: 2, fontWeight: "500" },
-  heroStage: {
-    borderRadius: 26,
+  headerTitleWrap: { flex: 1, minWidth: 0, marginRight: 10 },
+  title: { fontSize: 24, fontWeight: "800", letterSpacing: -0.6 },
+  subtitle: { fontSize: 12.5, marginTop: 2, fontWeight: "500" },
+  heroCard: {
+    borderRadius: 22,
     borderWidth: 1,
-    padding: 20,
-    marginBottom: 8,
-    shadowOffset: { width: 0, height: 8 },
+    borderColor: "rgba(15, 23, 42, 0.06)",
+    backgroundColor: "#FFFFFF",
+    padding: 18,
+    marginBottom: 4,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.04,
-    shadowRadius: 16,
+    shadowRadius: 10,
     elevation: 2,
   },
-  heroEyebrow: { fontSize: 10.5, fontWeight: "700", letterSpacing: 0.8, marginBottom: 6 },
-  heroVal: { fontSize: 42, fontWeight: "700", letterSpacing: -1.4 },
-  heroSub: { fontSize: 12.5, marginTop: 8, fontWeight: "500" },
-  sectionBlock: { paddingVertical: 18, borderBottomWidth: StyleSheet.hairlineWidth },
-  rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  rowTitle: { fontSize: 16, fontWeight: "700" },
-  pctText: { fontSize: 13.5, fontWeight: "700" },
-  track: { width: "100%", height: 7, borderRadius: 4, overflow: "hidden", marginVertical: 10 },
-  fill: { height: "100%", borderRadius: 4 },
-  subCaption: { fontSize: 12, fontWeight: "500" },
-  subsidyRow: {
+  heroTopRow: {
     flexDirection: "row",
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginBottom: 6,
+  },
+  heroBadgeRow: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 },
+  greenDot: { width: 7, height: 7, borderRadius: 3.5 },
+  heroEyebrow: { fontSize: 10.5, fontWeight: "800", letterSpacing: 0.7 },
+  roiPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 99,
+    backgroundColor: "rgba(5, 150, 105, 0.1)",
+  },
+  roiPillText: { fontSize: 11, fontWeight: "700" },
+  heroValueRow: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  heroVal: { fontSize: 38, fontWeight: "800", letterSpacing: -1.2 },
+  yrsLeftInline: { fontSize: 12.5, fontWeight: "700" },
+  heroSub: { fontSize: 12, marginTop: 2, fontWeight: "500" },
+  track: {
+    width: "100%",
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: "rgba(15, 23, 42, 0.07)",
+    overflow: "hidden",
     marginTop: 12,
+    marginBottom: 14,
   },
-  subsidyCol: {
-    flex: 1,
+  fill: { height: "100%", borderRadius: 3 },
+  roiColsRow: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "rgba(15, 23, 42, 0.08)",
   },
-  subMicro: {
-    fontSize: 9.5,
-    fontWeight: "700",
-    letterSpacing: 0.5,
-  },
-  subMicroVal: {
-    fontSize: 13,
-    fontWeight: "700",
-    marginTop: 2,
-  },
-  eyebrow: { fontSize: 10.5, fontWeight: "700", letterSpacing: 0.6, marginBottom: 8 },
+  roiCol: { flex: 1, minWidth: 0, paddingHorizontal: 4, gap: 2 },
+  roiColLabel: { fontSize: 9.5, fontWeight: "700", letterSpacing: 0.5, color: "#64748B" },
+  roiColVal: { fontSize: 13.5, fontWeight: "800", color: "#0F172A" },
+  colDivider: { width: StyleSheet.hairlineWidth, backgroundColor: "#E2E8F0", marginVertical: 2 },
+  sectionBlock: { paddingVertical: 18, borderBottomWidth: StyleSheet.hairlineWidth },
+  sectionBlockLast: { paddingVertical: 18 },
+  eyebrow: { fontSize: 10.5, fontWeight: "800", letterSpacing: 0.7, color: "#64748B", marginBottom: 10 },
+  rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10 },
+  sectionTitle: { fontSize: 15.5, fontWeight: "700", color: "#0F172A" },
+  savedNoticeText: { fontSize: 11.5, fontWeight: "700", marginTop: 2 },
   ledgerRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingVertical: 12,
+    paddingVertical: 11,
     borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 10,
   },
   ledgerRowNoBorder: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingTop: 12,
+    paddingTop: 11,
+    gap: 10,
   },
-  ledgerLabel: { fontSize: 15, fontWeight: "500" },
-  ledgerSub: { fontSize: 11.5, marginTop: 2 },
-  ledgerVal: { fontSize: 16, fontWeight: "700" },
+  ledgerLeft: { flex: 1, minWidth: 0 },
+  ledgerLabel: { fontSize: 14.5, fontWeight: "600", color: "#0F172A" },
+  ledgerSub: { fontSize: 11.5, color: "#64748B", marginTop: 2 },
+  ledgerVal: { fontSize: 16, fontWeight: "800" },
+  quadGrid: { flexDirection: "row", flexWrap: "wrap", rowGap: 14 },
+  quadCell: { width: "50%", paddingRight: 10 },
+  quadLabel: { fontSize: 11.5, fontWeight: "600", color: "#64748B", marginBottom: 3 },
+  quadVal: { fontSize: 16, fontWeight: "700", color: "#0F172A" },
   actionLink: { fontSize: 13, fontWeight: "700" },
-  whatIfBox: { marginTop: 14 },
+  whatIfWrap: { marginTop: 12 },
+  subCaption: { fontSize: 12, color: "#64748B", lineHeight: 17 },
   stepperRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 20,
-    marginVertical: 6,
+    marginVertical: 10,
   },
   stepCircle: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.1)",
+    backgroundColor: "#FFFFFF",
     alignItems: "center",
     justifyContent: "center",
   },
-  stepChar: { fontSize: 20, fontWeight: "600" },
-  simTariffText: { fontSize: 20, fontWeight: "700" },
-  simTariffUnit: { fontSize: 13, fontWeight: "600" },
-  simResult: { textAlign: "center", fontSize: 13, fontWeight: "700", marginTop: 8 },
-  envRow: { flexDirection: "row", alignItems: "center", marginTop: 6 },
-  envCol: { flex: 1, alignItems: "flex-start" },
-  envVal: { fontSize: 18, fontWeight: "700" },
-  envLabel: { fontSize: 11.5, marginTop: 2 },
-  colDiv: { width: StyleSheet.hairlineWidth, height: 32, marginHorizontal: 10 },
+  stepChar: { fontSize: 20, fontWeight: "600", color: "#0F172A" },
+  simTariffText: { fontSize: 21, fontWeight: "800", color: "#0F172A" },
+  simTariffUnit: { fontSize: 13, fontWeight: "600", color: "#64748B" },
+  simResult: { textAlign: "center", fontSize: 13, fontWeight: "700", marginTop: 4 },
+  applyRateBtn: {
+    marginTop: 12,
+    height: 40,
+    borderRadius: 12,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  applyRateText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  pnlBarTrack: {
+    flexDirection: "row",
+    height: 7,
+    borderRadius: 4,
+    overflow: "hidden",
+    backgroundColor: "rgba(15, 23, 42, 0.06)",
+    marginTop: 10,
+    marginBottom: 8,
+    gap: 2,
+  },
+  pnlSeg: { height: "100%", borderRadius: 2 },
+  dotLabelRow: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 },
+  legendDot: { width: 8, height: 8, borderRadius: 4 },
+  envStrip: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    paddingVertical: 14,
+    paddingHorizontal: 6,
+    borderRadius: 18,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.06)",
+  },
+  envCol: { flex: 1, minWidth: 0, alignItems: "flex-start", paddingHorizontal: 10, gap: 3 },
+  envVal: { fontSize: 17.5, fontWeight: "800", color: "#0F172A" },
+  envLabel: { fontSize: 11, fontWeight: "500", color: "#64748B" },
 });
