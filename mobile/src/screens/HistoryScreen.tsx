@@ -944,8 +944,8 @@ export const HistoryScreen: React.FC = React.memo(() => {
               </View>
             </View>
 
-            {/* Solid White Day Summary Strip */}
-            <View style={styles.summaryCard}>
+            {/* Open Hairline Day Summary Row */}
+            <View style={[styles.openSummaryRow, { borderBottomColor: palette.hairline }]}>
               <View style={styles.summaryCol}>
                 <View style={styles.sumLabelRow}>
                   <View style={[styles.sumDot, { backgroundColor: "#10B981" }]} />
@@ -969,7 +969,6 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   />
                 )}
               </View>
-              <View style={styles.summaryDivider} />
               <View style={styles.summaryCol}>
                 <View style={styles.sumLabelRow}>
                   <View style={[styles.sumDot, { backgroundColor: "#F59E0B" }]} />
@@ -993,7 +992,6 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   />
                 )}
               </View>
-              <View style={styles.summaryDivider} />
               <View style={styles.summaryCol}>
                 <View style={styles.sumLabelRow}>
                   <View style={[styles.sumDot, { backgroundColor: "#0284C7" }]} />
@@ -1271,8 +1269,8 @@ export const HistoryScreen: React.FC = React.memo(() => {
               </View>
             </View>
 
-            {/* Period Summary Card (7 Days / Month / Year live totals + ₹ saved + Average + Best) */}
-            <View style={[styles.summaryCard, { marginTop: 12 }]}>
+            {/* Open Period Stats + Overall Footer Row (clean editorial flow, no stacked cards) */}
+            <View style={[styles.openSummaryRow, { borderBottomColor: palette.hairline }]}>
               <View style={styles.summaryCol}>
                 <View style={styles.sumLabelRow}>
                   <View style={[styles.sumDot, { backgroundColor: "#10B981" }]} />
@@ -1306,8 +1304,6 @@ export const HistoryScreen: React.FC = React.memo(() => {
                 )}
               </View>
 
-              <View style={styles.summaryDivider} />
-
               <View style={styles.summaryCol}>
                 <View style={styles.sumLabelRow}>
                   <View style={[styles.sumDot, { backgroundColor: "#0D9488" }]} />
@@ -1335,8 +1331,6 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   />
                 )}
               </View>
-
-              <View style={styles.summaryDivider} />
 
               <View style={styles.summaryCol}>
                 <View style={styles.sumLabelRow}>
@@ -1376,75 +1370,31 @@ export const HistoryScreen: React.FC = React.memo(() => {
               </View>
             </View>
 
-            {/* Fleet Overall Totals */}
-            <View style={[styles.summaryCard, { marginTop: 10 }]}>
-              <View style={styles.summaryCol}>
-                <Text
-                  style={[styles.sumLabel, { color: palette.textMuted, marginBottom: 4 }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.82}
-                >
-                  {hc.yesterdayCap}
+            {/* Compact Overall Totals Strip (hairline row) */}
+            <View style={[styles.compactTotalsBar, { borderBottomColor: palette.hairline }]}>
+              <Text style={[styles.compactTotalItem, TABULAR_NUMS, { color: palette.textSecondary }]} numberOfLines={1}>
+                {hc.yesterdayCap}:{" "}
+                <Text style={{ fontWeight: "700", color: palette.textPrimary }}>
+                  {isHydrating ? "--" : data.yesterdayKwh.toFixed(1)} kWh
                 </Text>
-                {isHydrating ? (
-                  <SkeletonBox width={64} height={20} borderRadius={6} />
-                ) : (
-                  <RollingNumber
-                    value={data.yesterdayKwh.toFixed(1)}
-                    suffix=" kWh"
-                    style={[styles.sumVal, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
-                  />
-                )}
-              </View>
-              <View style={styles.summaryDivider} />
-              <View style={styles.summaryCol}>
-                <Text
-                  style={[styles.sumLabel, { color: palette.textMuted, marginBottom: 4 }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.82}
-                >
-                  {hc.thisMonthCap}
+              </Text>
+              <Text style={[styles.compactTotalItem, TABULAR_NUMS, { color: palette.textSecondary }]} numberOfLines={1}>
+                {hc.thisMonthCap}:{" "}
+                <Text style={{ fontWeight: "700", color: palette.textPrimary }}>
+                  {isHydrating ? "--" : Math.round(data.monthKwh)} kWh
                 </Text>
-                {isHydrating ? (
-                  <SkeletonBox width={68} height={20} borderRadius={6} />
-                ) : (
-                  <RollingNumber
-                    value={String(Math.round(data.monthKwh))}
-                    suffix=" kWh"
-                    style={[styles.sumVal, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
-                  />
-                )}
-              </View>
-              <View style={styles.summaryDivider} />
-              <View style={styles.summaryCol}>
-                <Text
-                  style={[styles.sumLabel, { color: palette.textMuted, marginBottom: 4 }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.82}
-                >
-                  {hc.totalCap}
+              </Text>
+              <Text style={[styles.compactTotalItem, TABULAR_NUMS, { color: palette.textSecondary }]} numberOfLines={1}>
+                {hc.totalCap}:{" "}
+                <Text style={{ fontWeight: "700", color: palette.textPrimary }}>
+                  {isHydrating ? "--" : Math.round(data.lifetimeKwh)} kWh
                 </Text>
-                {isHydrating ? (
-                  <SkeletonBox width={70} height={20} borderRadius={6} />
-                ) : (
-                  <RollingNumber
-                    value={String(Math.round(data.lifetimeKwh))}
-                    suffix=" kWh"
-                    style={[styles.sumVal, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
-                  />
-                )}
-              </View>
+              </Text>
             </View>
           </AnimatedSubTabPane>
 
-          {/* Compact "Why Power Changed" Attribution Strip */}
-          <View style={[styles.attributionBlock, { borderBottomColor: palette.hairline }]}>
+          {/* Unified Single Attribution Bar */}
+          <View style={styles.attributionBlock}>
             <View style={[styles.attribHeader, { marginBottom: 10 }]}>
               <Text style={[styles.eyebrow, { color: palette.textMuted, marginBottom: 0 }]}>
                 {hc.whyTitle}
@@ -1456,13 +1406,8 @@ export const HistoryScreen: React.FC = React.memo(() => {
               ) : null}
             </View>
 
-            <View style={styles.attribRow}>
-              <View
-                style={[
-                  styles.attribCell,
-                  { backgroundColor: palette.glassBg, borderColor: palette.hairline },
-                ]}
-              >
+            <View style={styles.attribUnifiedBar}>
+              <View style={styles.attribSegCell}>
                 <Text style={[styles.attribTitle, { color: "#0369A1" }]} numberOfLines={1}>
                   {hc.cloudsRain}
                 </Text>
@@ -1478,12 +1423,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
                 </Text>
               </View>
 
-              <View
-                style={[
-                  styles.attribCell,
-                  { backgroundColor: palette.glassBg, borderColor: palette.hairline },
-                ]}
-              >
+              <View style={styles.attribSegSep} />
+
+              <View style={styles.attribSegCell}>
                 <Text style={[styles.attribTitle, { color: palette.solarGoldColor }]} numberOfLines={1}>
                   {hc.dustHaze}
                 </Text>
@@ -1499,12 +1441,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
                 </Text>
               </View>
 
-              <View
-                style={[
-                  styles.attribCell,
-                  { backgroundColor: palette.glassBg, borderColor: palette.hairline },
-                ]}
-              >
+              <View style={styles.attribSegSep} />
+
+              <View style={styles.attribSegCell}>
                 <Text
                   style={[
                     styles.attribTitle,
@@ -1631,31 +1570,28 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "700",
   },
-  summaryCard: {
-    marginTop: 12,
+  openSummaryRow: {
     flexDirection: "row",
-    alignItems: "center",
+    justifyContent: "space-between",
     paddingVertical: 15,
-    paddingHorizontal: 8,
-    borderRadius: 22,
-    backgroundColor: "#FFFFFF",
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.07)",
-    shadowColor: "#0F172A",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.04,
-    shadowRadius: 14,
-    elevation: 2,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  compactTotalsBar: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingVertical: 11,
+    gap: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  compactTotalItem: {
+    fontSize: 11,
+    fontWeight: "500",
+    flexShrink: 1,
   },
   summaryCol: {
     flex: 1,
-    paddingHorizontal: 8,
-  },
-  summaryDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: 44,
-    backgroundColor: "#E2E8F0",
+    paddingHorizontal: 4,
   },
   sumLabelRow: {
     flexDirection: "row",
@@ -1841,23 +1777,24 @@ const styles = StyleSheet.create({
   },
   eyebrow: { fontSize: 10.5, fontWeight: "700", letterSpacing: 0.6 },
   captureBadgeText: { fontSize: 11.5, fontWeight: "700" },
-  attribRow: {
+  attribUnifiedBar: {
     flexDirection: "row",
-    gap: 8,
-  },
-  attribCell: {
-    flex: 1,
-    borderRadius: 18,
+    alignItems: "stretch",
     backgroundColor: "#FFFFFF",
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.07)",
-    paddingHorizontal: 11,
+    borderColor: "rgba(15, 23, 42, 0.06)",
     paddingVertical: 12,
-    shadowColor: "#0F172A",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.035,
-    shadowRadius: 10,
-    elevation: 1,
+    overflow: "hidden",
+  },
+  attribSegCell: {
+    flex: 1,
+    paddingHorizontal: 11,
+  },
+  attribSegSep: {
+    width: StyleSheet.hairlineWidth,
+    backgroundColor: "#E2E8F0",
+    marginVertical: 2,
   },
   attribTitle: {
     fontSize: 11,

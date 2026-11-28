@@ -16,11 +16,7 @@ import {
   Cloud,
   CloudRain,
   CloudSun,
-  Droplets,
-  LineChart,
-  Plus,
   Sun,
-  UserCheck,
   ZapOff,
 } from "lucide-react-native";
 import { solarClient, ThreeDayForecastItem } from "../api/solarClient";
@@ -63,15 +59,15 @@ function renderHorizonIcon(item: ThreeDayForecastItem, goldColor: string) {
     c.includes("rain") ||
     c.includes("drizzle")
   ) {
-    return <CloudRain size={17} color="#0284C7" />;
+    return <CloudRain size={15} color="#0284C7" />;
   }
   if (type === "cloudy" || c.includes("overcast")) {
-    return <Cloud size={17} color="#64748B" />;
+    return <Cloud size={15} color="#64748B" />;
   }
   if (type === "partly_cloudy" || c.includes("partly") || c.includes("cloud")) {
-    return <CloudSun size={17} color={goldColor} />;
+    return <CloudSun size={15} color={goldColor} />;
   }
-  return <Sun size={17} color={goldColor} />;
+  return <Sun size={15} color={goldColor} />;
 }
 
 export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
@@ -151,13 +147,13 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
     );
     const activeUserIdLabel = useMemo(() => {
       if (overview?.isCombined && accountsCount > 1) {
-        return `${user.username} + ${accountsCount - 1} ID`;
+        return `${user.username} +${accountsCount - 1}`;
       }
       return (
         activePlantObj?.username ||
         overview?.meta?.primaryUsername ||
         user.username ||
-        "Waaree ID"
+        "Waaree"
       );
     }, [
       overview?.isCombined,
@@ -223,19 +219,13 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
       ? palette.solarGoldColor
       : palette.positiveColor;
 
-    const statusHaloBg = alertBanner
-      ? "rgba(220, 38, 38, 0.14)"
-      : isOffline
-      ? "rgba(217, 119, 6, 0.16)"
-      : "rgba(16, 185, 129, 0.16)";
-
     return (
       <AtmosphericBackground mode={atmosphereMode}>
         <ScrollView
           style={styles.container}
           contentContainerStyle={[
             styles.content,
-            { paddingTop: Math.max(insets.top + 10, 22) },
+            { paddingTop: Math.max(insets.top + 8, 20) },
           ]}
           refreshControl={
             <RefreshControl
@@ -246,30 +236,31 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
           }
           showsVerticalScrollIndicator={false}
         >
-          {/* Upper Bar: Well-proportioned Plant Switcher Pill on Left, Language + Sync Date on Right */}
+          {/* Unified Top Header (18px Grid) */}
           <View style={styles.topBar}>
             <SpringPressable
               onPress={onOpenContextSwitcher}
               containerStyle={styles.plantTriggerWrap}
               style={styles.plantTriggerPill}
             >
-              <View style={[styles.statusHalo, { backgroundColor: statusHaloBg }]}>
-                <View style={[styles.liveIndicatorDot, { backgroundColor: statusDotColor }]} />
-              </View>
+              <View style={[styles.liveIndicatorDot, { backgroundColor: statusDotColor }]} />
               <View style={styles.headerTextCol}>
                 <Text style={[styles.plantTitle, { color: palette.textPrimary }]} numberOfLines={1}>
                   {headerTitle}
                 </Text>
-                <Text style={[styles.userIdSub, { color: palette.textMuted }]} numberOfLines={1}>
+                <Text
+                  style={[styles.userIdSub, TABULAR_NUMS, { color: palette.textMuted }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                >
                   @{activeUserIdLabel} ·{" "}
                   {plantsCount > 1
                     ? `${plantsCount} ${copy.common.modules}`
                     : `${(overview?.meta.capacityKwp ?? user.capacityKwp ?? 3.0).toFixed(1)} kWp`}
                 </Text>
               </View>
-              <View style={styles.chevronBadge}>
-                <ChevronDown size={13.5} color="#334155" />
-              </View>
+              <ChevronDown size={15} color="#475569" style={{ marginLeft: 4 }} />
             </SpringPressable>
 
             <View style={styles.rightHeader}>
@@ -284,33 +275,19 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
             </View>
           </View>
 
-          {/* Active Alert Banner (Power Cut or Daytime Offline — shown ONLY when triggered) */}
+          {/* Slim Inline Alert Strip (only when inverter offline/grid drop) */}
           {alertBanner ? (
-            <LinearGradient
-              colors={
-                alertBanner.type === "grid_cut"
-                  ? ["#FEF2F2", "#FFF1F2"]
-                  : ["#FFFBEB", "#FFF7ED"]
-              }
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
+            <View
               style={[
-                styles.alertBannerCard,
-                {
-                  borderColor:
-                    alertBanner.type === "grid_cut"
-                      ? "rgba(220, 38, 38, 0.24)"
-                      : "rgba(217, 119, 6, 0.28)",
-                },
+                styles.alertStrip,
+                alertBanner.type === "grid_cut" ? styles.alertStripCut : styles.alertStripOffline,
               ]}
             >
-              <View style={styles.alertIconBox}>
-                {alertBanner.type === "grid_cut" ? (
-                  <ZapOff size={16} color="#DC2626" />
-                ) : (
-                  <AlertTriangle size={16} color="#D97706" />
-                )}
-              </View>
+              {alertBanner.type === "grid_cut" ? (
+                <ZapOff size={15} color="#DC2626" style={{ marginRight: 8 }} />
+              ) : (
+                <AlertTriangle size={15} color="#D97706" style={{ marginRight: 8 }} />
+              )}
               <View style={styles.alertTextWrap}>
                 <View style={styles.alertTitleRow}>
                   <Text
@@ -342,10 +319,10 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                   {alertBanner.type === "grid_cut" ? c.gridCutFallback : c.offlineDetail}
                 </Text>
               </View>
-            </LinearGradient>
+            </View>
           ) : null}
 
-          {/* Animated Sky Hero Stage */}
+          {/* Primary Focal Card: Animated Sky Hero Stage */}
           <TachometerGauge
             currentKw={overview?.liveDial.currentPowerKw ?? 0}
             peakKw={overview?.liveDial.peakTodayKw ?? 0}
@@ -369,8 +346,8 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
           />
 
           <ShimmerHost isDark={false} style={styles.body}>
-            {/* Clean Solid White 3-Column Apple Metrics Card (no muddy elevation bleed) */}
-            <View style={styles.metricsGlassCard}>
+            {/* Clean 1-Row Energy Summary Strip (No inner green pills or double boxes) */}
+            <View style={styles.metricsStrip}>
               <View style={styles.metricCol}>
                 <View style={styles.metricLabelRow}>
                   <View style={[styles.metricDot, { backgroundColor: "#F59E0B" }]} />
@@ -385,29 +362,28 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                 </View>
                 {isBootstrapping ? (
                   <>
-                    <SkeletonBox width={68} height={22} borderRadius={6} style={{ marginBottom: 6 }} />
+                    <SkeletonBox width={68} height={22} borderRadius={6} style={{ marginBottom: 4 }} />
                     <SkeletonBox width={54} height={13} borderRadius={5} />
                   </>
                 ) : (
                   <>
-                    <View style={styles.metricValRow}>
-                      <RollingNumber
-                        prefix={isEstimatedDay && (overview?.energy?.todayKwh ?? 0) > 0 ? "~" : ""}
-                        value={todayKwh}
-                        style={[styles.metricNumber, { color: isEstimatedDay ? "#92400E" : palette.textPrimary }]}
-                        suffix=" kWh"
-                        suffixStyle={[styles.metricUnit, { color: palette.textMuted }]}
-                      />
-                    </View>
-                    <View style={styles.savedChip}>
-                      <RollingNumber
-                        prefix="₹"
-                        value={todaySaved}
-                        suffix={` ${c.savedWord}`}
-                        style={styles.metricSaved}
-                        suffixStyle={styles.metricSaved}
-                      />
-                    </View>
+                    <RollingNumber
+                      prefix={isEstimatedDay && (overview?.energy?.todayKwh ?? 0) > 0 ? "~" : ""}
+                      value={todayKwh}
+                      style={[
+                        styles.metricNumber,
+                        { color: isEstimatedDay ? "#92400E" : palette.textPrimary },
+                      ]}
+                      suffix=" kWh"
+                      suffixStyle={[styles.metricUnit, { color: palette.textMuted }]}
+                    />
+                    <RollingNumber
+                      prefix="₹"
+                      value={todaySaved}
+                      suffix={` ${c.savedWord}`}
+                      style={styles.metricSaved}
+                      suffixStyle={styles.metricSaved}
+                    />
                   </>
                 )}
               </View>
@@ -428,28 +404,24 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                 </View>
                 {isBootstrapping ? (
                   <>
-                    <SkeletonBox width={72} height={22} borderRadius={6} style={{ marginBottom: 6 }} />
+                    <SkeletonBox width={72} height={22} borderRadius={6} style={{ marginBottom: 4 }} />
                     <SkeletonBox width={60} height={13} borderRadius={5} />
                   </>
                 ) : (
                   <>
-                    <View style={styles.metricValRow}>
-                      <RollingNumber
-                        value={monthKwh}
-                        style={[styles.metricNumber, { color: palette.textPrimary }]}
-                        suffix=" kWh"
-                        suffixStyle={[styles.metricUnit, { color: palette.textMuted }]}
-                      />
-                    </View>
-                    <View style={styles.savedChip}>
-                      <RollingNumber
-                        prefix="₹"
-                        value={monthSaved}
-                        suffix={` ${c.savedWord}`}
-                        style={styles.metricSaved}
-                        suffixStyle={styles.metricSaved}
-                      />
-                    </View>
+                    <RollingNumber
+                      value={monthKwh}
+                      style={[styles.metricNumber, { color: palette.textPrimary }]}
+                      suffix=" kWh"
+                      suffixStyle={[styles.metricUnit, { color: palette.textMuted }]}
+                    />
+                    <RollingNumber
+                      prefix="₹"
+                      value={monthSaved}
+                      suffix={` ${c.savedWord}`}
+                      style={styles.metricSaved}
+                      suffixStyle={styles.metricSaved}
+                    />
                   </>
                 )}
               </View>
@@ -470,61 +442,50 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                 </View>
                 {isBootstrapping ? (
                   <>
-                    <SkeletonBox width={72} height={22} borderRadius={6} style={{ marginBottom: 6 }} />
+                    <SkeletonBox width={72} height={22} borderRadius={6} style={{ marginBottom: 4 }} />
                     <SkeletonBox width={60} height={13} borderRadius={5} />
                   </>
                 ) : (
                   <>
-                    <View style={styles.metricValRow}>
-                      <RollingNumber
-                        value={lifetimeKwh}
-                        style={[styles.metricNumber, { color: palette.textPrimary }]}
-                        suffix=" kWh"
-                        suffixStyle={[styles.metricUnit, { color: palette.textMuted }]}
-                      />
-                    </View>
-                    <View style={styles.savedChip}>
-                      <RollingNumber
-                        prefix="₹"
-                        value={lifetimeSaved}
-                        suffix={` ${c.savedWord}`}
-                        style={styles.metricSaved}
-                        suffixStyle={styles.metricSaved}
-                      />
-                    </View>
+                    <RollingNumber
+                      value={lifetimeKwh}
+                      style={[styles.metricNumber, { color: palette.textPrimary }]}
+                      suffix=" kWh"
+                      suffixStyle={[styles.metricUnit, { color: palette.textMuted }]}
+                    />
+                    <RollingNumber
+                      prefix="₹"
+                      value={lifetimeSaved}
+                      suffix={` ${c.savedWord}`}
+                      style={styles.metricSaved}
+                      suffixStyle={styles.metricSaved}
+                    />
                   </>
                 )}
               </View>
             </View>
 
-            {/* Your Solar Systems — Apple Elevated Card */}
-            <View style={styles.whiteCard}>
+            {/* Open Editorial Section 1: Solar Systems (untruncated header, hairline flow) */}
+            <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
               <View style={styles.rowBetween}>
-                <View style={styles.connectedTitleRow}>
-                  <View style={styles.titleIconBadge}>
-                    <UserCheck size={14} color="#059669" />
-                  </View>
-                  <Text style={[styles.sectionEyebrow, { color: "#475569" }]} numberOfLines={1}>
-                    {c.yourSystems}
+                <View style={styles.sectionTitleGroup}>
+                  <Text style={[styles.eyebrow, { color: palette.textMuted }]} numberOfLines={1}>
+                    {c.yourSystems} · {overview?.onlineCount ?? 0}/{connectedModules.length} {c.liveSuffix}
                   </Text>
-                  <View style={styles.liveCountBadge}>
-                    <Text style={styles.liveCountText}>
-                      {overview?.onlineCount ?? 0}/{connectedModules.length} {c.liveSuffix}
-                    </Text>
-                  </View>
                 </View>
 
                 <View style={styles.connectedActions}>
                   {!overview?.isCombined && connectedModules.length > 1 ? (
                     <SpringPressable onPress={() => setActiveContext("combined")}>
-                      <Text style={[styles.actionTextLink, { color: "#059669", marginRight: 8 }]}>
+                      <Text style={[styles.actionLinkText, { color: "#059669", marginRight: 12 }]}>
                         {c.combineAll}
                       </Text>
                     </SpringPressable>
                   ) : null}
-                  <SpringPressable onPress={onOpenLinkAccount} style={styles.addIdPillBtn}>
-                    <Plus size={12.5} color="#065F46" />
-                    <Text style={styles.addIdPillText}>{c.addId.replace(/^\+\s*/, "")}</Text>
+                  <SpringPressable onPress={onOpenLinkAccount}>
+                    <Text style={[styles.actionLinkText, { color: "#065F46" }]}>
+                      {c.addId}
+                    </Text>
                   </SpringPressable>
                 </View>
               </View>
@@ -542,33 +503,23 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                       }
                       style={[
                         styles.fleetRow,
-                        idx > 0 && styles.fleetRowBorder,
-                        isFocused && styles.fleetRowFocused,
+                        idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.hairline },
                       ]}
                     >
                       <View style={styles.fleetLeft}>
                         <View
                           style={[
                             styles.smallDot,
-                            {
-                              backgroundColor: p.isOnline ? "#10B981" : "#94A3B8",
-                            },
+                            { backgroundColor: p.isOnline ? "#10B981" : isEstimatedDay ? "#F59E0B" : "#94A3B8" },
                           ]}
                         />
                         <View style={{ flex: 1 }}>
-                          <View style={styles.fleetNameRow}>
-                            <Text
-                              style={[styles.fleetName, { color: palette.textPrimary }]}
-                              numberOfLines={1}
-                            >
-                              {p.plantName}
-                            </Text>
+                          <Text style={[styles.fleetName, { color: palette.textPrimary }]} numberOfLines={1}>
+                            {p.plantName}
                             {isFocused ? (
-                              <View style={styles.selectedChip}>
-                                <Text style={styles.selectedChipText}>{c.focused}</Text>
-                              </View>
+                              <Text style={styles.focusedTag}> · {c.focused}</Text>
                             ) : null}
-                          </View>
+                          </Text>
                           <Text style={[styles.fleetUser, { color: palette.textMuted }]} numberOfLines={1}>
                             @{p.username || user.username} · {p.capacityKwp.toFixed(1)} kWp
                           </Text>
@@ -579,12 +530,16 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                           prefix={!p.isOnline && isEstimatedDay && p.liveKw > 0.01 ? "~" : ""}
                           value={p.liveKw.toFixed(2)}
                           suffix=" kW"
-                          style={[styles.fleetKw, { color: !p.isOnline && isEstimatedDay ? "#B45309" : palette.textPrimary }]}
+                          style={[
+                            styles.fleetKw,
+                            { color: !p.isOnline && isEstimatedDay ? "#B45309" : palette.textPrimary },
+                          ]}
                           suffixStyle={[styles.fleetKwUnit, { color: palette.textMuted }]}
                         />
                         <Text style={[styles.fleetKwh, TABULAR_NUMS, { color: palette.textMuted }]}>
                           {!p.isOnline && isEstimatedDay && p.todayKwh > 0 ? "~" : ""}
-                          {p.todayKwh < 10 && p.todayKwh > 0 ? p.todayKwh.toFixed(2) : p.todayKwh.toFixed(1)} {c.todayKwhUnit}
+                          {p.todayKwh < 10 && p.todayKwh > 0 ? p.todayKwh.toFixed(2) : p.todayKwh.toFixed(1)}{" "}
+                          {c.todayKwhUnit}
                         </Text>
                       </View>
                     </SpringPressable>
@@ -593,21 +548,16 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
               </View>
             </View>
 
-            {/* Panel Cleaning — Elevated Card */}
-            <View style={styles.whiteCard}>
+            {/* Open Editorial Section 2: Panel Cleaning */}
+            <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
               <View style={styles.rowBetween}>
-                <View style={styles.cardHeaderLeft}>
-                  <View style={[styles.titleIconBadge, { backgroundColor: "#E0F2FE" }]}>
-                    <Droplets size={14} color="#0284C7" />
-                  </View>
-                  <Text style={[styles.rowTitle, { color: palette.textPrimary }]}>{c.panelsTitle}</Text>
-                </View>
+                <Text style={[styles.rowTitle, { color: palette.textPrimary }]}>{c.panelsTitle}</Text>
                 <SpringPressable
                   onPress={handleLogClean}
                   disabled={cleaningSaving}
                   style={styles.washBtn}
                 >
-                  <Text style={[styles.actionLink, { color: "#FFFFFF" }]}>
+                  <Text style={styles.washBtnText}>
                     {cleaningSaving ? c.savingWash : c.logWash}
                   </Text>
                 </SpringPressable>
@@ -616,7 +566,7 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
               <View style={styles.panelScoreLine}>
                 {isBootstrapping ? (
                   <>
-                    <SkeletonBox width={96} height={24} borderRadius={6} />
+                    <SkeletonBox width={96} height={22} borderRadius={6} />
                     <SkeletonBox width={110} height={14} borderRadius={5} />
                   </>
                 ) : (
@@ -665,7 +615,7 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                   </Text>
                   {rainHold ? (
                     <View style={styles.rainHoldStrip}>
-                      <CloudRain size={14} color="#0369A1" style={{ marginRight: 6 }} />
+                      <CloudRain size={13.5} color="#0369A1" style={{ marginRight: 6 }} />
                       <Text style={styles.rainHoldText}>
                         {c.rainHoldPrefix} {localizeCleanLabel(rainHold.shortLabel, lang)} (~
                         {rainHold.rainMm} mm) {c.rainHoldSuffix}
@@ -676,53 +626,39 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
               )}
             </View>
 
-            {/* Next 3 Days Forecast Card */}
-            <View style={styles.whiteCard}>
-              <View style={[styles.rowBetween, { marginBottom: 12 }]}>
-                <View style={styles.cardHeaderLeft}>
-                  <View style={[styles.titleIconBadge, { backgroundColor: "#FEF3C7" }]}>
-                    <Sun size={14} color="#D97706" />
-                  </View>
-                  <Text style={[styles.rowTitle, { color: palette.textPrimary }]}>{c.next3Days}</Text>
-                </View>
+            {/* Open Editorial Section 3: Next 3 Days Forecast (1 unified horizontal segmented rail) */}
+            <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
+              <View style={[styles.rowBetween, { marginBottom: 10 }]}>
+                <Text style={[styles.rowTitle, { color: palette.textPrimary }]}>{c.next3Days}</Text>
                 <Text style={[styles.subCaption, { color: palette.textMuted }]}>
                   {c.expectedPower}
                 </Text>
               </View>
 
               {isBootstrapping ? (
-                <View style={styles.horizonRow}>
-                  {[0, 1, 2].map((i) => (
-                    <SkeletonBox key={i} width="31%" height={84} borderRadius={16} />
-                  ))}
-                </View>
+                <SkeletonBox width="100%" height={78} borderRadius={16} />
               ) : (
-                <View style={styles.horizonRow}>
+                <View style={styles.horizonUnifiedRail}>
                   {threeDayItems.map((dayItem, idx) => {
                     const showRainWarn = (dayItem.rainProbPct ?? 0) >= 35;
                     const condText = localizeWeatherCondition(dayItem.condition, lang)
                       .replace(/^(Mainly |Partly )/, "");
                     return (
-                      <View
-                        key={`${dayItem.date}_${idx}`}
-                        style={[
-                          styles.horizonCard,
-                          showRainWarn ? styles.horizonCardRain : styles.horizonCardSun,
-                        ]}
-                      >
-                        <View style={styles.horizonTop}>
-                          <Text
-                            style={[styles.horizonDate, { color: palette.textSecondary }]}
-                            numberOfLines={1}
-                            adjustsFontSizeToFit
-                            minimumFontScale={0.82}
-                          >
-                            {idx === 0 ? c.tomorrow : localizeCleanLabel(dayItem.date, lang)}
-                          </Text>
-                          {renderHorizonIcon(dayItem, palette.solarGoldColor)}
-                        </View>
+                      <React.Fragment key={`${dayItem.date}_${idx}`}>
+                        {idx > 0 && <View style={styles.horizonSep} />}
+                        <View style={styles.horizonCell}>
+                          <View style={styles.horizonTop}>
+                            <Text
+                              style={[styles.horizonDate, { color: palette.textSecondary }]}
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
+                              minimumFontScale={0.8}
+                            >
+                              {idx === 0 ? c.tomorrow : localizeCleanLabel(dayItem.date, lang)}
+                            </Text>
+                            {renderHorizonIcon(dayItem, palette.solarGoldColor)}
+                          </View>
 
-                        <View style={styles.horizonValWrap}>
                           <RollingNumber
                             prefix="~"
                             value={dayItem.expectedKwh.toFixed(1)}
@@ -730,30 +666,27 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                             style={[styles.horizonKwh, { color: palette.textPrimary }]}
                             suffixStyle={[styles.horizonUnit, { color: palette.textMuted }]}
                           />
-                        </View>
 
-                        <Text
-                          style={[
-                            styles.horizonCond,
-                            { color: showRainWarn ? "#0369A1" : "#64748B" },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {showRainWarn ? `${c.rainWord} ${dayItem.rainProbPct}%` : condText}
-                        </Text>
-                      </View>
+                          <Text
+                            style={[
+                              styles.horizonCond,
+                              { color: showRainWarn ? "#0369A1" : "#64748B" },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {showRainWarn ? `${c.rainWord} ${dayItem.rainProbPct}%` : condText}
+                          </Text>
+                        </View>
+                      </React.Fragment>
                     );
                   })}
                 </View>
               )}
             </View>
 
-            {/* Jump to 5-Minute Solar Graph & History Card */}
-            <SpringPressable style={styles.curveJumpCard} onPress={onNavigateHistory}>
-              <View style={[styles.titleIconBadge, { backgroundColor: "#ECFDF5", width: 34, height: 34, borderRadius: 11, marginRight: 12 }]}>
-                <LineChart size={17} color="#059669" />
-              </View>
-              <View style={{ flex: 1, marginRight: 8 }}>
+            {/* Clean Navigation Action Row: Today's Solar Graph & History */}
+            <SpringPressable style={styles.curveJumpRow} onPress={onNavigateHistory}>
+              <View style={{ flex: 1, marginRight: 10 }}>
                 <Text style={[styles.rowTitle, { color: palette.textPrimary }]}>
                   {c.graphCardTitle}
                 </Text>
@@ -761,9 +694,7 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                   {c.graphCardSub}
                 </Text>
               </View>
-              <View style={styles.chevronBadge}>
-                <ChevronRight size={16} color="#334155" />
-              </View>
+              <ChevronRight size={19} color={palette.textMuted} />
             </SpringPressable>
           </ShimmerHost>
         </ScrollView>
@@ -774,13 +705,13 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { paddingBottom: 122 },
+  content: { paddingBottom: 112 },
   topBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingBottom: 12,
+    paddingHorizontal: 18,
+    paddingBottom: 10,
   },
   plantTriggerWrap: {
     flex: 1,
@@ -790,54 +721,38 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     width: "100%",
-    minHeight: 46,
+    minHeight: 42,
     paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 20,
+    paddingVertical: 6,
+    borderRadius: 18,
     backgroundColor: "#FFFFFF",
     borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.08)",
+    borderColor: "rgba(15, 23, 42, 0.07)",
     shadowColor: "#0F172A",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.05,
-    shadowRadius: 10,
-    elevation: 2,
-  },
-  statusHalo: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 9,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 1,
   },
   liveIndicatorDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    marginRight: 9,
   },
   headerTextCol: {
     flex: 1,
     justifyContent: "center",
   },
   plantTitle: {
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: "700",
-    letterSpacing: -0.3,
+    letterSpacing: -0.25,
   },
   userIdSub: {
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: "600",
     marginTop: 1,
-  },
-  chevronBadge: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: "rgba(15, 23, 42, 0.05)",
-    alignItems: "center",
-    justifyContent: "center",
-    marginLeft: 6,
   },
   rightHeader: {
     alignItems: "flex-end",
@@ -849,24 +764,23 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     fontWeight: "600",
   },
-  alertBannerCard: {
-    marginHorizontal: 16,
-    marginBottom: 10,
-    borderRadius: 18,
+  alertStrip: {
+    marginHorizontal: 18,
+    marginBottom: 8,
+    borderRadius: 14,
     borderWidth: 1,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
     flexDirection: "row",
     alignItems: "center",
   },
-  alertIconBox: {
-    width: 30,
-    height: 30,
-    borderRadius: 10,
-    backgroundColor: "#FFFFFF",
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 10,
+  alertStripOffline: {
+    backgroundColor: "rgba(255, 251, 235, 0.94)",
+    borderColor: "rgba(217, 119, 6, 0.25)",
+  },
+  alertStripCut: {
+    backgroundColor: "rgba(254, 242, 242, 0.94)",
+    borderColor: "rgba(220, 38, 38, 0.24)",
   },
   alertTextWrap: {
     flex: 1,
@@ -878,7 +792,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   alertTitle: {
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: "700",
     letterSpacing: -0.2,
     flexShrink: 1,
@@ -889,29 +803,28 @@ const styles = StyleSheet.create({
   },
   alertDetail: {
     fontSize: 11.5,
-    marginTop: 2,
-    lineHeight: 15.5,
+    marginTop: 1.5,
+    lineHeight: 15,
   },
   body: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    gap: 12,
+    paddingHorizontal: 18,
+    paddingTop: 10,
   },
-  metricsGlassCard: {
+  metricsStrip: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 16,
-    paddingHorizontal: 8,
-    borderRadius: 22,
+    paddingVertical: 14,
+    paddingHorizontal: 6,
+    borderRadius: 18,
     backgroundColor: "#FFFFFF",
     overflow: "hidden",
     borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.07)",
+    borderColor: "rgba(15, 23, 42, 0.06)",
     shadowColor: "#0F172A",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.05,
-    shadowRadius: 14,
-    elevation: 2,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.035,
+    shadowRadius: 10,
+    elevation: 1,
   },
   metricCol: {
     flex: 1,
@@ -922,11 +835,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    marginBottom: 6,
+    marginBottom: 4,
   },
   metricDot: {
-    width: 6,
-    height: 6,
+    width: 5.5,
+    height: 5.5,
     borderRadius: 3,
   },
   metricLabel: {
@@ -935,129 +848,55 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
     flexShrink: 1,
   },
-  metricValRow: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    marginBottom: 5,
-  },
   metricNumber: {
     fontSize: 19,
     fontWeight: "800",
-    letterSpacing: -0.6,
+    letterSpacing: -0.5,
   },
   metricUnit: {
     fontSize: 11,
     fontWeight: "600",
   },
-  savedChip: {
-    backgroundColor: "#ECFDF5",
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-    borderRadius: 8,
-  },
   metricSaved: {
-    fontSize: 11,
-    fontWeight: "700",
+    fontSize: 11.5,
+    fontWeight: "600",
     color: "#059669",
+    marginTop: 2,
   },
   colDivider: {
     width: StyleSheet.hairlineWidth,
-    height: 48,
+    height: 44,
     backgroundColor: "#E2E8F0",
   },
-  whiteCard: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 22,
-    paddingHorizontal: 16,
-    paddingVertical: 16,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.07)",
-    shadowColor: "#0F172A",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.04,
-    shadowRadius: 14,
-    elevation: 2,
+  sectionBlock: {
+    paddingVertical: 15,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  cardHeaderLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
+  sectionTitleGroup: {
     flex: 1,
+    marginRight: 10,
   },
-  titleIconBadge: {
-    width: 26,
-    height: 26,
-    borderRadius: 9,
-    backgroundColor: "#ECFDF5",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  sectionEyebrow: {
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.4,
-    flexShrink: 1,
-  },
-  liveCountBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2.5,
-    borderRadius: 8,
-    backgroundColor: "#F1F5F9",
-  },
-  liveCountText: {
+  eyebrow: {
     fontSize: 10.5,
     fontWeight: "700",
-    color: "#475569",
-  },
-  connectedTitleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 7,
-    flex: 1,
-    marginRight: 8,
+    letterSpacing: 0.5,
   },
   connectedActions: {
     flexDirection: "row",
     alignItems: "center",
   },
-  actionTextLink: {
-    fontSize: 12,
+  actionLinkText: {
+    fontSize: 13,
     fontWeight: "700",
-  },
-  addIdPillBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 11,
-    backgroundColor: "#ECFDF5",
-    borderWidth: 1,
-    borderColor: "#A7F3D0",
-  },
-  addIdPillText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#065F46",
   },
   modulesList: {
-    marginTop: 12,
+    marginTop: 6,
   },
   fleetRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 10,
-    paddingHorizontal: 10,
-    borderRadius: 14,
-  },
-  fleetRowBorder: {
-    marginTop: 4,
-  },
-  fleetRowFocused: {
-    backgroundColor: "#F8FAFC",
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.06)",
+    paddingVertical: 9,
   },
   fleetLeft: {
     flexDirection: "row",
@@ -1066,35 +905,23 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   smallDot: {
-    width: 8,
-    height: 8,
+    width: 7.5,
+    height: 7.5,
     borderRadius: 4,
     marginRight: 10,
   },
-  fleetNameRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
   fleetName: {
-    fontSize: 14,
-    fontWeight: "700",
-    flexShrink: 1,
+    fontSize: 14.5,
+    fontWeight: "600",
   },
-  selectedChip: {
-    backgroundColor: "#ECFDF5",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  selectedChipText: {
-    fontSize: 10,
+  focusedTag: {
+    fontSize: 12,
     fontWeight: "700",
     color: "#059669",
   },
   fleetUser: {
     fontSize: 11.5,
-    marginTop: 2,
+    marginTop: 1.5,
   },
   fleetRight: {
     alignItems: "flex-end",
@@ -1123,28 +950,29 @@ const styles = StyleSheet.create({
   },
   washBtn: {
     paddingHorizontal: 13,
-    paddingVertical: 7,
+    paddingVertical: 6.5,
     borderRadius: 99,
     backgroundColor: "#0F172A",
   },
-  actionLink: {
+  washBtnText: {
     fontSize: 12,
     fontWeight: "700",
+    color: "#FFFFFF",
   },
   panelScoreLine: {
     flexDirection: "row",
     alignItems: "baseline",
     justifyContent: "space-between",
-    marginTop: 12,
-    marginBottom: 10,
+    marginTop: 8,
+    marginBottom: 8,
   },
   panelScore: {
-    fontSize: 23,
+    fontSize: 22,
     fontWeight: "800",
     letterSpacing: -0.5,
   },
   panelScoreUnit: {
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: "700",
   },
   panelWashed: {
@@ -1155,25 +983,25 @@ const styles = StyleSheet.create({
   },
   cleanTrack: {
     width: "100%",
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: "#F1F5F9",
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: "rgba(15, 23, 42, 0.07)",
     overflow: "hidden",
-    marginBottom: 10,
+    marginBottom: 8,
   },
   cleanFill: {
     height: "100%",
-    borderRadius: 4,
+    borderRadius: 3,
   },
   subCaption: {
     fontSize: 12.5,
     lineHeight: 17,
   },
   rainHoldStrip: {
-    marginTop: 10,
+    marginTop: 8,
     paddingHorizontal: 11,
-    paddingVertical: 8,
-    borderRadius: 12,
+    paddingVertical: 6.5,
+    borderRadius: 11,
     backgroundColor: "#E0F2FE",
     borderWidth: 1,
     borderColor: "rgba(2, 132, 199, 0.22)",
@@ -1186,31 +1014,30 @@ const styles = StyleSheet.create({
     color: "#0369A1",
     flex: 1,
   },
-  horizonRow: {
+  horizonUnifiedRail: {
     flexDirection: "row",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  horizonCard: {
-    flex: 1,
-    borderRadius: 16,
+    alignItems: "stretch",
+    backgroundColor: "#FFFFFF",
+    borderRadius: 18,
     borderWidth: 1,
-    paddingHorizontal: 10,
+    borderColor: "rgba(15, 23, 42, 0.06)",
     paddingVertical: 11,
+    overflow: "hidden",
   },
-  horizonCardSun: {
-    backgroundColor: "#FFFDF9",
-    borderColor: "rgba(217, 119, 6, 0.16)",
+  horizonSep: {
+    width: StyleSheet.hairlineWidth,
+    backgroundColor: "#E2E8F0",
+    marginVertical: 4,
   },
-  horizonCardRain: {
-    backgroundColor: "#F0F9FF",
-    borderColor: "rgba(2, 132, 199, 0.25)",
+  horizonCell: {
+    flex: 1,
+    paddingHorizontal: 10,
   },
   horizonTop: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 7,
+    marginBottom: 6,
   },
   horizonDate: {
     fontSize: 11,
@@ -1218,13 +1045,10 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     marginRight: 4,
   },
-  horizonValWrap: {
-    marginBottom: 4,
-  },
   horizonKwh: {
-    fontSize: 16,
+    fontSize: 15.5,
     fontWeight: "800",
-    letterSpacing: -0.4,
+    letterSpacing: -0.35,
   },
   horizonUnit: {
     fontSize: 10.5,
@@ -1233,21 +1057,12 @@ const styles = StyleSheet.create({
   horizonCond: {
     fontSize: 10.5,
     fontWeight: "600",
+    marginTop: 3,
   },
-  curveJumpCard: {
+  curveJumpRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 20,
-    paddingHorizontal: 16,
-    paddingVertical: 15,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.07)",
-    shadowColor: "#0F172A",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.04,
-    shadowRadius: 14,
-    elevation: 2,
+    paddingVertical: 16,
   },
 });
