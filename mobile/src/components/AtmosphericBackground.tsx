@@ -37,17 +37,33 @@ export const AtmosphericBackground: React.FC<AtmosphericBackgroundProps> = React
           style={StyleSheet.absoluteFill}
         />
 
-        {/* Soft Solar Amber & Cool Silk Diffused Halos for Apple Frosted Glass Depth */}
+        {/* Soft Pure-Hex Diffused Halos for Apple Frosted Glass Depth (avoids Android rgba dark fringe) */}
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           <Svg width="100%" height="100%" preserveAspectRatio="none">
             <Defs>
-              <RadialGradient id="solarOrbTop" cx="20%" cy="10%" r="54%">
-                <Stop offset="0%" stopColor={palette.orbTopColor} stopOpacity="1" />
-                <Stop offset="100%" stopColor={palette.orbTopColor} stopOpacity="0" />
+              <RadialGradient id="solarOrbTop" cx="18%" cy="10%" r="54%">
+                <Stop
+                  offset="0%"
+                  stopColor={palette.orbTopHex}
+                  stopOpacity={palette.orbTopOpacity}
+                />
+                <Stop
+                  offset="100%"
+                  stopColor={palette.canvasGradient[0]}
+                  stopOpacity={0}
+                />
               </RadialGradient>
-              <RadialGradient id="silkOrbBot" cx="84%" cy="78%" r="54%">
-                <Stop offset="0%" stopColor={palette.orbBottomColor} stopOpacity="1" />
-                <Stop offset="100%" stopColor={palette.orbBottomColor} stopOpacity="0" />
+              <RadialGradient id="silkOrbBot" cx="84%" cy="80%" r="54%">
+                <Stop
+                  offset="0%"
+                  stopColor={palette.orbBottomHex}
+                  stopOpacity={palette.orbBottomOpacity}
+                />
+                <Stop
+                  offset="100%"
+                  stopColor={palette.canvasGradient[2]}
+                  stopOpacity={0}
+                />
               </RadialGradient>
             </Defs>
             <Rect x="0" y="0" width="100%" height="100%" fill="url(#solarOrbTop)" />

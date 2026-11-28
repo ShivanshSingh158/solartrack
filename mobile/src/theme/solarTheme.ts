@@ -22,6 +22,10 @@ export interface AtmospherePalette {
   canvasGradient: readonly [string, string, string];
   orbTopColor: string;
   orbBottomColor: string;
+  orbTopHex: string;
+  orbTopOpacity: number;
+  orbBottomHex: string;
+  orbBottomOpacity: number;
   heroGradient: readonly [string, string, string];
   heroGlowColor: string;
   glassBg: string;
@@ -280,11 +284,16 @@ const APPLE_SOLAR_LIGHT_BASE = {
 export const APPLE_OFFWHITE_LOGIN_PALETTE: AtmospherePalette = {
   mode: "sunny",
   ...APPLE_SOLAR_LIGHT_BASE,
-  canvasGradient: ["#F6F6F3", "#FFFFFF", "#F1F2EE"],
-  orbTopColor: "rgba(245, 158, 11, 0.12)",
-  orbBottomColor: "rgba(16, 185, 129, 0.06)",
+  accentGradient: ["#111827", "#064E3B"] as const,
+  canvasGradient: ["#FAF9F5", "#FFFFFF", "#F2F7F4"],
+  orbTopColor: "rgba(245, 158, 11, 0.11)",
+  orbBottomColor: "rgba(16, 185, 129, 0.08)",
+  orbTopHex: "#F59E0B",
+  orbTopOpacity: 0.11,
+  orbBottomHex: "#10B981",
+  orbBottomOpacity: 0.08,
   heroGradient: ["#FFFFFF", "#F8F8F6", "#F2F3EF"],
-  heroGlowColor: "rgba(245, 158, 11, 0.18)",
+  heroGlowColor: "rgba(245, 158, 11, 0.16)",
 };
 
 export const APPLE_MINT_LOGIN_PALETTE = APPLE_OFFWHITE_LOGIN_PALETTE;
@@ -292,32 +301,38 @@ export const APPLE_MINT_LOGIN_PALETTE = APPLE_OFFWHITE_LOGIN_PALETTE;
 function makePalette(
   mode: EffectiveAtmosphereMode,
   canvasGradient: readonly [string, string, string],
-  orbTopColor: string,
-  orbBottomColor: string
+  orbTopHex: string,
+  orbTopOpacity: number,
+  orbBottomHex: string,
+  orbBottomOpacity: number
 ): AtmospherePalette {
   const sky = SKY_STAGE_THEMES[mode];
   return {
     mode,
     ...APPLE_SOLAR_LIGHT_BASE,
     canvasGradient,
-    orbTopColor,
-    orbBottomColor,
+    orbTopColor: orbTopHex,
+    orbBottomColor: orbBottomHex,
+    orbTopHex,
+    orbTopOpacity,
+    orbBottomHex,
+    orbBottomOpacity,
     heroGradient: sky.stageGradient,
-    heroGlowColor: orbTopColor,
+    heroGlowColor: orbTopHex,
   };
 }
 
 export const PALETTES: Record<EffectiveAtmosphereMode, AtmospherePalette> = {
-  sunny: makePalette("sunny", ["#F7F7F4", "#FFFFFF", "#F1F2EE"], "rgba(245, 158, 11, 0.13)", "rgba(17, 24, 39, 0.04)"),
-  partly_cloudy: makePalette("partly_cloudy", ["#F5F7F6", "#FFFFFF", "#EFF3F4"], "rgba(147, 197, 253, 0.16)", "rgba(16, 185, 129, 0.06)"),
-  cloudy: makePalette("cloudy", ["#F4F5F7", "#FAFAFB", "#ECEFF2"], "rgba(148, 163, 184, 0.16)", "rgba(17, 24, 39, 0.04)"),
-  hazy: makePalette("hazy", ["#F8F5F1", "#FFFBF7", "#F2ECE4"], "rgba(249, 115, 22, 0.12)", "rgba(217, 119, 6, 0.06)"),
-  showers: makePalette("showers", ["#F3F6FA", "#F8FAFC", "#EAEFF6"], "rgba(59, 130, 246, 0.12)", "rgba(14, 165, 233, 0.06)"),
-  rainy: makePalette("rainy", ["#F1F5FA", "#F8FAFC", "#E6ECF5"], "rgba(37, 99, 235, 0.12)", "rgba(15, 23, 42, 0.05)"),
-  thunderstorm: makePalette("thunderstorm", ["#F3F4F6", "#FAFAFC", "#ECEEF2"], "rgba(30, 41, 59, 0.10)", "rgba(250, 204, 21, 0.06)"),
-  snow: makePalette("snow", ["#F4F8FB", "#FFFFFF", "#ECF4FA"], "rgba(165, 243, 252, 0.18)", "rgba(56, 189, 248, 0.07)"),
-  sunset: makePalette("sunset", ["#F9F5F6", "#FFFDFD", "#F4ECEE"], "rgba(251, 113, 133, 0.12)", "rgba(245, 158, 11, 0.06)"),
-  night: makePalette("night", ["#F5F5F7", "#FAFAFB", "#EFEFF2"], "rgba(30, 41, 59, 0.07)", "rgba(245, 158, 11, 0.05)"),
+  sunny: makePalette("sunny", ["#F9F9F5", "#FFFFFF", "#F1F6F3"], "#F59E0B", 0.11, "#10B981", 0.06),
+  partly_cloudy: makePalette("partly_cloudy", ["#F5F8FA", "#FFFFFF", "#EFF5F3"], "#60A5FA", 0.13, "#10B981", 0.06),
+  cloudy: makePalette("cloudy", ["#F4F6F8", "#FAFAFC", "#EDF0F4"], "#94A3B8", 0.13, "#64748B", 0.05),
+  hazy: makePalette("hazy", ["#FAF6F0", "#FFFDF9", "#F3EDE4"], "#F97316", 0.10, "#D97706", 0.06),
+  showers: makePalette("showers", ["#F3F7FB", "#F9FBFE", "#EAF0F7"], "#3B82F6", 0.11, "#0EA5E9", 0.06),
+  rainy: makePalette("rainy", ["#F1F5FA", "#F8FAFC", "#E6ECF5"], "#2563EB", 0.11, "#334155", 0.05),
+  thunderstorm: makePalette("thunderstorm", ["#F4F5F7", "#FAFAFC", "#ECEEF2"], "#334155", 0.09, "#EAB308", 0.06),
+  snow: makePalette("snow", ["#F4F9FC", "#FFFFFF", "#ECF4FA"], "#7DD3FC", 0.16, "#38BDF8", 0.06),
+  sunset: makePalette("sunset", ["#FAF5F6", "#FFFDFD", "#F5ECEE"], "#FB7185", 0.11, "#F59E0B", 0.06),
+  night: makePalette("night", ["#F5F6F8", "#FAFAFC", "#EFF1F5"], "#334155", 0.07, "#F59E0B", 0.05),
 };
 
 export function normalizeAtmosphereMode(mode?: AtmosphereMode | string | null): EffectiveAtmosphereMode {

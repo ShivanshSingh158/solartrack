@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -13,9 +13,19 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
-import { BlurView } from "expo-blur";
 import Svg, { Path, Circle, Defs, LinearGradient as SvgGrad, Stop } from "react-native-svg";
-import { Eye, EyeOff, ArrowRight, Check, X } from "lucide-react-native";
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+  X,
+} from "lucide-react-native";
 import { solarClient, UserProfile } from "../api/solarClient";
 import { SavedQuickProfile, secureVault, triggerHaptic } from "../api/secureVault";
 import { openInAppBrowser } from "../services/solarShareService";
@@ -32,41 +42,34 @@ interface LoginScreenProps {
 
 const SolarBrandEmblem: React.FC = React.memo(() => (
   <View style={styles.emblemOuter}>
-    <BlurView
-      intensity={75}
-      tint="light"
-      experimentalBlurMethod="dimezisBlurView"
-      style={styles.emblemBlur}
+    <LinearGradient
+      colors={["#FFFFFF", "#FEFCE8", "#ECFDF5"]}
+      start={{ x: 0, y: 0 }}
+      end={{ x: 1, y: 1 }}
+      style={styles.emblemFill}
     >
-      <LinearGradient
-        colors={["#FFFFFF", "#FEFCE8"]}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 1, y: 1 }}
-        style={styles.emblemFill}
-      >
-        <Svg width={28} height={28} viewBox="0 0 28 28" fill="none">
-          <Defs>
-            <SvgGrad id="sunMark" x1="0" y1="0" x2="1" y2="1">
-              <Stop offset="0%" stopColor="#F59E0B" />
-              <Stop offset="100%" stopColor="#D97706" />
-            </SvgGrad>
-          </Defs>
-          <Circle cx="14" cy="13.5" r="5" fill="url(#sunMark)" />
-          <Path
-            d="M4.5 20.5C7.2 18.2 10.4 17 14 17C17.6 17 20.8 18.2 23.5 20.5"
-            stroke="#111827"
-            strokeWidth="2"
-            strokeLinecap="round"
-          />
-          <Path
-            d="M14 3.5V5.5M6.9 6.4L8.3 7.8M21.1 6.4L19.7 7.8"
-            stroke="#D97706"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-          />
-        </Svg>
-      </LinearGradient>
-    </BlurView>
+      <Svg width={30} height={30} viewBox="0 0 28 28" fill="none">
+        <Defs>
+          <SvgGrad id="sunMark" x1="0" y1="0" x2="1" y2="1">
+            <Stop offset="0%" stopColor="#F59E0B" />
+            <Stop offset="100%" stopColor="#D97706" />
+          </SvgGrad>
+        </Defs>
+        <Circle cx="14" cy="13.5" r="5" fill="url(#sunMark)" />
+        <Path
+          d="M4.5 20.5C7.2 18.2 10.4 17 14 17C17.6 17 20.8 18.2 23.5 20.5"
+          stroke="#0F172A"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+        <Path
+          d="M14 3.5V5.5M6.9 6.4L8.3 7.8M21.1 6.4L19.7 7.8"
+          stroke="#D97706"
+          strokeWidth="1.9"
+          strokeLinecap="round"
+        />
+      </Svg>
+    </LinearGradient>
   </View>
 ));
 
@@ -75,6 +78,160 @@ function getInitials(name: string): string {
   if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
   return parts[0].slice(0, 2).toUpperCase();
 }
+
+function getIstClockState(): { timeLabel: string; minuteOfDay: number } {
+  try {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(now);
+    const pick = (t: string) => parseInt(parts.find((p) => p.type === t)?.value || "0", 10);
+    const h = pick("hour") % 24;
+    const m = pick("minute");
+    const ampm = h >= 12 ? "PM" : "AM";
+    const h12 = h % 12 || 12;
+    return {
+      timeLabel: `${h12}:${String(m).padStart(2, "0")} ${ampm}`,
+      minuteOfDay: h * 60 + m,
+    };
+  } catch {
+    return { timeLabel: "12:00 PM", minuteOfDay: 720 };
+  }
+}
+
+interface SecondAccountCardProps {
+  badge?: string;
+  title?: string;
+  subtitle: string;
+  accountLabel: string;
+  accountPh: string;
+  passwordLabel: string;
+  passwordPh: string;
+  cancelLabel?: string;
+  username: string;
+  password: string;
+  showPassword: boolean;
+  textPrimary: string;
+  onChangeUsername: (v: string) => void;
+  onChangePassword: (v: string) => void;
+  onToggleShowPassword: () => void;
+  onSubmit: () => void;
+  onCancel?: () => void;
+}
+
+/** Shared inset card for entering a second Waaree ID during either Quick or Manual sign-in. */
+const SecondAccountCard: React.FC<SecondAccountCardProps> = React.memo(
+  ({
+    badge,
+    title,
+    subtitle,
+    accountLabel,
+    accountPh,
+    passwordLabel,
+    passwordPh,
+    cancelLabel,
+    username,
+    password,
+    showPassword,
+    textPrimary,
+    onChangeUsername,
+    onChangePassword,
+    onToggleShowPassword,
+    onSubmit,
+    onCancel,
+  }) => (
+    <FadeSlideIn delay={0} distance={8} style={styles.secondCardWrap}>
+      {(title || onCancel) && (
+        <View style={styles.secondCardHeader}>
+          <View style={styles.secondCardTitleGroup}>
+            {badge ? (
+              <View style={styles.secondIdBadge}>
+                <Text style={styles.secondIdBadgeText}>{badge}</Text>
+              </View>
+            ) : null}
+            {title ? <Text style={styles.secondCardTitle}>{title}</Text> : null}
+          </View>
+          {onCancel && cancelLabel ? (
+            <TouchableOpacity onPress={onCancel} hitSlop={8}>
+              <Text style={styles.cancelSecondText}>{cancelLabel}</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      )}
+      <Text style={styles.secondCardSub}>{subtitle}</Text>
+
+      <View style={styles.secondGroupedBox}>
+        <View style={styles.insetRow}>
+          <Text style={styles.insetFieldLabel}>{accountLabel}</Text>
+          <TextInput
+            style={styles.insetTextInput}
+            placeholder={accountPh}
+            placeholderTextColor="#9CA3AF"
+            cursorColor="#059669"
+            selectionColor="rgba(5, 150, 105, 0.22)"
+            value={username}
+            onChangeText={onChangeUsername}
+            autoComplete="off"
+            importantForAutofill="no"
+            textContentType="none"
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="next"
+          />
+          {username.length > 0 && (
+            <TouchableOpacity onPress={() => onChangeUsername("")} hitSlop={8}>
+              <X size={16} color="#9CA3AF" />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        <View style={styles.insetDivider} />
+
+        <View style={styles.insetRow}>
+          <Text style={styles.insetFieldLabel}>{passwordLabel}</Text>
+          <View style={styles.passInputBox}>
+            {!showPassword && password.length > 0 && (
+              <Text style={styles.maskedOverlay} numberOfLines={1} pointerEvents="none">
+                {"*".repeat(password.length)}
+              </Text>
+            )}
+            <TextInput
+              style={[
+                styles.insetPassInput,
+                { color: showPassword || password.length === 0 ? textPrimary : "transparent" },
+              ]}
+              placeholder={passwordPh}
+              placeholderTextColor="#9CA3AF"
+              cursorColor="#059669"
+              selectionColor="rgba(5, 150, 105, 0.22)"
+              value={password}
+              onChangeText={onChangePassword}
+              secureTextEntry={false}
+              autoComplete="off"
+              importantForAutofill="no"
+              textContentType="none"
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="done"
+              onSubmitEditing={onSubmit}
+            />
+          </View>
+          <TouchableOpacity onPress={onToggleShowPassword} hitSlop={10}>
+            {showPassword ? (
+              <EyeOff size={18} color="#6B7280" />
+            ) : (
+              <Eye size={18} color="#6B7280" />
+            )}
+          </TouchableOpacity>
+        </View>
+      </View>
+    </FadeSlideIn>
+  )
+);
 
 export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSuccess }) => {
   const palette = APPLE_OFFWHITE_LOGIN_PALETTE;
@@ -86,20 +243,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
   const [checkingSaved, setCheckingSaved] = useState(true);
   const [useManualForm, setUseManualForm] = useState(false);
 
+  // Primary credentials (Manual mode)
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
+
+  // Optional 2nd Waaree ID (supported on BOTH 1-Click Quick view and Manual Sign-In)
+  const [showSecondId, setShowSecondId] = useState(false);
+  const [secondUsername, setSecondUsername] = useState("");
+  const [secondPassword, setSecondPassword] = useState("");
+  const [showSecondPassword, setShowSecondPassword] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [showServerConfig, setShowServerConfig] = useState(false);
-  const [serverHostInput, setServerHostInput] = useState("");
-  const [activeHostLabel, setActiveHostLabel] = useState("");
+  // If primary login passed but ID #2 failed validation, keep verified primary user so retrying ID #2 is instant
+  const pendingPrimaryUserRef = useRef<UserProfile | null>(null);
+  const [clockState, setClockState] = useState(getIstClockState);
 
   useEffect(() => {
-    setActiveHostLabel(solarClient.getDisplayHost());
-    setServerHostInput(solarClient.getOrigin());
     secureVault.getQuickSignIn().then((res) => {
       if (res?.profile) {
         setSavedQuick(res.profile);
@@ -108,90 +271,192 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
     });
   }, []);
 
-  const handleQuickSignIn = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    const res = await solarClient.quickSignIn();
-    setLoading(false);
-    if (res.ok && res.user) {
-      triggerHaptic("success");
-      onLoginSuccess(res.user);
-    } else {
-      setError(res.error || "One-click sign-in could not complete.");
-      if (
-        res.error?.toLowerCase().includes("expired") ||
-        res.error?.toLowerCase().includes("forgotten")
-      ) {
-        setSavedQuick(null);
-        setUseManualForm(true);
-      }
-    }
-  }, [onLoginSuccess]);
+  useEffect(() => {
+    const id = setInterval(() => {
+      setClockState(getIstClockState());
+    }, 30000);
+    return () => clearInterval(id);
+  }, []);
 
-  const handleForgetSaved = useCallback(() => {
-    Alert.alert(
-      lc.forgetConfirmTitle,
-      lc.forgetConfirmMsg,
-      [
-        { text: copy.common.cancel, style: "cancel" },
-        {
-          text: lc.forgetDevice,
-          style: "destructive",
-          onPress: async () => {
-            await solarClient.logout(true);
+  const sunMeta = useMemo(() => {
+    const min = clockState.minuteOfDay;
+    const sunrise = 365;
+    const sunset = 1100;
+    const progress = Math.max(0, Math.min(1, (min - sunrise) / (sunset - sunrise)));
+    const isNight = min < sunrise || min >= sunset;
+    const phaseLabel =
+      min < sunrise || min >= sunset
+        ? lc.sunNight
+        : min < 600
+        ? lc.sunMorning
+        : min < 840
+        ? lc.sunPeak
+        : min < 1000
+        ? lc.sunAfternoon
+        : lc.sunEvening;
+
+    // Quadratic bezier point along M 8 22 Q 44 2 80 22
+    const t = isNight ? 0.08 : progress;
+    const sx = (1 - t) * (1 - t) * 8 + 2 * (1 - t) * t * 44 + t * t * 80;
+    const sy = (1 - t) * (1 - t) * 22 + 2 * (1 - t) * t * 2 + t * t * 22;
+
+    return { timeLabel: clockState.timeLabel, phaseLabel, isNight, sx, sy };
+  }, [clockState, lc]);
+
+  const wantsSecondAccount =
+    showSecondId && (secondUsername.trim().length > 0 || secondPassword.trim().length > 0);
+
+  const handleToggleSecondId = useCallback(() => {
+    setError(null);
+    setShowSecondId((prev) => {
+      if (prev) {
+        setSecondUsername("");
+        setSecondPassword("");
+        setShowSecondPassword(false);
+      }
+      return !prev;
+    });
+  }, []);
+
+  const maybeLinkSecondAndFinish = useCallback(
+    async (primaryUser: UserProfile) => {
+      const u2 = secondUsername.trim();
+      const p2 = secondPassword.trim();
+
+      if (!showSecondId || (!u2 && !p2)) {
+        pendingPrimaryUserRef.current = null;
+        triggerHaptic("success");
+        onLoginSuccess(primaryUser);
+        return;
+      }
+
+      if (!u2 || !p2) {
+        setError(lc.secondEnterBothErr);
+        return;
+      }
+
+      const linkRes = await solarClient.linkAccount(u2, p2);
+      if (linkRes.ok && linkRes.user) {
+        pendingPrimaryUserRef.current = null;
+        triggerHaptic("success");
+        onLoginSuccess(linkRes.user);
+      } else {
+        setError(linkRes.error || "Could not verify the 2nd Waaree ID or password.");
+      }
+    },
+    [showSecondId, secondUsername, secondPassword, lc.secondEnterBothErr, onLoginSuccess]
+  );
+
+  const handleQuickSignIn = useCallback(async () => {
+    setError(null);
+    const u2 = secondUsername.trim();
+    const p2 = secondPassword.trim();
+
+    if (showSecondId && ((u2 && !p2) || (!u2 && p2))) {
+      setError(lc.secondEnterBothErr);
+      return;
+    }
+
+    setLoading(true);
+    try {
+      // Reuse just-verified primary session if retrying ID #2 password
+      let baseUser = pendingPrimaryUserRef.current;
+      if (!baseUser || !solarClient.getToken()) {
+        const res = await solarClient.quickSignIn();
+        if (!res.ok || !res.user) {
+          setError(res.error || "One-click sign-in could not complete.");
+          if (
+            res.error?.toLowerCase().includes("expired") ||
+            res.error?.toLowerCase().includes("forgotten")
+          ) {
             setSavedQuick(null);
             setUseManualForm(true);
-            setError(null);
-          },
+          }
+          return;
+        }
+        baseUser = res.user;
+        pendingPrimaryUserRef.current = baseUser;
+      }
+
+      await maybeLinkSecondAndFinish(baseUser);
+    } finally {
+      setLoading(false);
+    }
+  }, [secondUsername, secondPassword, showSecondId, lc.secondEnterBothErr, maybeLinkSecondAndFinish]);
+
+  const handleForgetSaved = useCallback(() => {
+    Alert.alert(lc.forgetConfirmTitle, lc.forgetConfirmMsg, [
+      { text: copy.common.cancel, style: "cancel" },
+      {
+        text: lc.forgetDevice,
+        style: "destructive",
+        onPress: async () => {
+          pendingPrimaryUserRef.current = null;
+          await solarClient.logout(true);
+          setSavedQuick(null);
+          setUseManualForm(true);
+          setShowSecondId(false);
+          setSecondUsername("");
+          setSecondPassword("");
+          setError(null);
         },
-      ]
-    );
+      },
+    ]);
   }, [lc, copy.common.cancel]);
 
   const handleManualSubmit = useCallback(async () => {
-    if (!username.trim() || !password.trim()) {
+    const u1 = username.trim();
+    const p1 = password.trim();
+    const u2 = secondUsername.trim();
+    const p2 = secondPassword.trim();
+
+    if (!pendingPrimaryUserRef.current && (!u1 || !p1)) {
       setError(lc.enterBothErr);
       return;
     }
+    if (showSecondId && ((u2 && !p2) || (!u2 && p2))) {
+      setError(lc.secondEnterBothErr);
+      return;
+    }
+
     setLoading(true);
     setError(null);
-    const res = await solarClient.login(username, password, rememberMe);
-    setActiveHostLabel(solarClient.getDisplayHost());
-    setLoading(false);
-    if (res.ok && res.user) {
-      triggerHaptic("success");
-      onLoginSuccess(res.user);
-    } else {
-      setError(res.error || "Invalid Waaree username or password.");
-    }
-  }, [username, password, rememberMe, onLoginSuccess]);
+    try {
+      let baseUser = pendingPrimaryUserRef.current;
+      if (!baseUser || !solarClient.getToken()) {
+        const res = await solarClient.login(u1, p1, rememberMe);
+        if (!res.ok || !res.user) {
+          setError(res.error || "Invalid Waaree username or password.");
+          return;
+        }
+        baseUser = res.user;
+        pendingPrimaryUserRef.current = baseUser;
+      }
 
-  const handleSaveServerHost = useCallback(() => {
-    const trimmed = serverHostInput.trim();
-    if (!trimmed) {
-      solarClient.resetToCloudUrl();
-    } else {
-      const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-      solarClient.setBaseUrl(withScheme);
+      await maybeLinkSecondAndFinish(baseUser);
+    } finally {
+      setLoading(false);
     }
-    setActiveHostLabel(solarClient.getDisplayHost());
-    setServerHostInput(solarClient.getOrigin());
-    setShowServerConfig(false);
-    setError(null);
-  }, [serverHostInput]);
+  }, [
+    username,
+    password,
+    secondUsername,
+    secondPassword,
+    showSecondId,
+    rememberMe,
+    lc.enterBothErr,
+    lc.secondEnterBothErr,
+    maybeLinkSecondAndFinish,
+  ]);
 
   const handleForgotPasswordInfo = useCallback(() => {
-    Alert.alert(
-      lc.forgotTitle,
-      lc.forgotMsg,
-      [
-        { text: lc.close, style: "cancel" },
-        {
-          text: lc.openWaaree,
-          onPress: () => openInAppBrowser("https://digital.waaree.com"),
-        },
-      ]
-    );
+    Alert.alert(lc.forgotTitle, lc.forgotMsg, [
+      { text: lc.close, style: "cancel" },
+      {
+        text: lc.openWaaree,
+        onPress: () => openInAppBrowser("https://digital.waaree.com"),
+      },
+    ]);
   }, [lc]);
 
   const showQuickView = Boolean(savedQuick && !useManualForm);
@@ -205,18 +470,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
         <ScrollView
           contentContainerStyle={[
             styles.scrollContent,
-            { paddingTop: insets.top + 14, paddingBottom: insets.bottom + 24 },
+            {
+              paddingTop: Math.max(insets.top + 16, 26),
+              paddingBottom: Math.max(insets.bottom + 24, 30),
+            },
           ]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {/* Upper Language Switcher Row */}
-          <View style={styles.langRow}>
+          {/* Clean Top Bar: Brand Cloud Pill on Left + Upgraded EN/हिंदी Pill on Right */}
+          <View style={styles.topHeaderBar}>
+            <View style={styles.cloudBrandPill}>
+              <View style={styles.cloudLiveDot} />
+              <Text style={styles.cloudBrandText}>{lc.brandTag}</Text>
+            </View>
             <LanguageSwitchPill />
           </View>
 
-          {/* Apple Editorial Header */}
-          <FadeSlideIn delay={0} distance={12} style={styles.heroBlock}>
+          {/* Hero Branding & Solar Arc Summary */}
+          <FadeSlideIn delay={0} distance={10} style={styles.heroBlock}>
             <SolarBrandEmblem />
             <Text style={[styles.heroTitle, { color: palette.textPrimary }]}>
               {showQuickView ? lc.welcomeBack : "SolarTrack"}
@@ -224,6 +496,48 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
             <Text style={[styles.heroSub, { color: palette.textMuted }]}>
               {showQuickView ? lc.subtitleQuick : lc.subtitleManual}
             </Text>
+
+            {/* Compact Frosted Daylight Arc Strip */}
+            <View style={styles.daylightStrip}>
+              <View style={styles.daylightLeft}>
+                <View
+                  style={[
+                    styles.daylightDot,
+                    { backgroundColor: sunMeta.isNight ? "#64748B" : "#F59E0B" },
+                  ]}
+                />
+                <Text style={styles.daylightPhase}>{sunMeta.phaseLabel}</Text>
+              </View>
+
+              <Svg width={88} height={26} viewBox="0 0 88 26">
+                <Path
+                  d="M8 22 Q44 2 80 22"
+                  stroke="#E2E8F0"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  fill="none"
+                />
+                <Path
+                  d="M8 22 Q44 2 80 22"
+                  stroke={sunMeta.isNight ? "#94A3B8" : "#10B981"}
+                  strokeWidth={2}
+                  strokeOpacity={0.7}
+                  strokeDasharray="3 3"
+                  strokeLinecap="round"
+                  fill="none"
+                />
+                <Circle
+                  cx={sunMeta.sx}
+                  cy={sunMeta.sy}
+                  r={4.2}
+                  fill={sunMeta.isNight ? "#64748B" : "#F59E0B"}
+                  stroke="#FFFFFF"
+                  strokeWidth={1.6}
+                />
+              </Svg>
+
+              <Text style={[styles.daylightClock, TABULAR_NUMS]}>{sunMeta.timeLabel}</Text>
+            </View>
           </FadeSlideIn>
 
           {error ? (
@@ -233,26 +547,32 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
           ) : null}
 
           {checkingSaved ? (
-            <ActivityIndicator color={palette.accentColor} style={{ marginTop: 36 }} />
+            <ActivityIndicator color={palette.accentColor} style={{ marginTop: 32 }} />
           ) : showQuickView && savedQuick ? (
-            <FadeSlideIn delay={70} distance={16}>
-              {/* Frosted Sage Identity Card */}
+            <FadeSlideIn delay={60} distance={14}>
+              {/* Apple Wallet Style Saved Account Card */}
               <View style={styles.glassCardOuter}>
-                <BlurView
-                  intensity={75}
-                  tint="light"
-                  experimentalBlurMethod="dimezisBlurView"
-                  style={styles.glassCardBlur}
+                <LinearGradient
+                  colors={["#FFFFFF", "#FAFBF9"]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.glassCardInner}
                 >
                   <View style={styles.quickProfileRow}>
-                    <LinearGradient
-                      colors={["#111827", "#374151"]}
-                      style={styles.avatarCircle}
-                    >
-                      <Text style={styles.avatarInitials}>
-                        {getInitials(savedQuick.displayName)}
-                      </Text>
-                    </LinearGradient>
+                    <View style={styles.avatarWrap}>
+                      <LinearGradient
+                        colors={["#0F172A", "#065F46"]}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 1 }}
+                        style={styles.avatarCircle}
+                      >
+                        <Text style={styles.avatarInitials}>
+                          {getInitials(savedQuick.displayName)}
+                        </Text>
+                      </LinearGradient>
+                      <View style={styles.avatarStatusDot} />
+                    </View>
+
                     <View style={styles.quickIdentity}>
                       <Text style={[styles.profileName, { color: palette.textPrimary }]}>
                         {savedQuick.displayName}
@@ -281,15 +601,39 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
                     <View style={styles.linkedIdsWrap}>
                       {savedQuick.linkedUsernames.map((uname) => (
                         <View key={uname} style={styles.linkedIdBadge}>
-                          <Check size={12} color={palette.positiveColor} />
+                          <Check size={12} color="#059669" strokeWidth={2.6} />
                           <Text style={styles.linkedIdText}>{uname}</Text>
                         </View>
                       ))}
                     </View>
                   )}
-                </BlurView>
+                </LinearGradient>
               </View>
 
+              {/* Inline 2nd Waaree Account Form (toggled right inside Mode A) */}
+              {showSecondId && (
+                <SecondAccountCard
+                  badge={lc.secondCardBadge}
+                  title={lc.secondCardTitle}
+                  subtitle={lc.secondCardSub}
+                  accountLabel={lc.secondAccountLabel}
+                  accountPh={lc.secondAccountPh}
+                  passwordLabel={lc.passwordLabel}
+                  passwordPh={lc.secondPasswordPh}
+                  cancelLabel={lc.cancelSecondId}
+                  username={secondUsername}
+                  password={secondPassword}
+                  showPassword={showSecondPassword}
+                  textPrimary={palette.textPrimary}
+                  onChangeUsername={setSecondUsername}
+                  onChangePassword={setSecondPassword}
+                  onToggleShowPassword={() => setShowSecondPassword((v) => !v)}
+                  onSubmit={handleQuickSignIn}
+                  onCancel={handleToggleSecondId}
+                />
+              )}
+
+              {/* Primary Obsidian-Emerald Gradient CTA */}
               <SpringPressable
                 onPress={handleQuickSignIn}
                 disabled={loading}
@@ -307,7 +651,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
                   ) : (
                     <View style={styles.ctaContent}>
                       <Text style={styles.primaryCtaText}>
-                        {savedQuick.linkedUsernames.length > 1
+                        {wantsSecondAccount
+                          ? lc.oneClickWithSecond
+                          : savedQuick.linkedUsernames.length > 1
                           ? lc.oneClickAll
                           : lc.oneClickSingle}
                       </Text>
@@ -317,43 +663,50 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
                 </LinearGradient>
               </SpringPressable>
 
+              {/* Quick Secondary Bar: + Add 2nd Waaree ID (replacing "Use another ID") + Forget ID */}
               <View style={styles.quickActionsBar}>
                 <SpringPressable
-                  onPress={() => setUseManualForm(true)}
-                  style={styles.quietLinkBtn}
+                  onPress={handleToggleSecondId}
+                  style={[
+                    styles.addSecondPill,
+                    showSecondId && styles.addSecondPillActive,
+                  ]}
                 >
-                  <Text style={[styles.quietLinkText, { color: palette.textSecondary }]}>
-                    {lc.useAnotherId}
+                  <UserPlus size={14} color="#059669" />
+                  <Text style={styles.addSecondPillText}>
+                    {savedQuick.linkedUsernames.length >= 2 ? lc.addExtraIdBtn : lc.addSecondIdBtn}
                   </Text>
+                  {showSecondId ? (
+                    <ChevronUp size={14} color="#059669" />
+                  ) : (
+                    <ChevronDown size={14} color="#059669" />
+                  )}
                 </SpringPressable>
-                <SpringPressable onPress={handleForgetSaved} style={styles.quietLinkBtn}>
-                  <Text style={[styles.quietLinkText, { color: palette.dangerColor }]}>
-                    {lc.forgetDevice}
-                  </Text>
+
+                <SpringPressable onPress={handleForgetSaved} style={styles.forgetPill}>
+                  <Trash2 size={13} color="#64748B" />
+                  <Text style={styles.forgetPillText}>{lc.forgetDevice}</Text>
                 </SpringPressable>
               </View>
             </FadeSlideIn>
           ) : (
-            <FadeSlideIn delay={70} distance={16}>
-              {/* Apple Inset Grouped Frosted Glass Form */}
+            <FadeSlideIn delay={60} distance={14}>
+              {/* Apple Inset Grouped Primary Form */}
               <View style={styles.glassCardOuter}>
-                <BlurView
-                  intensity={76}
-                  tint="light"
-                  experimentalBlurMethod="dimezisBlurView"
-                  style={styles.groupedFormBlur}
-                >
-                  {/* Row 1: Username / Mobile */}
+                <View style={styles.groupedFormInner}>
                   <View style={styles.insetRow}>
                     <Text style={styles.insetFieldLabel}>{lc.accountLabel}</Text>
                     <TextInput
                       style={styles.insetTextInput}
                       placeholder={lc.accountPh}
                       placeholderTextColor="#9CA3AF"
-                      cursorColor={palette.accentColor}
-                      selectionColor="rgba(17, 24, 39, 0.22)"
+                      cursorColor="#059669"
+                      selectionColor="rgba(5, 150, 105, 0.22)"
                       value={username}
-                      onChangeText={setUsername}
+                      onChangeText={(val) => {
+                        pendingPrimaryUserRef.current = null;
+                        setUsername(val);
+                      }}
                       autoComplete="off"
                       importantForAutofill="no"
                       textContentType="none"
@@ -362,7 +715,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
                       returnKeyType="next"
                     />
                     {username.length > 0 && (
-                      <TouchableOpacity onPress={() => setUsername("")} hitSlop={8}>
+                      <TouchableOpacity
+                        onPress={() => {
+                          pendingPrimaryUserRef.current = null;
+                          setUsername("");
+                        }}
+                        hitSlop={8}
+                      >
                         <X size={16} color="#9CA3AF" />
                       </TouchableOpacity>
                     )}
@@ -370,7 +729,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
 
                   <View style={styles.insetDivider} />
 
-                  {/* Row 2: Password (unrestricted screenshot/recording via monospace mask) */}
                   <View style={styles.insetRow}>
                     <Text style={styles.insetFieldLabel}>{lc.passwordLabel}</Text>
                     <View style={styles.passInputBox}>
@@ -395,10 +753,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
                         ]}
                         placeholder={lc.passwordPh}
                         placeholderTextColor="#9CA3AF"
-                        cursorColor={palette.accentColor}
-                        selectionColor="rgba(17, 24, 39, 0.22)"
+                        cursorColor="#059669"
+                        selectionColor="rgba(5, 150, 105, 0.22)"
                         value={password}
-                        onChangeText={setPassword}
+                        onChangeText={(val) => {
+                          pendingPrimaryUserRef.current = null;
+                          setPassword(val);
+                        }}
                         secureTextEntry={false}
                         autoComplete="off"
                         importantForAutofill="no"
@@ -418,10 +779,44 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
                       )}
                     </TouchableOpacity>
                   </View>
-                </BlurView>
+                </View>
               </View>
 
-              {/* Soft Translucent Remember Me Glass Tray */}
+              {/* Optional 2nd Waaree ID Accordion in Manual Sign-In */}
+              <SpringPressable
+                onPress={handleToggleSecondId}
+                style={[styles.manualSecondTrigger, showSecondId && styles.manualSecondTriggerActive]}
+              >
+                <View style={styles.manualSecondLeft}>
+                  <UserPlus size={15} color="#059669" />
+                  <Text style={styles.manualSecondText}>{lc.addSecondIdManualBtn}</Text>
+                </View>
+                {showSecondId ? (
+                  <ChevronUp size={16} color="#059669" />
+                ) : (
+                  <ChevronDown size={16} color="#64748B" />
+                )}
+              </SpringPressable>
+
+              {showSecondId && (
+                <SecondAccountCard
+                  subtitle={lc.secondCardSub}
+                  accountLabel={lc.secondAccountLabel}
+                  accountPh={lc.secondAccountPh}
+                  passwordLabel={lc.passwordLabel}
+                  passwordPh={lc.secondPasswordPh}
+                  username={secondUsername}
+                  password={secondPassword}
+                  showPassword={showSecondPassword}
+                  textPrimary={palette.textPrimary}
+                  onChangeUsername={setSecondUsername}
+                  onChangePassword={setSecondPassword}
+                  onToggleShowPassword={() => setShowSecondPassword((v) => !v)}
+                  onSubmit={handleManualSubmit}
+                />
+              )}
+
+              {/* Remember Me Glass Row */}
               <View style={styles.rememberGlassRow}>
                 <View style={styles.rememberCopy}>
                   <Text style={[styles.rememberTitle, { color: palette.textPrimary }]}>
@@ -431,7 +826,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
                     {lc.rememberSub}
                   </Text>
                 </View>
-                <AppleSwitch value={rememberMe} onValueChange={setRememberMe} />
+                <AppleSwitch
+                  value={rememberMe}
+                  onValueChange={setRememberMe}
+                  activeTrackColor="#059669"
+                />
               </View>
 
               {/* Primary Button */}
@@ -451,7 +850,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
                     <ActivityIndicator color="#FFFFFF" />
                   ) : (
                     <View style={styles.ctaContent}>
-                      <Text style={styles.primaryCtaText}>{lc.signInBtn}</Text>
+                      <Text style={styles.primaryCtaText}>
+                        {wantsSecondAccount ? lc.signInBothBtn : lc.signInBtn}
+                      </Text>
                       <ArrowRight size={18} color="#FFFFFF" style={{ marginLeft: 8 }} />
                     </View>
                   )}
@@ -466,8 +867,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
                 </SpringPressable>
 
                 {savedQuick ? (
-                  <SpringPressable onPress={() => setUseManualForm(false)}>
-                    <Text style={[styles.forgotLink, { color: palette.textSecondary }]}>
+                  <SpringPressable
+                    onPress={() => {
+                      pendingPrimaryUserRef.current = null;
+                      setUseManualForm(false);
+                      setError(null);
+                    }}
+                  >
+                    <Text style={[styles.forgotLink, { color: "#059669" }]}>
                       {lc.backToOneClick} ({savedQuick.displayName})
                     </Text>
                   </SpringPressable>
@@ -476,54 +883,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
             </FadeSlideIn>
           )}
 
-          {/* Minimal Gateway Connection Pill */}
-          <FadeSlideIn delay={140} distance={10} style={styles.gatewayFooter}>
-            <SpringPressable
-              onPress={() => setShowServerConfig((v) => !v)}
-              style={styles.gatewayPill}
-            >
-              <View style={[styles.gatewayDot, { backgroundColor: palette.positiveColor }]} />
-              <Text style={[styles.gatewayLabel, TABULAR_NUMS, { color: palette.textMuted }]}>
-                {activeHostLabel || "solartrack-j9wx.onrender.com"}
-              </Text>
-              <Text style={[styles.gatewayChange, { color: palette.accentColor }]}>
-                {showServerConfig ? lc.close : lc.change}
-              </Text>
-            </SpringPressable>
-
-            {showServerConfig && (
-              <View style={styles.serverDrawer}>
-                <TextInput
-                  style={styles.serverInput}
-                  value={serverHostInput}
-                  onChangeText={setServerHostInput}
-                  placeholder="https://solartrack-j9wx.onrender.com"
-                  placeholderTextColor="#95A49C"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                />
-                <View style={styles.serverBtnRow}>
-                  <SpringPressable
-                    onPress={() => {
-                      solarClient.resetToCloudUrl();
-                      setServerHostInput(solarClient.getOrigin());
-                      setActiveHostLabel(solarClient.getDisplayHost());
-                      setShowServerConfig(false);
-                    }}
-                  >
-                    <Text style={[styles.serverPreset, { color: palette.textSecondary }]}>
-                      {lc.cloudDefault}
-                    </Text>
-                  </SpringPressable>
-                  <SpringPressable onPress={handleSaveServerHost}>
-                    <Text style={[styles.serverPreset, { color: palette.accentColor }]}>
-                      {lc.applyGateway}
-                    </Text>
-                  </SpringPressable>
-                </View>
-              </View>
-            )}
-          </FadeSlideIn>
+          {/* Non-editable Privacy Footer (No server URL inputs) */}
+          <View style={styles.trustFooterRow}>
+            <ShieldCheck size={14} color="#059669" />
+            <Text style={styles.trustFooterText}>{lc.trustFooter}</Text>
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
     </AtmosphericBackground>
@@ -532,37 +896,61 @@ export const LoginScreen: React.FC<LoginScreenProps> = React.memo(({ onLoginSucc
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  langRow: {
-    alignItems: "flex-end",
-    marginBottom: 14,
-  },
   scrollContent: {
     flexGrow: 1,
-    justifyContent: "center",
-    paddingHorizontal: 24,
-    paddingTop: 48,
-    paddingBottom: 32,
+    paddingHorizontal: 22,
+  },
+  topHeaderBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 24,
+  },
+  cloudBrandPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: "rgba(255, 255, 255, 0.90)",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.06)",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    elevation: 1,
+  },
+  cloudLiveDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: "#10B981",
+  },
+  cloudBrandText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#334155",
+    letterSpacing: -0.1,
   },
   heroBlock: {
     alignItems: "center",
-    marginBottom: 28,
+    marginBottom: 22,
   },
   emblemOuter: {
-    width: 60,
-    height: 60,
-    borderRadius: 18,
+    width: 64,
+    height: 64,
+    borderRadius: 20,
     overflow: "hidden",
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.96)",
-    shadowColor: "#0F172A",
+    borderWidth: 1.5,
+    borderColor: "#FFFFFF",
+    shadowColor: "#D97706",
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.06,
-    shadowRadius: 18,
-    elevation: 4,
-    marginBottom: 18,
-  },
-  emblemBlur: {
-    flex: 1,
+    shadowOpacity: 0.14,
+    shadowRadius: 16,
+    elevation: 5,
+    marginBottom: 16,
   },
   emblemFill: {
     flex: 1,
@@ -570,62 +958,104 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   heroTitle: {
-    fontSize: 32,
-    fontWeight: "700",
+    fontSize: 31,
+    fontWeight: "800",
     letterSpacing: -0.9,
     textAlign: "center",
   },
   heroSub: {
-    fontSize: 15,
-    marginTop: 7,
-    lineHeight: 21,
+    fontSize: 14.5,
+    marginTop: 6,
+    lineHeight: 20,
     textAlign: "center",
-    maxWidth: 300,
+    maxWidth: 310,
     letterSpacing: -0.2,
   },
+  daylightStrip: {
+    marginTop: 14,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    width: "100%",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 16,
+    backgroundColor: "rgba(255, 255, 255, 0.88)",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.06)",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.04,
+    shadowRadius: 10,
+    elevation: 1,
+  },
+  daylightLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flex: 1,
+  },
+  daylightDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  daylightPhase: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#334155",
+  },
+  daylightClock: {
+    flex: 1,
+    textAlign: "right",
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#0F172A",
+  },
   errorGlass: {
-    backgroundColor: "rgba(254, 242, 242, 0.88)",
-    borderColor: "rgba(200, 75, 75, 0.22)",
+    backgroundColor: "rgba(254, 242, 242, 0.96)",
+    borderColor: "rgba(220, 38, 38, 0.24)",
     borderWidth: 1,
     borderRadius: 16,
     paddingHorizontal: 15,
     paddingVertical: 11,
-    marginBottom: 16,
+    marginBottom: 14,
   },
   errorText: {
-    color: "#B43C3C",
+    color: "#B91C1C",
     fontSize: 13.5,
-    fontWeight: "500",
+    fontWeight: "600",
     textAlign: "center",
+    lineHeight: 19,
   },
   glassCardOuter: {
     borderRadius: 22,
     overflow: "hidden",
     borderWidth: 1,
-    borderColor: "rgba(17, 24, 39, 0.06)",
-    backgroundColor:
-      Platform.OS === "ios" ? "rgba(255, 255, 255, 0.65)" : "rgba(255, 255, 255, 0.88)",
+    borderColor: "rgba(15, 23, 42, 0.07)",
+    backgroundColor: "#FFFFFF",
     shadowColor: "#0F172A",
     shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.05,
+    shadowOpacity: 0.06,
     shadowRadius: 22,
     elevation: 3,
   },
-  glassCardBlur: {
+  glassCardInner: {
     padding: 18,
   },
-  groupedFormBlur: {
+  groupedFormInner: {
     paddingVertical: 2,
+    backgroundColor: "#FFFFFF",
   },
   insetRow: {
     flexDirection: "row",
     alignItems: "center",
     minHeight: 54,
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
   },
   insetFieldLabel: {
-    width: 82,
-    fontSize: 14.5,
+    width: 86,
+    fontSize: 14,
     fontWeight: "600",
     color: "#374151",
     letterSpacing: -0.2,
@@ -663,20 +1093,107 @@ const styles = StyleSheet.create({
   },
   insetDivider: {
     height: StyleSheet.hairlineWidth,
-    marginLeft: 18,
-    backgroundColor: "rgba(17, 24, 39, 0.08)",
+    marginLeft: 16,
+    backgroundColor: "rgba(15, 23, 42, 0.08)",
+  },
+  secondCardWrap: {
+    marginTop: 12,
+    padding: 14,
+    borderRadius: 20,
+    backgroundColor: "rgba(255, 255, 255, 0.94)",
+    borderWidth: 1,
+    borderColor: "rgba(5, 150, 105, 0.24)",
+    shadowColor: "#059669",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.06,
+    shadowRadius: 14,
+    elevation: 2,
+  },
+  secondCardHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 4,
+  },
+  secondCardTitleGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  secondIdBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#A7F3D0",
+  },
+  secondIdBadgeText: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#059669",
+  },
+  secondCardTitle: {
+    fontSize: 14.5,
+    fontWeight: "700",
+    color: "#0F172A",
+    letterSpacing: -0.2,
+  },
+  cancelSecondText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: "#64748B",
+  },
+  secondCardSub: {
+    fontSize: 12,
+    color: "#64748B",
+    marginBottom: 10,
+    lineHeight: 16,
+  },
+  secondGroupedBox: {
+    borderRadius: 16,
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.07)",
+    overflow: "hidden",
+  },
+  manualSecondTrigger: {
+    marginTop: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    borderRadius: 17,
+    backgroundColor: "rgba(255, 255, 255, 0.88)",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.07)",
+  },
+  manualSecondTriggerActive: {
+    backgroundColor: "#ECFDF5",
+    borderColor: "rgba(5, 150, 105, 0.28)",
+  },
+  manualSecondLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+  },
+  manualSecondText: {
+    fontSize: 13.5,
+    fontWeight: "600",
+    color: "#0F172A",
   },
   rememberGlassRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginTop: 14,
+    marginTop: 12,
     paddingHorizontal: 16,
     paddingVertical: 13,
     borderRadius: 18,
-    backgroundColor: "rgba(255, 255, 255, 0.72)",
+    backgroundColor: "rgba(255, 255, 255, 0.90)",
     borderWidth: 1,
-    borderColor: "rgba(17, 24, 39, 0.06)",
+    borderColor: "rgba(15, 23, 42, 0.06)",
   },
   rememberCopy: {
     flex: 1,
@@ -692,17 +1209,17 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   ctaShadowWrap: {
-    marginTop: 18,
-    borderRadius: 17,
-    shadowColor: "#111827",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.18,
-    shadowRadius: 16,
-    elevation: 4,
+    marginTop: 16,
+    borderRadius: 18,
+    shadowColor: "#064E3B",
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.20,
+    shadowRadius: 18,
+    elevation: 5,
   },
   primaryCta: {
-    height: 54,
-    borderRadius: 17,
+    height: 55,
+    borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -712,36 +1229,37 @@ const styles = StyleSheet.create({
   },
   primaryCtaText: {
     color: "#FFFFFF",
-    fontSize: 16,
-    fontWeight: "600",
-    letterSpacing: -0.2,
-  },
-  subLinksRow: {
-    flexDirection: "row",
-    justifyContent: "center",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: 20,
-    marginTop: 18,
-  },
-  forgotLink: {
-    fontSize: 14,
-    fontWeight: "600",
+    fontSize: 15.5,
+    fontWeight: "700",
     letterSpacing: -0.2,
   },
   quickProfileRow: {
     flexDirection: "row",
     alignItems: "center",
   },
+  avatarWrap: {
+    position: "relative",
+    marginRight: 14,
+  },
   avatarCircle: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
     alignItems: "center",
     justifyContent: "center",
-    marginRight: 14,
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.4)",
+    borderWidth: 1.5,
+    borderColor: "#FFFFFF",
+  },
+  avatarStatusDot: {
+    position: "absolute",
+    right: 0,
+    bottom: 0,
+    width: 13,
+    height: 13,
+    borderRadius: 6.5,
+    backgroundColor: "#10B981",
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
   },
   avatarInitials: {
     fontSize: 17,
@@ -777,7 +1295,7 @@ const styles = StyleSheet.create({
     marginTop: 14,
     paddingTop: 14,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "rgba(17, 24, 39, 0.08)",
+    borderTopColor: "rgba(15, 23, 42, 0.08)",
   },
   linkedIdBadge: {
     flexDirection: "row",
@@ -786,81 +1304,88 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 10,
-    backgroundColor: "rgba(17, 24, 39, 0.05)",
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#D1FAE5",
   },
   linkedIdText: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: "600",
-    color: "#111827",
+    color: "#065F46",
   },
   quickActionsBar: {
     flexDirection: "row",
     justifyContent: "space-between",
+    alignItems: "center",
     marginTop: 16,
-    paddingHorizontal: 8,
+    gap: 10,
   },
-  quietLinkBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 4,
+  addSecondPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: "rgba(255, 255, 255, 0.92)",
+    borderWidth: 1,
+    borderColor: "rgba(5, 150, 105, 0.25)",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    elevation: 1,
   },
-  quietLinkText: {
+  addSecondPillActive: {
+    backgroundColor: "#ECFDF5",
+    borderColor: "#059669",
+  },
+  addSecondPillText: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    color: "#065F46",
+  },
+  forgetPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: "rgba(255, 255, 255, 0.72)",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.08)",
+  },
+  forgetPillText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#64748B",
+  },
+  subLinksRow: {
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 18,
+    marginTop: 18,
+  },
+  forgotLink: {
     fontSize: 14,
     fontWeight: "600",
     letterSpacing: -0.2,
   },
-  gatewayFooter: {
-    marginTop: 28,
-    alignItems: "center",
-  },
-  gatewayPill: {
+  trustFooterRow: {
+    marginTop: "auto",
+    paddingTop: 26,
     flexDirection: "row",
     alignItems: "center",
-    gap: 7,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 99,
-    backgroundColor: "rgba(255, 255, 255, 0.72)",
-    borderWidth: 1,
-    borderColor: "rgba(17, 24, 39, 0.06)",
+    justifyContent: "center",
+    gap: 6,
   },
-  gatewayDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  gatewayLabel: {
-    fontSize: 11.5,
+  trustFooterText: {
+    fontSize: 12,
     fontWeight: "500",
-  },
-  gatewayChange: {
-    fontSize: 11.5,
-    fontWeight: "700",
-  },
-  serverDrawer: {
-    width: "100%",
-    marginTop: 12,
-    padding: 14,
-    borderRadius: 18,
-    backgroundColor: "rgba(255, 255, 255, 0.90)",
-    borderWidth: 1,
-    borderColor: "rgba(17, 24, 39, 0.07)",
-  },
-  serverInput: {
-    backgroundColor: "rgba(241, 242, 239, 0.95)",
-    borderRadius: 11,
-    height: 40,
-    paddingHorizontal: 12,
-    fontSize: 13,
-    color: "#111827",
-  },
-  serverBtnRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginTop: 12,
-    paddingHorizontal: 4,
-  },
-  serverPreset: {
-    fontSize: 13,
-    fontWeight: "700",
+    color: "#64748B",
+    textAlign: "center",
   },
 });
