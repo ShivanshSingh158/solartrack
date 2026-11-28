@@ -310,6 +310,7 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
   let weightedPeakKw = 0;
   let peakTimeLabel = "";
   let weightedCleanSum = 0;
+  let weightedLossSum = 0;
   let cleanCapWeight = 0;
   let onlineCount = 0;
   let anyLiveHardware = false;
@@ -488,6 +489,7 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
     const lossPct = canonicalSoilingPct;
     const cleanScore = Math.max(0, Math.min(100, Math.round(100 - lossPct)));
     weightedCleanSum += cleanScore * effectiveCap;
+    weightedLossSum += lossPct * effectiveCap;
     cleanCapWeight += effectiveCap;
 
     const upd = flowStatus.lastUpdateDate || sum.lastUpdateDate || "";
@@ -539,7 +541,10 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
   const heavyUpcoming = !isNight && nowMin < winStartMin;
 
   const avgCleanScore = cleanCapWeight > 0 ? Math.round(weightedCleanSum / cleanCapWeight) : 100;
-  const powerLossPct = round1(Math.max(0, 100 - avgCleanScore));
+  const powerLossPct =
+    cleanCapWeight > 0
+      ? round1(Math.max(0, weightedLossSum / cleanCapWeight))
+      : round1(Math.max(0, 100 - avgCleanScore));
   const daysSinceClean = primarySoiling?.lastClean?.daysAgo ?? null;
   const lastCleanLabel = primarySoiling?.lastClean?.shortLabel
     ? `${primarySoiling.lastClean.shortLabel} (${daysSinceClean ?? 0}d ago)`

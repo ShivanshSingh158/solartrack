@@ -400,7 +400,23 @@ test("Mobile client v2 transforms keep Home, History, Savings, and Settings alig
   assert.ok(compareMetric("Tab5-MobileV2", "Settings Tariff INR", webSettings.tariffPerKwh, v2Payloads.settings.tariffPerKwh, 0.01));
 });
 
-test("Audit live Render /api/app/v1/* endpoints vs live Website canonical state (legacy fallback check)", () => {
+test("Audit live Render /api/app/v1/* endpoints AND local canonical /api/app/v1/* parity vs Website", async () => {
+  const [lv1Ov, lv1Hist, lv1Health, lv1Sav] = await Promise.all([
+    getJson(`${v2LocalBase}/api/app/v1/overview?stationId=${encodeURIComponent(stationId)}`),
+    getJson(`${v2LocalBase}/api/app/v1/history?stationId=${encodeURIComponent(stationId)}`),
+    getJson(`${v2LocalBase}/api/app/v1/health?stationId=${encodeURIComponent(stationId)}`),
+    getJson(`${v2LocalBase}/api/app/v1/savings?stationId=${encodeURIComponent(stationId)}`),
+  ]);
+
+  assert.ok(compareMetric("Local-v1-Synced", "Overview capacityKwp", webCanonical.config.dcCapacityKwp, lv1Ov?.meta?.capacityKwp, 0.01));
+  assert.ok(compareMetric("Local-v1-Synced", "Overview todayKwh", webCanonical.today.displayKwh, lv1Ov?.todayEnergy?.todayKwh, 0.05));
+  assert.ok(compareMetric("Local-v1-Synced", "Overview powerLossPct", +webCanonical.soiling.surfaceLossPct.toFixed(1), lv1Ov?.panelHygiene?.powerLossPct, 0.05));
+  assert.ok(compareMetric("Local-v1-Synced", "History todayKwh", webCanonical.today.displayKwh.toFixed(1), lv1Hist?.todayKwh?.toFixed?.(1) ?? lv1Hist?.todayKwh, 0.1));
+  assert.ok(compareMetric("Local-v1-Synced", "Health efficiencyPct", webHealth.conversion.weightedEtaPct ?? webHealth.conversion.liveEtaPct, lv1Health?.inverter?.efficiencyPct, 0.1));
+  assert.ok(compareMetric("Local-v1-Synced", "Savings todayInr", Math.round(webCanonical.today.displayKwh * webCanonical.config.tariffPerKwh), lv1Sav?.savings?.todayInr, 1));
+  assert.ok(compareMetric("Local-v1-Synced", "Savings annualProjectedInr", Math.round(webPayback.year1ProjectedInr), lv1Sav?.savings?.projectedAnnualInr, 10));
+  assert.ok(compareMetric("Local-v1-Synced", "Savings treesEquivalent", webCanonical.environmental.lifetimePhysical.trees, lv1Sav?.environmental?.treesEquivalent, 0));
+
   if (!remoteV1.overview) {
     console.log("  [SKIP] Render live v1 endpoints unreachable in current environment.");
     return;
