@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useCallback } from "react";
 import { Animated, Pressable, StyleSheet, Text, View } from "react-native";
 import { Globe } from "lucide-react-native";
 import { useAppLanguage } from "../context/LanguageContext";
+import { runCapsuleSlide } from "./AppleMotion";
 
 interface LanguageSwitchPillProps {
   compact?: boolean;
@@ -9,25 +10,41 @@ interface LanguageSwitchPillProps {
 
 /**
  * Apple iOS animated sliding-capsule language switcher (EN <-> हिंदी).
- * Uses solid pearl-glass track and high-contrast pure white active capsule
- * so both scripts remain crisp and legible over any backdrop.
+ * Slides immediately on click with deterministic segment selection.
  */
 export const LanguageSwitchPill: React.FC<LanguageSwitchPillProps> = React.memo(({ compact = false }) => {
-  const { lang, setLang, toggleLang } = useAppLanguage();
+  const { lang, setLang } = useAppLanguage();
   const isHindi = lang === "hi";
   const segWidth = compact ? 42 : 49;
   const trackPadding = 3;
 
   const slideAnim = useRef(new Animated.Value(isHindi ? segWidth : 0)).current;
+  const activeAnimRef = useRef<Animated.CompositeAnimation | null>(null);
+  const lastTargetRef = useRef<"en" | "hi">(lang);
+  const lastSegWidthRef = useRef<number>(segWidth);
 
   useEffect(() => {
-    Animated.spring(slideAnim, {
-      toValue: isHindi ? segWidth : 0,
-      tension: 300,
-      friction: 24,
-      useNativeDriver: true,
-    }).start();
-  }, [isHindi, segWidth, slideAnim]);
+    if (lastSegWidthRef.current !== segWidth) {
+      lastSegWidthRef.current = segWidth;
+      lastTargetRef.current = lang;
+      slideAnim.setValue(isHindi ? segWidth : 0);
+      return;
+    }
+    if (lastTargetRef.current !== lang) {
+      lastTargetRef.current = lang;
+      runCapsuleSlide(slideAnim, isHindi ? segWidth : 0, activeAnimRef, 115);
+    }
+  }, [lang, isHindi, segWidth, slideAnim]);
+
+  const handleSelect = useCallback(
+    (next: "en" | "hi") => {
+      if (next === lang) return;
+      lastTargetRef.current = next;
+      runCapsuleSlide(slideAnim, next === "hi" ? segWidth : 0, activeAnimRef, 115);
+      setLang(next);
+    },
+    [lang, segWidth, slideAnim, setLang]
+  );
 
   return (
     <View style={[styles.outerShell, compact && styles.outerShellCompact]}>
@@ -63,9 +80,9 @@ export const LanguageSwitchPill: React.FC<LanguageSwitchPillProps> = React.memo(
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Switch language to English"
-          onPress={() => (isHindi ? setLang("en") : toggleLang())}
+          onPress={() => handleSelect("en")}
           style={[styles.segmentBtn, { width: segWidth }]}
-          hitSlop={4}
+          hitSlop={6}
         >
           <Text
             style={[
@@ -82,9 +99,9 @@ export const LanguageSwitchPill: React.FC<LanguageSwitchPillProps> = React.memo(
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Switch language to Hindi"
-          onPress={() => (isHindi ? toggleLang() : setLang("hi"))}
+          onPress={() => handleSelect("hi")}
           style={[styles.segmentBtn, { width: segWidth }]}
-          hitSlop={4}
+          hitSlop={6}
         >
           <Text
             style={[

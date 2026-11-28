@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import { Animated, StyleSheet, View } from "react-native";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { StyleSheet, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
@@ -34,44 +34,54 @@ const TAB_ICONS: Array<{ id: TabId; Icon: TabItemDef["Icon"] }> = [
   { id: "settings", Icon: Settings },
 ];
 
-const TabSceneContainer: React.FC<{ active: boolean; children: React.ReactNode }> = React.memo(
-  ({ active, children }) => {
-    const fadeAnim = useRef(new Animated.Value(active ? 1 : 0)).current;
+const TabSceneContainer: React.FC<{
+  active: boolean;
+  mounted: boolean;
+  children: React.ReactNode;
+}> = React.memo(({ active, mounted, children }) => {
+  if (!mounted && !active) return null;
 
-    useEffect(() => {
-      if (!active) {
-        fadeAnim.setValue(0);
-        return;
-      }
-      fadeAnim.setValue(0.88);
-      Animated.timing(fadeAnim, {
-        toValue: 1,
-        duration: 95,
-        useNativeDriver: true,
-      }).start();
-    }, [active, fadeAnim]);
-
-    return (
-      <Animated.View
-        style={[
-          styles.tabScreen,
-          active ? styles.tabScreenActive : styles.tabScreenInactive,
-          active ? { opacity: fadeAnim } : { opacity: 0 },
-        ]}
-        pointerEvents={active ? "auto" : "none"}
-      >
-        {children}
-      </Animated.View>
-    );
-  }
-);
+  return (
+    <View
+      collapsable={false}
+      style={[
+        styles.tabScreen,
+        active ? styles.tabScreenActive : styles.tabScreenInactive,
+      ]}
+      pointerEvents={active ? "auto" : "none"}
+    >
+      {children}
+    </View>
+  );
+});
 
 const MainShell: React.FC = React.memo(() => {
   const { user, activeContext, setActiveContext, updateUserProfile, atmosphereMode } = useSolarApp();
   const { copy } = useAppLanguage();
   const [activeTab, setActiveTab] = useState<TabId>("cockpit");
+  const [mountedTabs, setMountedTabs] = useState<Record<TabId, boolean>>({
+    cockpit: true,
+    history: false,
+    diagnostics: false,
+    savings: false,
+    settings: false,
+  });
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
+
+  // Stagger-mount remaining tab scenes right after Frame #1 so subsequent tab switches are 0ms instant
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setMountedTabs({
+        cockpit: true,
+        history: true,
+        diagnostics: true,
+        savings: true,
+        settings: true,
+      });
+    }, 90);
+    return () => clearTimeout(timer);
+  }, []);
 
   const tabs = useMemo<TabItemDef[]>(
     () => TAB_ICONS.map((t) => ({ id: t.id, label: copy.tabs[t.id], Icon: t.Icon })),
@@ -79,8 +89,18 @@ const MainShell: React.FC = React.memo(() => {
   );
 
   const handleSelectTab = useCallback((tab: TabId) => {
+    setMountedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
     setActiveTab(tab);
   }, []);
+
+  const handleNavigateHistory = useCallback(() => {
+    handleSelectTab("history");
+  }, [handleSelectTab]);
+
+  const handleOpenSwitcher = useCallback(() => setSwitcherOpen(true), []);
+  const handleCloseSwitcher = useCallback(() => setSwitcherOpen(false), []);
+  const handleOpenLink = useCallback(() => setLinkOpen(true), []);
+  const handleCloseLink = useCallback(() => setLinkOpen(false), []);
 
   const palette = getAtmospherePalette(atmosphereMode);
 
@@ -88,29 +108,29 @@ const MainShell: React.FC = React.memo(() => {
     <View style={[styles.root, { backgroundColor: palette.canvasGradient[0] }]}>
       <ExpoStatusBar style="dark" />
       <View style={styles.screenArea}>
-        {/* All 5 tab modules stay mounted & static edge-to-edge under status bar */}
-        <TabSceneContainer active={activeTab === "cockpit"}>
+        {/* All 5 tab modules stay mounted & static edge-to-edge for instant 0ms switching */}
+        <TabSceneContainer active={activeTab === "cockpit"} mounted={mountedTabs.cockpit}>
           <CockpitScreen
-            onNavigateHistory={() => handleSelectTab("history")}
-            onOpenContextSwitcher={() => setSwitcherOpen(true)}
-            onOpenLinkAccount={() => setLinkOpen(true)}
+            onNavigateHistory={handleNavigateHistory}
+            onOpenContextSwitcher={handleOpenSwitcher}
+            onOpenLinkAccount={handleOpenLink}
           />
         </TabSceneContainer>
 
-        <TabSceneContainer active={activeTab === "history"}>
+        <TabSceneContainer active={activeTab === "history"} mounted={mountedTabs.history}>
           <HistoryScreen />
         </TabSceneContainer>
 
-        <TabSceneContainer active={activeTab === "diagnostics"}>
+        <TabSceneContainer active={activeTab === "diagnostics"} mounted={mountedTabs.diagnostics}>
           <DiagnosticsScreen />
         </TabSceneContainer>
 
-        <TabSceneContainer active={activeTab === "savings"}>
+        <TabSceneContainer active={activeTab === "savings"} mounted={mountedTabs.savings}>
           <SavingsScreen />
         </TabSceneContainer>
 
-        <TabSceneContainer active={activeTab === "settings"}>
-          <SettingsScreen onOpenLinkAccount={() => setLinkOpen(true)} />
+        <TabSceneContainer active={activeTab === "settings"} mounted={mountedTabs.settings}>
+          <SettingsScreen onOpenLinkAccount={handleOpenLink} />
         </TabSceneContainer>
       </View>
 
@@ -126,13 +146,13 @@ const MainShell: React.FC = React.memo(() => {
         plants={user.plants || []}
         activeContext={activeContext}
         onSelect={setActiveContext}
-        onAddAccount={() => setLinkOpen(true)}
-        onClose={() => setSwitcherOpen(false)}
+        onAddAccount={handleOpenLink}
+        onClose={handleCloseSwitcher}
       />
 
       <LinkAccountModal
         visible={linkOpen}
-        onClose={() => setLinkOpen(false)}
+        onClose={handleCloseLink}
         onLinked={updateUserProfile}
       />
     </View>
@@ -230,8 +250,10 @@ const styles = StyleSheet.create({
   },
   tabScreenActive: {
     zIndex: 2,
+    opacity: 1,
   },
   tabScreenInactive: {
     zIndex: 0,
+    opacity: 0,
   },
 });

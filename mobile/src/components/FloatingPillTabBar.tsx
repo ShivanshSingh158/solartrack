@@ -12,6 +12,7 @@ import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { triggerHaptic } from "../api/secureVault";
+import { runCapsuleSlide } from "./AppleMotion";
 
 export type TabId = "cockpit" | "history" | "diagnostics" | "savings" | "settings";
 
@@ -29,8 +30,8 @@ interface FloatingPillTabBarProps {
 }
 
 /**
- * Apple Liquid-Glass Floating Capsule Dock (ZenFit TelegramTabBar pattern):
- * Frosted Off-White Glass + Top Specular Rim + Gliding Obsidian Lens Capsule.
+ * Apple Liquid-Glass Floating Capsule Dock:
+ * Instant synchronous capsule glide on click with zero Android blur compositor drag.
  */
 export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
   ({ activeTab, onSelect, tabs, isDark = false }) => {
@@ -43,7 +44,10 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
       tabs.findIndex((t) => t.id === activeTab)
     );
     const slideAnim = useRef(new Animated.Value(0)).current;
-    const bounceAnims = useRef(tabs.map(() => new Animated.Value(1))).current;
+    const scaleAnims = useRef(tabs.map(() => new Animated.Value(1))).current;
+    const activeAnimRef = useRef<Animated.CompositeAnimation | null>(null);
+    const lastItemWidthRef = useRef<number>(0);
+    const lastTargetIdxRef = useRef<number>(activeIdx);
 
     const padX = 5;
     const itemWidth =
@@ -51,36 +55,61 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
 
     useEffect(() => {
       if (itemWidth <= 0) return;
-      Animated.spring(slideAnim, {
-        toValue: activeIdx * itemWidth,
-        tension: 340,
-        friction: 26,
-        useNativeDriver: true,
-      }).start();
+      if (lastItemWidthRef.current !== itemWidth) {
+        lastItemWidthRef.current = itemWidth;
+        lastTargetIdxRef.current = activeIdx;
+        slideAnim.setValue(activeIdx * itemWidth);
+        return;
+      }
+      if (lastTargetIdxRef.current !== activeIdx) {
+        lastTargetIdxRef.current = activeIdx;
+        runCapsuleSlide(slideAnim, activeIdx * itemWidth, activeAnimRef, 120);
+      }
     }, [activeIdx, itemWidth, slideAnim]);
 
     const handleLayout = useCallback((e: LayoutChangeEvent) => {
-      setRowWidth(e.nativeEvent.layout.width);
+      const nextWidth = e.nativeEvent.layout.width;
+      if (nextWidth > 0) setRowWidth(nextWidth);
     }, []);
+
+    const handlePressIn = useCallback(
+      (idx: number) => {
+        const s = scaleAnims[idx];
+        if (!s) return;
+        Animated.timing(s, {
+          toValue: 0.94,
+          duration: 45,
+          useNativeDriver: true,
+        }).start();
+      },
+      [scaleAnims]
+    );
+
+    const handlePressOut = useCallback(
+      (idx: number) => {
+        const s = scaleAnims[idx];
+        if (!s) return;
+        Animated.timing(s, {
+          toValue: 1,
+          duration: 85,
+          useNativeDriver: true,
+        }).start();
+      },
+      [scaleAnims]
+    );
 
     const handlePress = useCallback(
       (id: TabId, idx: number) => {
         if (id !== activeTab) {
           triggerHaptic("light");
-          const b = bounceAnims[idx];
-          if (b) {
-            b.setValue(0.90);
-            Animated.spring(b, {
-              toValue: 1,
-              tension: 420,
-              friction: 16,
-              useNativeDriver: true,
-            }).start();
+          lastTargetIdxRef.current = idx;
+          if (itemWidth > 0) {
+            runCapsuleSlide(slideAnim, idx * itemWidth, activeAnimRef, 120);
           }
+          onSelect(id);
         }
-        onSelect(id);
       },
-      [activeTab, bounceAnims, onSelect]
+      [activeTab, itemWidth, slideAnim, onSelect]
     );
 
     const innerContent = (
@@ -113,12 +142,15 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
             <Pressable
               key={id}
               style={styles.tabItem}
+              hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+              onPressIn={() => handlePressIn(idx)}
+              onPressOut={() => handlePressOut(idx)}
               onPress={() => handlePress(id, idx)}
             >
               <Animated.View
                 style={[
                   styles.tabInner,
-                  { transform: [{ scale: bounceAnims[idx] || 1 }] },
+                  { transform: [{ scale: scaleAnims[idx] || 1 }] },
                 ]}
               >
                 <Icon size={19} color={isActive ? activeInk : inactiveInk} />
@@ -153,26 +185,36 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
               backgroundColor:
                 Platform.OS === "ios"
                   ? "rgba(255, 255, 255, 0.68)"
-                  : "rgba(255, 255, 255, 0.90)",
-              borderColor: "rgba(17, 24, 39, 0.08)",
+                  : isDark
+                  ? "rgba(17, 24, 39, 0.94)"
+                  : "rgba(255, 255, 255, 0.96)",
+              borderColor: isDark ? "rgba(255, 255, 255, 0.14)" : "rgba(17, 24, 39, 0.08)",
             },
           ]}
         >
-          <BlurView
-            intensity={84}
-            tint="light"
-            experimentalBlurMethod="dimezisBlurView"
-            style={styles.blurFill}
-          >
-            <LinearGradient
-              colors={["rgba(255,255,255,0.0)", "rgba(255,255,255,0.95)", "rgba(255,255,255,0.0)"]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.specularRim}
-              pointerEvents="none"
-            />
-            {innerContent}
-          </BlurView>
+          {Platform.OS === "ios" ? (
+            <BlurView intensity={84} tint="light" style={styles.blurFill}>
+              <LinearGradient
+                colors={["rgba(255,255,255,0.0)", "rgba(255,255,255,0.95)", "rgba(255,255,255,0.0)"]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.specularRim}
+                pointerEvents="none"
+              />
+              {innerContent}
+            </BlurView>
+          ) : (
+            <View style={styles.blurFill}>
+              <LinearGradient
+                colors={["rgba(255,255,255,0.0)", "rgba(255,255,255,0.95)", "rgba(255,255,255,0.0)"]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.specularRim}
+                pointerEvents="none"
+              />
+              {innerContent}
+            </View>
+          )}
         </View>
       </View>
     );

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useCallback, useState } from "react";
 import {
   Animated,
+  Easing,
   Pressable,
   View,
   Text,
@@ -11,6 +12,36 @@ import {
   LayoutChangeEvent,
 } from "react-native";
 import { triggerHaptic } from "../api/secureVault";
+
+const CUPERTINO_EASE = Easing.bezier(0.2, 0.9, 0.25, 1);
+
+/**
+ * Interrupt-safe Cupertino deceleration glide for segmented/dock indicator pills.
+ */
+export function runCapsuleSlide(
+  anim: Animated.Value,
+  toValue: number,
+  activeRef?: React.MutableRefObject<Animated.CompositeAnimation | null>,
+  duration = 120
+): void {
+  if (activeRef?.current) {
+    activeRef.current.stop();
+  }
+  const composite = Animated.timing(anim, {
+    toValue,
+    duration,
+    easing: CUPERTINO_EASE,
+    useNativeDriver: true,
+  });
+  if (activeRef) {
+    activeRef.current = composite;
+  }
+  composite.start(() => {
+    if (activeRef?.current === composite) {
+      activeRef.current = null;
+    }
+  });
+}
 
 interface SpringPressableProps {
   onPress?: () => void;
@@ -52,13 +83,13 @@ export const SpringPressable: React.FC<SpringPressableProps> = React.memo(
       Animated.parallel([
         Animated.spring(scale, {
           toValue: scaleTo,
-          tension: 420,
-          friction: 24,
+          tension: 520,
+          friction: 26,
           useNativeDriver: true,
         }),
         Animated.timing(opacity, {
-          toValue: 0.84,
-          duration: 65,
+          toValue: 0.86,
+          duration: 40,
           useNativeDriver: true,
         }),
       ]).start();
@@ -68,13 +99,13 @@ export const SpringPressable: React.FC<SpringPressableProps> = React.memo(
       Animated.parallel([
         Animated.spring(scale, {
           toValue: 1,
-          tension: 340,
-          friction: 20,
+          tension: 440,
+          friction: 24,
           useNativeDriver: true,
         }),
         Animated.timing(opacity, {
           toValue: 1,
-          duration: 110,
+          duration: 80,
           useNativeDriver: true,
         }),
       ]).start();
@@ -168,8 +199,8 @@ export const AppleSwitch: React.FC<AppleSwitchProps> = React.memo(
     useEffect(() => {
       Animated.spring(slide, {
         toValue: value ? 1 : 0,
-        tension: 260,
-        friction: 22,
+        tension: 420,
+        friction: 26,
         useNativeDriver: true,
       }).start();
     }, [value, slide]);
@@ -222,6 +253,7 @@ interface AppleSegmentedControlProps<T extends string> {
 
 /**
  * Genuine iOS sliding frosted capsule UISegmentedControl.
+ * Starts capsule glide immediately on press without waiting for parent re-render.
  */
 export function AppleSegmentedControl<T extends string>({
   options,
@@ -235,6 +267,9 @@ export function AppleSegmentedControl<T extends string>({
     options.findIndex((o) => o.id === selectedId)
   );
   const slideAnim = useRef(new Animated.Value(0)).current;
+  const activeAnimRef = useRef<Animated.CompositeAnimation | null>(null);
+  const lastThumbWidthRef = useRef<number>(0);
+  const lastTargetIdxRef = useRef<number>(activeIdx);
 
   const padding = 3;
   const thumbWidth =
@@ -244,16 +279,21 @@ export function AppleSegmentedControl<T extends string>({
 
   useEffect(() => {
     if (thumbWidth <= 0) return;
-    Animated.spring(slideAnim, {
-      toValue: activeIdx * thumbWidth,
-      tension: 240,
-      friction: 24,
-      useNativeDriver: true,
-    }).start();
+    if (lastThumbWidthRef.current !== thumbWidth) {
+      lastThumbWidthRef.current = thumbWidth;
+      lastTargetIdxRef.current = activeIdx;
+      slideAnim.setValue(activeIdx * thumbWidth);
+      return;
+    }
+    if (lastTargetIdxRef.current !== activeIdx) {
+      lastTargetIdxRef.current = activeIdx;
+      runCapsuleSlide(slideAnim, activeIdx * thumbWidth, activeAnimRef, 120);
+    }
   }, [activeIdx, thumbWidth, slideAnim]);
 
   const handleLayout = useCallback((e: LayoutChangeEvent) => {
-    setTrackWidth(e.nativeEvent.layout.width);
+    const w = e.nativeEvent.layout.width;
+    if (w > 0) setTrackWidth(w);
   }, []);
 
   return (
@@ -289,14 +329,21 @@ export function AppleSegmentedControl<T extends string>({
           ]}
         />
       )}
-      {options.map((opt) => {
+      {options.map((opt, idx) => {
         const isActive = opt.id === selectedId;
         return (
           <Pressable
             key={opt.id}
             style={styles.segItem}
+            hitSlop={4}
             onPress={() => {
-              if (!isActive) triggerHaptic("light");
+              if (!isActive) {
+                triggerHaptic("light");
+                lastTargetIdxRef.current = idx;
+                if (thumbWidth > 0) {
+                  runCapsuleSlide(slideAnim, idx * thumbWidth, activeAnimRef, 120);
+                }
+              }
               onSelect(opt.id);
             }}
           >
@@ -331,38 +378,19 @@ interface AnimatedSubTabPaneProps {
 }
 
 /**
- * ZenFit-style AnimatedSubTabPane: gentle opacity + micro-slide transition
- * when switching between sub-modes without tearing down layout or showing spinners.
+ * Instant keep-alive sub-tab pane: lazily mounts on first visit, then toggles
+ * visibility in 0ms without unmounting or rebuilding SVG charts on tab clicks.
  */
 export const AnimatedSubTabPane: React.FC<AnimatedSubTabPaneProps> = React.memo(
   ({ visible, children }) => {
-    const opacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
-    const translateY = useRef(new Animated.Value(visible ? 0 : 6)).current;
+    const hasMountedRef = useRef<boolean>(visible);
+    if (visible) hasMountedRef.current = true;
+    if (!hasMountedRef.current) return null;
 
-    useEffect(() => {
-      if (!visible) return;
-      opacity.setValue(0.35);
-      translateY.setValue(6);
-      Animated.parallel([
-        Animated.timing(opacity, {
-          toValue: 1,
-          duration: 180,
-          useNativeDriver: true,
-        }),
-        Animated.spring(translateY, {
-          toValue: 0,
-          tension: 220,
-          friction: 22,
-          useNativeDriver: true,
-        }),
-      ]).start();
-    }, [visible, opacity, translateY]);
-
-    if (!visible) return null;
     return (
-      <Animated.View style={{ opacity, transform: [{ translateY }] }}>
+      <View collapsable={false} style={visible ? undefined : styles.hiddenPane}>
         {children}
-      </Animated.View>
+      </View>
     );
   }
 );
@@ -417,5 +445,8 @@ const styles = StyleSheet.create({
   segLabel: {
     fontSize: 12.5,
     letterSpacing: -0.2,
+  },
+  hiddenPane: {
+    display: "none",
   },
 });

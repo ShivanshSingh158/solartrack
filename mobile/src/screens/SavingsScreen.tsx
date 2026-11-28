@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -32,13 +32,22 @@ export const SavingsScreen: React.FC = React.memo(() => {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [showWhatIf, setShowWhatIf] = useState<boolean>(false);
   const [simTariff, setSimTariff] = useState<number | null>(null);
+  const requestSeqRef = useRef<number>(0);
 
   const loadSavings = useCallback(async () => {
-    const cached = await solarClient.readSwrCache<SavingsPayload>(`savings_${activeContext}`);
-    if (cached) {
-      setData(cached);
+    const reqId = ++requestSeqRef.current;
+    const key = `savings_${activeContext}`;
+    const mem = solarClient.readMemCache<SavingsPayload>(key);
+    if (mem) {
+      setData(mem);
+      setSimTariff(null);
+    } else {
+      const cached = await solarClient.readSwrCache<SavingsPayload>(key);
+      if (requestSeqRef.current !== reqId) return;
+      if (cached) setData(cached);
     }
     const fresh = await solarClient.getSavings(activeContext);
+    if (requestSeqRef.current !== reqId) return;
     if (fresh) {
       setData(fresh);
       setSimTariff(null);

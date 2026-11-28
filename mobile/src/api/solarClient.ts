@@ -1506,7 +1506,15 @@ class SolarApiClient {
         const parsed = await this.parseJsonSafe<HistoryPayload>(res);
         if (parsed.ok && res.ok && parsed.data) {
           this.setProtocol("v2");
-          const cacheKey = `history_${context}_${mode}_${opts.date || opts.ym || opts.year || "cur"}`;
+          const subKey =
+            mode === "day"
+              ? selectedYmd
+              : mode === "month"
+              ? selectedYm
+              : mode === "year"
+              ? String(selectedYear)
+              : "cur";
+          const cacheKey = `history_${context}_${mode}_${subKey}`;
           await this.writeSwrCache(cacheKey, parsed.data);
           return parsed.data;
         }
@@ -1801,7 +1809,15 @@ class SolarApiClient {
         plants: savedUser?.plants?.map((p) => ({ stationId: p.stationId, plantName: p.plantName })) || [],
       };
 
-      const cacheKey = `history_${context}_${mode}_${opts.date || opts.ym || opts.year || "cur"}`;
+      const subKey =
+        mode === "day"
+          ? selectedYmd
+          : mode === "month"
+          ? selectedYm
+          : mode === "year"
+          ? String(selectedYear)
+          : "cur";
+      const cacheKey = `history_${context}_${mode}_${subKey}`;
       await this.writeSwrCache(cacheKey, payload);
       return payload;
     } catch {
@@ -2105,21 +2121,32 @@ class SolarApiClient {
   }
 
   /**
-   * Background-warms all tab modules (History, Health, Savings, Settings) and sibling contexts
-   * right after Overview hydrates so switching tabs or systems renders at 0ms with zero loading screens.
+   * Background-warms all tab modules (History across all timeframes, Health, Savings, Settings)
+   * and sibling contexts in parallel so switching tabs or solar modules renders at 0ms.
    */
   async prefetchAllModules(context = "combined", stationId?: string, extraContexts: string[] = []): Promise<void> {
     await Promise.allSettled([
       this.getHistory(context, { mode: "day" }),
       this.getHistory(context, { mode: "week" }),
+      this.getHistory(context, { mode: "month" }),
+      this.getHistory(context, { mode: "year" }),
       this.getHealth(stationId || (context !== "combined" ? context : undefined)),
       this.getSavings(context),
       this.getSettings(),
     ]);
-    for (const ctx of extraContexts) {
-      if (ctx && ctx !== context) {
-        await this.getOverview(ctx, false).catch(() => {});
-      }
+    const siblings = Array.from(new Set(extraContexts)).filter((ctx) => ctx && ctx !== context);
+    if (siblings.length > 0) {
+      await Promise.allSettled(
+        siblings.map((ctx) =>
+          Promise.allSettled([
+            this.getOverview(ctx, false),
+            this.getHistory(ctx, { mode: "day" }),
+            this.getHistory(ctx, { mode: "week" }),
+            ctx !== "combined" ? this.getHealth(ctx) : Promise.resolve(null),
+            this.getSavings(ctx),
+          ])
+        )
+      );
     }
   }
 

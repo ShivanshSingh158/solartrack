@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -41,13 +41,21 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
   );
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [selectedDayIdx, setSelectedDayIdx] = useState<number | null>(null);
+  const requestSeqRef = useRef<number>(0);
 
   const fetchHealth = useCallback(async (sid: string) => {
-    const cached = await solarClient.readSwrCache<HealthPayload>(`health_${sid || "primary"}`);
-    if (cached) {
-      setData(cached);
+    const reqId = ++requestSeqRef.current;
+    const key = `health_${sid || "primary"}`;
+    const mem = solarClient.readMemCache<HealthPayload>(key);
+    if (mem) {
+      setData(mem);
+    } else {
+      const cached = await solarClient.readSwrCache<HealthPayload>(key);
+      if (requestSeqRef.current !== reqId) return;
+      if (cached) setData(cached);
     }
     const fresh = await solarClient.getHealth(sid || undefined);
+    if (requestSeqRef.current !== reqId) return;
     if (fresh) {
       setData(fresh);
       if (fresh.selectedStationId && !sid) {
@@ -56,11 +64,18 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
     }
   }, []);
 
+  const handleSelectStation = useCallback((sid: string) => {
+    const mem = solarClient.readMemCache<HealthPayload>(`health_${sid || "primary"}`);
+    if (mem) setData(mem);
+    setSelectedDayIdx(null);
+    setSelectedStationId(sid);
+  }, []);
+
   useEffect(() => {
     if (activeContext && activeContext !== "combined" && activeContext !== selectedStationId) {
-      setSelectedStationId(activeContext);
+      handleSelectStation(activeContext);
     }
-  }, [activeContext, selectedStationId]);
+  }, [activeContext, selectedStationId, handleSelectStation]);
 
   useEffect(() => {
     fetchHealth(selectedStationId);
@@ -112,8 +127,8 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
                 id: p.stationId,
                 label: p.plantName,
               }))}
-              selectedId={data?.selectedStationId || selectedStationId}
-              onSelect={setSelectedStationId}
+              selectedId={selectedStationId || data?.selectedStationId || ""}
+              onSelect={handleSelectStation}
               isDark={false}
             />
           </View>

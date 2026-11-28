@@ -22,87 +22,92 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
     const mc = copy.modals;
     const totalCap = plants.reduce((s, p) => s + (p.capacityKwp || 3.0), 0);
 
+    const sheetInner = (
+      <>
+        <View style={styles.grabber} />
+        <View style={styles.header}>
+          <Text style={styles.title}>{mc.selectSystem}</Text>
+          <SpringPressable onPress={onClose} style={styles.closeBtn}>
+            <X size={18} color="#374151" />
+          </SpringPressable>
+        </View>
+
+        <View style={styles.groupedRows}>
+          {plants.length > 1 && (
+            <>
+              <SpringPressable
+                onPress={() => {
+                  onSelect("combined");
+                  onClose();
+                }}
+                style={[
+                  styles.row,
+                  activeContext === "combined" && styles.rowSelected,
+                ]}
+              >
+                <View style={styles.rowText}>
+                  <Text style={styles.rowTitle}>
+                    {mc.combinedFleet} ({plants.length})
+                  </Text>
+                  <Text style={[styles.rowSub, TABULAR_NUMS]}>
+                    {totalCap.toFixed(2)} {mc.totalCapacity}
+                  </Text>
+                </View>
+                {activeContext === "combined" && <Check size={18} color="#111827" />}
+              </SpringPressable>
+              <View style={styles.divider} />
+            </>
+          )}
+
+          {plants.map((p, idx) => {
+            const selected = activeContext === p.stationId;
+            return (
+              <React.Fragment key={p.stationId}>
+                <SpringPressable
+                  onPress={() => {
+                    onSelect(p.stationId);
+                    onClose();
+                  }}
+                  style={[styles.row, selected && styles.rowSelected]}
+                >
+                  <View style={styles.rowText}>
+                    <Text style={styles.rowTitle}>{p.plantName}</Text>
+                    <Text style={[styles.rowSub, TABULAR_NUMS]}>
+                      {p.capacityKwp.toFixed(2)} kWp · @{p.username || "Waaree ID"}
+                    </Text>
+                  </View>
+                  {selected && <Check size={18} color="#111827" />}
+                </SpringPressable>
+                {idx < plants.length - 1 && <View style={styles.divider} />}
+              </React.Fragment>
+            );
+          })}
+        </View>
+
+        <SpringPressable
+          style={styles.addBtn}
+          onPress={() => {
+            onClose();
+            setTimeout(() => onAddAccount(), 90);
+          }}
+        >
+          <Plus size={16} color="#FFFFFF" />
+          <Text style={styles.addBtnText}>{mc.linkIdBtn}</Text>
+        </SpringPressable>
+      </>
+    );
+
     return (
       <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
         <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose}>
           <View style={styles.sheetClip} onStartShouldSetResponder={() => true}>
-            <BlurView
-              intensity={85}
-              tint="light"
-              experimentalBlurMethod="dimezisBlurView"
-              style={styles.sheetBlur}
-            >
-              <View style={styles.grabber} />
-              <View style={styles.header}>
-                <Text style={styles.title}>{mc.selectSystem}</Text>
-                <SpringPressable onPress={onClose} style={styles.closeBtn}>
-                  <X size={18} color="#374151" />
-                </SpringPressable>
-              </View>
-
-              <View style={styles.groupedRows}>
-                {plants.length > 1 && (
-                  <>
-                    <SpringPressable
-                      onPress={() => {
-                        onSelect("combined");
-                        onClose();
-                      }}
-                      style={[
-                        styles.row,
-                        activeContext === "combined" && styles.rowSelected,
-                      ]}
-                    >
-                      <View style={styles.rowText}>
-                        <Text style={styles.rowTitle}>
-                          {mc.combinedFleet} ({plants.length})
-                        </Text>
-                        <Text style={[styles.rowSub, TABULAR_NUMS]}>
-                          {totalCap.toFixed(2)} {mc.totalCapacity}
-                        </Text>
-                      </View>
-                      {activeContext === "combined" && <Check size={18} color="#111827" />}
-                    </SpringPressable>
-                    <View style={styles.divider} />
-                  </>
-                )}
-
-                {plants.map((p, idx) => {
-                  const selected = activeContext === p.stationId;
-                  return (
-                    <React.Fragment key={p.stationId}>
-                      <SpringPressable
-                        onPress={() => {
-                          onSelect(p.stationId);
-                          onClose();
-                        }}
-                        style={[styles.row, selected && styles.rowSelected]}
-                      >
-                        <View style={styles.rowText}>
-                          <Text style={styles.rowTitle}>{p.plantName}</Text>
-                          <Text style={[styles.rowSub, TABULAR_NUMS]}>
-                            {p.capacityKwp.toFixed(2)} kWp · @{p.username || "Waaree ID"}
-                          </Text>
-                        </View>
-                        {selected && <Check size={18} color="#111827" />}
-                      </SpringPressable>
-                      {idx < plants.length - 1 && <View style={styles.divider} />}
-                    </React.Fragment>
-                  );
-                })}
-              </View>
-
-              <SpringPressable
-                style={styles.addBtn}
-                onPress={() => {
-                  onClose();
-                  setTimeout(() => onAddAccount(), 110);
-                }}
-              >
-                <Plus size={16} color="#FFFFFF" />
-                <Text style={styles.addBtnText}>{mc.linkIdBtn}</Text>
-              </SpringPressable>
-            </BlurView>
+            {Platform.OS === "ios" ? (
+              <BlurView intensity={85} tint="light" style={styles.sheetBlur}>
+                {sheetInner}
+              </BlurView>
+            ) : (
+              <View style={styles.sheetBlur}>{sheetInner}</View>
+            )}
           </View>
         </TouchableOpacity>
       </Modal>

@@ -153,6 +153,14 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const [selectedYm, setSelectedYm] = useState<string>(currentYm);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
 
+  const getHistoryCacheKey = useCallback(
+    (ctx: string, m: HistoryMode, d: string, ym: string, yr: number) => {
+      const subKey = m === "day" ? d : m === "month" ? ym : m === "year" ? String(yr) : "cur";
+      return `history_${ctx}_${m}_${subKey}`;
+    },
+    []
+  );
+
   const initialCacheKey = `history_${activeContext}_day_${todayYmd}`;
   const [data, setData] = useState<HistoryPayload | null>(() =>
     solarClient.readMemCache<HistoryPayload>(initialCacheKey)
@@ -163,16 +171,65 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const [showDcOverlay, setShowDcOverlay] = useState<boolean>(false);
   const [showPrevDayOverlay, setShowPrevDayOverlay] = useState<boolean>(false);
   const [selectedBarIdx, setSelectedBarIdx] = useState<number | null>(null);
+  const requestSeqRef = useRef<number>(0);
+
+  const hydrateInstant = useCallback(
+    (ctx: string, m: HistoryMode, d: string, ym: string, yr: number) => {
+      const mem = solarClient.readMemCache<HistoryPayload>(getHistoryCacheKey(ctx, m, d, ym, yr));
+      if (mem) {
+        setData(mem);
+      }
+    },
+    [getHistoryCacheKey]
+  );
+
+  const handleSelectMode = useCallback(
+    (nextMode: HistoryMode) => {
+      setScrubIdx(null);
+      setSelectedBarIdx(null);
+      hydrateInstant(activeContext, nextMode, selectedDate, selectedYm, selectedYear);
+      setMode(nextMode);
+    },
+    [activeContext, selectedDate, selectedYm, selectedYear, hydrateInstant]
+  );
+
+  const handleSelectDate = useCallback(
+    (nextDate: string) => {
+      setScrubIdx(null);
+      hydrateInstant(activeContext, "day", nextDate, selectedYm, selectedYear);
+      setSelectedDate(nextDate);
+    },
+    [activeContext, selectedYm, selectedYear, hydrateInstant]
+  );
+
+  const handleSelectYm = useCallback(
+    (nextYm: string) => {
+      setSelectedBarIdx(null);
+      hydrateInstant(activeContext, "month", selectedDate, nextYm, selectedYear);
+      setSelectedYm(nextYm);
+    },
+    [activeContext, selectedDate, selectedYear, hydrateInstant]
+  );
+
+  const handleSelectYear = useCallback(
+    (nextYear: number) => {
+      setSelectedBarIdx(null);
+      hydrateInstant(activeContext, "year", selectedDate, selectedYm, nextYear);
+      setSelectedYear(nextYear);
+    },
+    [activeContext, selectedDate, selectedYm, hydrateInstant]
+  );
 
   const loadHistory = useCallback(
     async (m: HistoryMode, d: string, ym: string, yr: number) => {
-      const subKey = m === "day" ? d : m === "month" ? ym : m === "year" ? String(yr) : "cur";
-      const cacheKey = `history_${activeContext}_${m}_${subKey}`;
+      const reqId = ++requestSeqRef.current;
+      const cacheKey = getHistoryCacheKey(activeContext, m, d, ym, yr);
       const mem = solarClient.readMemCache<HistoryPayload>(cacheKey);
       if (mem) {
         setData(mem);
       } else {
         const cached = await solarClient.readSwrCache<HistoryPayload>(cacheKey);
+        if (requestSeqRef.current !== reqId) return;
         if (cached) setData(cached);
       }
       const fresh = await solarClient.getHistory(activeContext, {
@@ -181,18 +238,20 @@ export const HistoryScreen: React.FC = React.memo(() => {
         ym: m === "month" ? ym : undefined,
         year: m === "year" ? yr : undefined,
       });
+      if (requestSeqRef.current !== reqId) return;
       if (fresh) {
         setData(fresh);
       }
     },
-    [activeContext]
+    [activeContext, getHistoryCacheKey]
   );
 
   useEffect(() => {
     setScrubIdx(null);
     setSelectedBarIdx(null);
+    hydrateInstant(activeContext, mode, selectedDate, selectedYm, selectedYear);
     loadHistory(mode, selectedDate, selectedYm, selectedYear);
-  }, [mode, selectedDate, selectedYm, selectedYear, activeContext, dataVersion, loadHistory]);
+  }, [mode, selectedDate, selectedYm, selectedYear, activeContext, dataVersion, hydrateInstant, loadHistory]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -508,7 +567,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
           <AppleSegmentedControl
             options={modes}
             selectedId={mode}
-            onSelect={setMode}
+            onSelect={handleSelectMode}
             isDark={false}
           />
         </View>
@@ -518,7 +577,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
             {/* Date Stepper (Indian DD-MM-YYYY) */}
             <View style={styles.dateStepper}>
               <SpringPressable
-                onPress={() => setSelectedDate((d) => shiftYmdStr(d, -1))}
+                onPress={() => handleSelectDate(shiftYmdStr(selectedDate, -1))}
                 style={[
                   styles.stepBtn,
                   { backgroundColor: palette.glassBg, borderColor: palette.hairline },
@@ -535,7 +594,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
               </Text>
               <SpringPressable
                 onPress={() =>
-                  setSelectedDate((d) => (d < todayYmd ? shiftYmdStr(d, 1) : d))
+                  selectedDate < todayYmd && handleSelectDate(shiftYmdStr(selectedDate, 1))
                 }
                 disabled={selectedDate >= todayYmd}
                 style={[
@@ -1023,7 +1082,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
             {mode === "month" && (
               <View style={styles.dateStepper}>
                 <SpringPressable
-                  onPress={() => setSelectedYm((ym) => shiftYmStr(ym, -1))}
+                  onPress={() => handleSelectYm(shiftYmStr(selectedYm, -1))}
                   style={[
                     styles.stepBtn,
                     { backgroundColor: palette.glassBg, borderColor: palette.hairline },
@@ -1039,7 +1098,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
                 </Text>
                 <SpringPressable
                   onPress={() =>
-                    setSelectedYm((ym) => (ym < currentYm ? shiftYmStr(ym, 1) : ym))
+                    selectedYm < currentYm && handleSelectYm(shiftYmStr(selectedYm, 1))
                   }
                   disabled={selectedYm >= currentYm}
                   style={[
@@ -1056,7 +1115,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
             {mode === "year" && (
               <View style={styles.dateStepper}>
                 <SpringPressable
-                  onPress={() => setSelectedYear((y) => Math.max(2019, y - 1))}
+                  onPress={() => handleSelectYear(Math.max(2019, selectedYear - 1))}
                   style={[
                     styles.stepBtn,
                     { backgroundColor: palette.glassBg, borderColor: palette.hairline },
@@ -1068,7 +1127,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   {hc.yearWord} {selectedYear}
                 </Text>
                 <SpringPressable
-                  onPress={() => setSelectedYear((y) => (y < currentYear ? y + 1 : y))}
+                  onPress={() => selectedYear < currentYear && handleSelectYear(selectedYear + 1)}
                   disabled={selectedYear >= currentYear}
                   style={[
                     styles.stepBtn,
@@ -1177,6 +1236,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
                             onLongPress={() => {
                               if (b.ymd) {
                                 triggerHaptic("medium");
+                                hydrateInstant(activeContext, "day", b.ymd, selectedYm, selectedYear);
                                 setSelectedDate(b.ymd);
                                 setMode("day");
                               }

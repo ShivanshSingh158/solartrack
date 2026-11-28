@@ -28,13 +28,13 @@ const DigitWheel: React.FC<DigitWheelProps> = React.memo(
       if (!hasMountedRef.current) {
         hasMountedRef.current = true;
         prevDigitRef.current = digit;
-        anim.setValue(-(10 + digit - 0.55) * digitHeight);
+        anim.setValue(-(10 + digit - 0.45) * digitHeight);
         Animated.sequence([
           Animated.delay(delayMs),
           Animated.spring(anim, {
             toValue: restTarget,
-            tension: 165,
-            friction: 17,
+            tension: 260,
+            friction: 21,
             useNativeDriver: true,
           }),
         ]).start();
@@ -60,8 +60,8 @@ const DigitWheel: React.FC<DigitWheelProps> = React.memo(
         Animated.delay(delayMs),
         Animated.spring(anim, {
           toValue: animTarget,
-          tension: 155,
-          friction: 16,
+          tension: 340,
+          friction: 24,
           useNativeDriver: true,
         }),
       ]);
@@ -145,7 +145,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
 
     const fullStr = `${prefix}${formatted}`;
     const chars = useMemo(() => fullStr.split(""), [fullStr]);
-    const staggerStep = fontSize <= 17 ? 18 : 26;
+    const staggerStep = fontSize <= 17 ? 8 : 12;
 
     // Match baseline cleanly whether suffix is same size (e.g. "saved") or smaller unit ("kWh", "kW")
     const isEqualSizeSuffix = Math.abs(fontSize - suffixFontSize) <= 1.5;
@@ -232,7 +232,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
               digit={parseInt(ch, 10)}
               digitHeight={digitHeight}
               textStyle={flatStyle}
-              delayMs={idx * staggerStep}
+              delayMs={Math.min(idx, 3) * staggerStep}
               trendDir={trendDir}
             />
           );

@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { AppState, AppStateStatus } from "react-native";
 import {
   solarClient,
+  LinkedPlantInfo,
   OverviewPayload,
   UserProfile,
 } from "../api/solarClient";
@@ -50,6 +51,110 @@ interface SolarAppProviderProps {
   children: React.ReactNode;
 }
 
+function deriveInstantOverview(
+  source: OverviewPayload | null,
+  targetCtx: string,
+  plants: LinkedPlantInfo[]
+): OverviewPayload | null {
+  const cached = solarClient.readMemCache<OverviewPayload>(`overview_${targetCtx}`);
+  if (cached) return cached;
+  if (!source) return null;
+
+  const rows = source.plantsBreakdown || [];
+  const tariff = Number(source.energy?.tariffPerKwh) || 7.35;
+
+  if (targetCtx === "combined") {
+    if (rows.length <= 1) return null;
+    const totalCap =
+      rows.reduce((s, r) => s + (Number(r.capacityKwp) || 0), 0) || source.meta.capacityKwp;
+    const totalLive = rows.reduce((s, r) => s + (Number(r.liveKw) || 0), 0);
+    const totalToday = rows.reduce((s, r) => s + (Number(r.todayKwh) || 0), 0);
+    const totalMonth = rows.reduce((s, r) => s + (Number(r.monthKwh) || 0), 0);
+    const totalLife = rows.reduce((s, r) => s + (Number(r.lifetimeKwh) || 0), 0);
+    const onlineCount = rows.filter((r) => r.isOnline).length;
+    const ratio = source.meta.capacityKwp > 0 ? totalCap / source.meta.capacityKwp : 1;
+
+    return {
+      ...source,
+      context: "combined",
+      isCombined: true,
+      plantCount: rows.length,
+      fleetPlantCount: rows.length,
+      onlineCount,
+      meta: {
+        ...source.meta,
+        stationId: rows[0]?.stationId || source.meta.stationId,
+        plantName: `Combined Fleet (${rows.length})`,
+        capacityKwp: parseFloat(totalCap.toFixed(2)),
+      },
+      liveDial: {
+        ...source.liveDial,
+        currentPowerKw: parseFloat(totalLive.toFixed(2)),
+        expectedPowerNowKw: parseFloat((source.liveDial.expectedPowerNowKw * ratio).toFixed(2)),
+        peakTodayKw: parseFloat((source.liveDial.peakTodayKw * ratio).toFixed(2)),
+      },
+      energy: {
+        ...source.energy,
+        todayKwh: parseFloat(totalToday.toFixed(2)),
+        monthKwh: parseFloat(totalMonth.toFixed(1)),
+        lifetimeKwh: parseFloat(totalLife.toFixed(1)),
+        todaySavingsInr: Math.round(totalToday * tariff),
+        monthSavingsInr: Math.round(totalMonth * tariff),
+        lifetimeSavingsInr: Math.round(totalLife * tariff),
+        co2PreventedKg: parseFloat((totalLife * 0.85).toFixed(1)),
+      },
+    };
+  }
+
+  const row = rows.find((r) => r.stationId === targetCtx);
+  const pMeta = plants.find((p) => p.stationId === targetCtx);
+  if (!row && !pMeta) return null;
+
+  const targetCap =
+    Number(row?.capacityKwp ?? pMeta?.capacityKwp ?? source.meta.capacityKwp) || 3.0;
+  const ratio = source.meta.capacityKwp > 0 ? targetCap / source.meta.capacityKwp : 1;
+  const todayKwh = row ? Number(row.todayKwh) : parseFloat((source.energy.todayKwh * ratio).toFixed(2));
+  const monthKwh = row ? Number(row.monthKwh) : parseFloat((source.energy.monthKwh * ratio).toFixed(1));
+  const lifetimeKwh = row
+    ? Number(row.lifetimeKwh)
+    : parseFloat((source.energy.lifetimeKwh * ratio).toFixed(1));
+  const liveKw = row
+    ? Number(row.liveKw)
+    : parseFloat((source.liveDial.currentPowerKw * ratio).toFixed(2));
+
+  return {
+    ...source,
+    context: targetCtx,
+    isCombined: false,
+    plantCount: 1,
+    onlineCount: row ? (row.isOnline ? 1 : 0) : source.onlineCount,
+    meta: {
+      ...source.meta,
+      stationId: targetCtx,
+      plantName: row?.plantName || pMeta?.plantName || source.meta.plantName,
+      primaryUsername: row?.username || pMeta?.username || source.meta.primaryUsername,
+      capacityKwp: parseFloat(targetCap.toFixed(2)),
+      lastUpdateDate: row?.lastUpdateDate || source.meta.lastUpdateDate,
+    },
+    liveDial: {
+      ...source.liveDial,
+      currentPowerKw: parseFloat(liveKw.toFixed(2)),
+      expectedPowerNowKw: parseFloat((source.liveDial.expectedPowerNowKw * ratio).toFixed(2)),
+      peakTodayKw: parseFloat((source.liveDial.peakTodayKw * ratio).toFixed(2)),
+    },
+    energy: {
+      ...source.energy,
+      todayKwh: parseFloat(todayKwh.toFixed(2)),
+      monthKwh: parseFloat(monthKwh.toFixed(1)),
+      lifetimeKwh: parseFloat(lifetimeKwh.toFixed(1)),
+      todaySavingsInr: Math.round(todayKwh * tariff),
+      monthSavingsInr: Math.round(monthKwh * tariff),
+      lifetimeSavingsInr: Math.round(lifetimeKwh * tariff),
+      co2PreventedKg: parseFloat((lifetimeKwh * 0.85).toFixed(1)),
+    },
+  };
+}
+
 export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
   initialUser,
   onLogoutComplete,
@@ -77,6 +182,9 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
   const prefetchedCtxRef = useRef<string>("");
   const isForegroundRef = useRef<boolean>(true);
   const mountedRef = useRef<boolean>(true);
+  const activeContextRef = useRef<string>(initialCtx);
+  const overviewRef = useRef<OverviewPayload | null>(overview);
+  overviewRef.current = overview;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -84,8 +192,10 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       if (!mountedRef.current) return;
       const validIds = new Set((initialUser.plants || []).map((p) => p.stationId));
       if (savedCtx === "combined" && (initialUser.plants?.length || 0) > 1) {
+        activeContextRef.current = "combined";
         setActiveContextState("combined");
       } else if (validIds.has(savedCtx)) {
+        activeContextRef.current = savedCtx;
         setActiveContextState(savedCtx);
       }
     });
@@ -101,7 +211,8 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       const cached =
         solarClient.readMemCache<OverviewPayload>(`overview_${ctx}`) ||
         (await solarClient.readSwrCache<OverviewPayload>(`overview_${ctx}`));
-      if (cached && mountedRef.current) {
+      if (!mountedRef.current || activeContextRef.current !== ctx) return;
+      if (cached) {
         setOverview((prev) => (prev && prev.context === ctx ? prev : cached));
         const cachedTs = solarClient.readSwrUpdatedAt(`overview_${ctx}`);
         if (cachedTs) {
@@ -112,7 +223,7 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       // 2. Async live fetch in background
       setIsSyncing(true);
       const fresh = await solarClient.getOverview(ctx, force);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || activeContextRef.current !== ctx) return;
       setIsSyncing(false);
 
       if (fresh) {
@@ -134,7 +245,7 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
             if (mountedRef.current) {
               solarClient.prefetchAllModules(ctx, sid, siblingContexts).catch(() => {});
             }
-          }, 120);
+          }, 80);
         }
 
         // Reconcile local daily morning solar & panel wash reminders silently
@@ -206,17 +317,26 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
     };
   }, [activeContext, hydrateFromSwrAndServer]);
 
-  const setActiveContext = useCallback((ctx: string) => {
-    triggerHaptic("light");
-    const memCached = solarClient.readMemCache<OverviewPayload>(`overview_${ctx}`);
-    if (memCached) {
-      setOverview(memCached);
-      const ts = solarClient.readSwrUpdatedAt(`overview_${ctx}`);
-      if (ts) setLastSyncedAtMs(ts);
-    }
-    setActiveContextState(ctx);
-    solarClient.saveContext(ctx);
-  }, []);
+  const setActiveContext = useCallback(
+    (ctx: string) => {
+      if (activeContextRef.current === ctx) return;
+      triggerHaptic("light");
+      activeContextRef.current = ctx;
+      const instantOverview = deriveInstantOverview(
+        overviewRef.current,
+        ctx,
+        user.plants || []
+      );
+      if (instantOverview) {
+        setOverview(instantOverview);
+        const ts = solarClient.readSwrUpdatedAt(`overview_${ctx}`);
+        if (ts) setLastSyncedAtMs(ts);
+      }
+      setActiveContextState(ctx);
+      solarClient.saveContext(ctx);
+    },
+    [user.plants]
+  );
 
   const refreshOverview = useCallback(
     async (force = false) => {
@@ -243,6 +363,7 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       setUser(nextUser);
       const plantCount = nextUser.plants?.length || nextUser.plantCount || 1;
       const nextCtx = plantCount > 1 ? "combined" : nextUser.stationId || "combined";
+      activeContextRef.current = nextCtx;
       setActiveContextState(nextCtx);
       solarClient.saveContext(nextCtx);
       prefetchedCtxRef.current = "";
