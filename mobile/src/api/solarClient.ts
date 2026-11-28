@@ -252,6 +252,8 @@ export interface HistoryPayload {
   daySummary: {
     actualKwh: number;
     expectedKwh: number;
+    expectedSoFarKwh?: number;
+    isTodayDaylight?: boolean;
     matchPct: number | null;
     peakKw: number;
     peakTime: string;
@@ -575,12 +577,40 @@ class SolarApiClient {
     return this.token;
   }
 
+  private v1UntilByOrigin: Record<string, number> = {};
+
   private getProtocol(): "v2" | "v1" {
-    return this.protocolByOrigin[this.getOrigin()] || "v2";
+    const origin = this.getOrigin();
+    const mode = this.protocolByOrigin[origin] || "v2";
+    if (mode === "v1") {
+      const until = this.v1UntilByOrigin[origin] || 0;
+      if (Date.now() >= until) {
+        delete this.protocolByOrigin[origin];
+        delete this.v1UntilByOrigin[origin];
+        return "v2";
+      }
+    }
+    return mode;
   }
 
   private setProtocol(mode: "v2" | "v1"): void {
-    this.protocolByOrigin[this.getOrigin()] = mode;
+    const origin = this.getOrigin();
+    if (mode === "v1") {
+      this.protocolByOrigin[origin] = "v1";
+      this.v1UntilByOrigin[origin] = Date.now() + 30_000;
+      return;
+    }
+    this.protocolByOrigin[origin] = "v2";
+    delete this.v1UntilByOrigin[origin];
+  }
+
+  private isLegacyV1ServerResponse(res: Response, parsed: ParsedJsonResult<any>): boolean {
+    return (
+      res.status === 404 ||
+      res.status === 405 ||
+      res.status === 501 ||
+      (parsed.isHtml && res.status >= 200 && res.status < 400)
+    );
   }
 
   async init(): Promise<string | null> {
@@ -816,7 +846,7 @@ class SolarApiClient {
     const v2Res = await this.fetchOrigin(`/api/app/v2${v2Path}`, options);
     const v2Parsed = await this.parseJsonSafe<T>(v2Res);
 
-    if ((v2Parsed.isHtml || v2Res.status === 404 || v2Res.status === 405) && v1FallbackPath) {
+    if (this.isLegacyV1ServerResponse(v2Res, v2Parsed) && v1FallbackPath) {
       this.setProtocol("v1");
       const v1Res = await this.fetchOrigin(v1FallbackPath, options);
       return { modeUsed: "v1", parsed: await this.parseJsonSafe<T>(v1Res) };
@@ -1004,7 +1034,7 @@ class SolarApiClient {
       });
       const parsed = await this.parseJsonSafe(res);
 
-      if (parsed.isHtml || res.status === 404) {
+      if (this.isLegacyV1ServerResponse(res, parsed)) {
         this.setProtocol("v1");
         const cred = await secureVault.getV1Credential();
         if (cred) return this.login(cred.username, cred.password, true);
@@ -1236,8 +1266,8 @@ class SolarApiClient {
           await this.writeSwrCache(`overview_${context}`, parsed.data);
           return parsed.data;
         }
-        if (!parsed.isHtml && res.status === 401) return null;
-        if (parsed.isHtml || res.status === 404) this.setProtocol("v1");
+        if (!this.isLegacyV1ServerResponse(res, parsed)) return null;
+        this.setProtocol("v1");
       }
 
       // v1 Fallback -> adapts Render /api/app/v1/overview + /api/solar-intelligence + /api/weather/solar + /api/settings
@@ -1522,7 +1552,8 @@ class SolarApiClient {
           }
           return parsed.data;
         }
-        if (parsed.isHtml || res.status === 404) this.setProtocol("v1");
+        if (!this.isLegacyV1ServerResponse(res, parsed)) return null;
+        this.setProtocol("v1");
       }
 
       // v1 Compatibility Mode -> builds true 5-minute curves & trailing 7-day / month / year charts
@@ -1846,7 +1877,8 @@ class SolarApiClient {
           await this.writeSwrCache(`health_${stationId || "primary"}`, parsed.data);
           return parsed.data;
         }
-        if (parsed.isHtml || res.status === 404) this.setProtocol("v1");
+        if (!this.isLegacyV1ServerResponse(res, parsed)) return null;
+        this.setProtocol("v1");
       }
 
       const savedUser = await this.getSavedUser();
@@ -2004,7 +2036,8 @@ class SolarApiClient {
           await this.writeSwrCache(`savings_${context}`, parsed.data);
           return parsed.data;
         }
-        if (parsed.isHtml || res.status === 404) this.setProtocol("v1");
+        if (!this.isLegacyV1ServerResponse(res, parsed)) return null;
+        this.setProtocol("v1");
       }
 
       const q = context && context !== "combined" ? `?stationId=${encodeURIComponent(context)}` : "";

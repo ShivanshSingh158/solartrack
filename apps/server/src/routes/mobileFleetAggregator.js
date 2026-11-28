@@ -1,5 +1,6 @@
 const fs = require("fs");
 const solarTruth = require("@solar-track/core/physics");
+const { buildPhysicsModelForDate } = require("@solar-track/core/analytics");
 const { buildCanonicalSolarSnapshot } = require("@solar-track/core/snapshot");
 const {
   DAY_RAW_CACHE_FILE,
@@ -117,24 +118,52 @@ function resolveContextPlants(fleetPlants, contextParam) {
 /**
  * Compute canonical Web-equivalent solar telemetry snapshot for one station.
  */
-function computePlantCanonicalSummary(plant, snap, settings) {
+function isSecondaryFleetPlant(plant, fleetPlants) {
+  return (
+    Array.isArray(fleetPlants) &&
+    fleetPlants.length > 1 &&
+    fleetPlants[0]?.stationId &&
+    plant?.stationId &&
+    fleetPlants[0].stationId !== plant.stationId
+  );
+}
+
+function resolvePlantDcCapacityKwp(plant, settings, fleetPlants) {
+  const isSecondary = isSecondaryFleetPlant(plant, fleetPlants);
+  if (!isSecondary && Number(settings?.dcCapacityKwp) > 0) {
+    return Number(settings.dcCapacityKwp);
+  }
+  return plant?.capacityKwp || Number(settings?.dcCapacityKwp) || 3.0;
+}
+
+function computePlantCanonicalSummary(plant, snap, settings, { usePlantCapacityOverride = false } = {}) {
   if (!snap) return null;
   const w = snap.waaree || {};
   const sum = w.summary || {};
   try {
-    const cap =
-      plant?.capacityKwp || Number(settings?.dcCapacityKwp) || Number(sum.capacity) || 3.0;
+    const plantCap =
+      plant?.capacityKwp || Number(sum.capacity) || Number(settings?.dcCapacityKwp) || 3.0;
+    const effectiveSettings = usePlantCapacityOverride
+      ? {
+          ...settings,
+          dcCapacityKwp: plantCap,
+          acInverterCapacityKw: plantCap,
+          systemCapacity: plantCap,
+          plantDisplayName: plant?.plantName || settings?.plantDisplayName,
+        }
+      : {
+          ...settings,
+          dcCapacityKwp: Number(settings?.dcCapacityKwp) || plantCap,
+          systemCapacity: Number(settings?.dcCapacityKwp) || Number(settings?.systemCapacity) || plantCap,
+          plantDisplayName: plant?.plantName || settings?.plantDisplayName,
+        };
+    const summaryCap = effectiveSettings.dcCapacityKwp;
     return buildCanonicalSolarSnapshot({
-      settings: {
-        ...settings,
-        dcCapacityKwp: cap,
-        systemCapacity: cap,
-        plantDisplayName: plant?.plantName || settings?.plantDisplayName,
-      },
+      settings: effectiveSettings,
       weatherData: snap.weather || null,
       summaryData: {
         ...sum,
-        capacity: String(cap),
+        capacity: String(summaryCap),
       },
       flowData: w.flow || null,
       monthDays: w.monthlyDays || [],
@@ -152,11 +181,11 @@ function computePlantCanonicalSummary(plant, snap, settings) {
   }
 }
 
-function resolvePlantEnergyTotals(plant, snap, settings, canonicalArg = null) {
+function resolvePlantEnergyTotals(plant, snap, settings, canonicalArg = null, options = {}) {
   const w = snap?.waaree || {};
   const sum = w.summary || {};
   const flowStatus = w.flow?.result?.status || {};
-  const canonical = canonicalArg ?? computePlantCanonicalSummary(plant, snap, settings);
+  const canonical = canonicalArg ?? computePlantCanonicalSummary(plant, snap, settings, options);
   const canonicalTodayKwh = Number(canonical?.today?.displayKwh ?? 0);
   const todayKwh = round2(
     Math.max(
@@ -328,7 +357,14 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
     const solarFlowVal = parseFloat(w.flow?.result?.node?.solar?.power?.value || "0") || 0;
     const deviceFlowVal = parseFloat(w.flow?.result?.node?.device?.power?.value || "0") || 0;
     const modbus = snap.realElectrical || null;
-    const canonical = computePlantCanonicalSummary(p, snap, settings);
+    const isSecondary = isSecondaryFleetPlant(p, fleetPlants);
+    const canonical = computePlantCanonicalSummary(p, snap, settings, {
+      usePlantCapacityOverride: isSecondary,
+    });
+    const effectiveCap = canonical?.config?.dcCapacityKwp ?? resolvePlantDcCapacityKwp(p, settings, fleetPlants);
+    if (effectiveCap !== cap) {
+      totalCapacityKwp = round2(totalCapacityKwp + (effectiveCap - cap));
+    }
 
     const hardwareLiveKw = round2(
       modbus?.grid?.totalAcKw != null && modbus.grid.totalAcKw > 0
@@ -349,25 +385,49 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
     const alarmData = w.alarms || {};
     const gridCutCandidate = alarmData.activeGridDropAlarm || null;
 
-    const plantSunriseMin = parseClockMins(snap.weather?.todayForecast?.sunrise, 384);
-    const plantSunsetMin = parseClockMins(snap.weather?.todayForecast?.sunset, 1040);
+    const plantSunriseMin =
+      canonical?.sun?.sunriseMin ?? parseClockMins(snap.weather?.todayForecast?.sunrise, 384);
+    const plantSunsetMin =
+      canonical?.sun?.sunsetMin ?? parseClockMins(snap.weather?.todayForecast?.sunset, 1040);
     const plantIsNight =
-      istClock.minutesSinceMidnight < plantSunriseMin - 10 ||
-      istClock.minutesSinceMidnight > plantSunsetMin + 15;
+      canonical?.sun?.isNight ??
+      (istClock.minutesSinceMidnight < plantSunriseMin - 10 ||
+        istClock.minutesSinceMidnight > plantSunsetMin + 15);
 
-    // Live satellite physics alignment at the current IST minute (matches Web Satellite Estimate)
-    const liveAlign = computeLiveAlignment(
-      snap.weather || primaryWeather,
-      hardwareLiveKw,
-      cap,
-      istClock,
-      0,
-      isCombined ? { dcCapacityKwp: cap } : null
+    // Live satellite physics alignment at the current IST minute (prefer canonical Web twin)
+    const canonicalSoilingPct = Number(
+      canonical?.soiling?.surfaceLossPct ?? snap.intelligenceReport?.soiling?.surfaceLossPct ?? 0
     );
-    const estKwNow = !plantIsNight && !gridCutCandidate ? round2(Math.max(0, Number(liveAlign?.calcKwNow ?? snap.alignment?.calcKwNow ?? 0))) : 0;
+    const liveAlign =
+      canonical?.today?.expectedKwNow != null
+        ? null
+        : computeLiveAlignment(
+            snap.weather || primaryWeather,
+            hardwareLiveKw,
+            effectiveCap,
+            istClock,
+            canonicalSoilingPct,
+            isSecondary ? { dcCapacityKwp: effectiveCap } : null
+          );
+    const rawExpectedNowKw = Number(
+      canonical?.today?.expectedKwNow ??
+        canonical?.todayPhysics?.current?.kwNow ??
+        liveAlign?.calcKwNow ??
+        snap.alignment?.calcKwNow ??
+        0
+    );
+    const rawExpectedCumKwh = Number(
+      canonical?.today?.expectedSoFarKwh ??
+        canonical?.todayPhysics?.current?.cumKwh ??
+        liveAlign?.calcCumKwhNow ??
+        snap.alignment?.calcCumKwhNow ??
+        0
+    );
+    const estKwNow =
+      !plantIsNight && !gridCutCandidate ? round2(Math.max(0, rawExpectedNowKw)) : 0;
     const estCumKwhNow =
       !gridCutCandidate && istClock.minutesSinceMidnight >= plantSunriseMin
-        ? round2(Math.max(0, Number(liveAlign?.calcCumKwhNow ?? snap.alignment?.calcCumKwhNow ?? 0)))
+        ? round2(Math.max(0, rawExpectedCumKwh))
         : 0;
 
     const useSatelliteEstimate = !isOnline && !plantIsNight && !gridCutCandidate && hardwareLiveKw <= 0.02;
@@ -375,14 +435,17 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
 
     const totals = resolvePlantEnergyTotals(p, snap, settings, canonical);
     const rawTodayKwh = totals.todayKwh;
-    const todayKwh = useSatelliteEstimate ? round2(Math.max(rawTodayKwh, estCumKwhNow)) : rawTodayKwh;
+    const todayKwh =
+      useSatelliteEstimate && rawTodayKwh <= 0
+        ? estCumKwhNow
+        : rawTodayKwh;
     const yesterdayKwh = totals.yesterdayKwh;
     const monthKwh = totals.monthKwh;
     const lifetimeKwh = totals.lifetimeKwh;
 
     totalHardwareLiveKw += hardwareLiveKw;
     totalLiveKw += liveKw;
-    totalExpectedNowKw += Number(liveAlign?.calcKwNow ?? snap.alignment?.calcKwNow ?? 0);
+    totalExpectedNowKw += Math.max(0, rawExpectedNowKw);
     totalTodayKwh += todayKwh;
     totalYesterdayKwh += yesterdayKwh;
     totalMonthKwh += monthKwh;
@@ -400,16 +463,26 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
     );
     totalTomorrowKwh += tmrwKwh;
 
-    const plantPeak = Number(snap.intelligenceReport?.tomorrowOutlook?.peakKw ?? snap.alignment?.peakKwToday ?? 0);
+    const plantPeak = Number(
+      canonical?.hero?.peakKw ??
+        canonical?.todayPhysics?.model?.peakKw ??
+        snap.intelligenceReport?.tomorrowOutlook?.peakKw ??
+        snap.alignment?.peakKwToday ??
+        0
+    );
     weightedPeakKw += plantPeak;
-    if (!peakTimeLabel && snap.intelligenceReport?.tomorrowOutlook?.peakTimeLabel) {
-      peakTimeLabel = snap.intelligenceReport.tomorrowOutlook.peakTimeLabel;
+    if (!peakTimeLabel) {
+      peakTimeLabel =
+        canonical?.hero?.peakTimeText ||
+        canonical?.todayPhysics?.model?.peakTimeText ||
+        snap.intelligenceReport?.tomorrowOutlook?.peakTimeLabel ||
+        null;
     }
 
-    const lossPct = Number(snap.intelligenceReport?.soiling?.surfaceLossPct ?? 0);
+    const lossPct = canonicalSoilingPct;
     const cleanScore = Math.max(0, Math.min(100, Math.round(100 - lossPct)));
-    weightedCleanSum += cleanScore * cap;
-    cleanCapWeight += cap;
+    weightedCleanSum += cleanScore * effectiveCap;
+    cleanCapWeight += effectiveCap;
 
     const upd = flowStatus.lastUpdateDate || sum.lastUpdateDate || "";
     if (upd && !latestUpdateDate) latestUpdateDate = upd;
@@ -418,7 +491,7 @@ async function buildV2OverviewPayload({ profile, contextParam, force = false }) 
       stationId: p.stationId,
       plantName: p.plantName,
       username: p.username,
-      capacityKwp: round2(cap),
+      capacityKwp: round2(effectiveCap),
       liveKw,
       todayKwh,
       monthKwh,
@@ -768,17 +841,21 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
   const { targetPlants, isCombined, resolvedContext } = resolveContextPlants(fleetPlants, contextParam);
   const snapshots = await ensureStationSnapshots(targetPlants, { force: false });
 
-  const totalCap = targetPlants.reduce((s, p) => s + (p.capacityKwp || 3.0), 0) || 3.0;
   const safeMode = ["day", "week", "month", "year"].includes(mode) ? mode : "day";
 
   let summaryTodayKwh = 0;
   let summaryYesterdayKwh = 0;
   let summaryMonthKwh = 0;
   let summaryLifetimeKwh = 0;
+  const canonicalByStation = new Map();
 
   for (const p of targetPlants) {
     const snap = snapshots.get(p.stationId);
-    const totals = resolvePlantEnergyTotals(p, snap, settings);
+    const isSecondary = isSecondaryFleetPlant(p, fleetPlants);
+    const totals = resolvePlantEnergyTotals(p, snap, settings, null, {
+      usePlantCapacityOverride: isSecondary,
+    });
+    canonicalByStation.set(p.stationId, totals.canonical);
     summaryTodayKwh += totals.todayKwh;
     summaryYesterdayKwh += totals.yesterdayKwh;
     summaryMonthKwh += totals.monthKwh;
@@ -792,6 +869,8 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
 
   let hourlyCurve = [];
   let expectedDayKwh = 0;
+  let expectedSoFarKwh = 0;
+  let isTodayDaylight = false;
   let actualDayKwh = 0;
   let prevDayKwh = 0;
   let peakKw = 0;
@@ -801,45 +880,105 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
   let hasDcCurve = false;
   let hasPrevDayCurve = false;
   let dayGaps = [];
+  let daySunriseMin = 360;
+  let daySunsetMin = 1080;
 
   if (safeMode === "day") {
-    const lat = parseFloat(settings.plantLocation?.lat ?? solarTruth.SOLAR_CONSTANTS.DEFAULT_LAT);
-    const lon = parseFloat(settings.plantLocation?.lon ?? solarTruth.SOLAR_CONSTANTS.DEFAULT_LON);
-    const phys = buildPhysicsArgsFromSettings(settings, totalCap);
-    const dayWeather = await fetchOpenMeteoDay(lat, lon, selectedYmd, false).catch(() => null);
+    const weatherByCoordCache = new Map();
+    const plantModels = await Promise.all(
+      targetPlants.map(async (p) => {
+        const canonical = canonicalByStation.get(p.stationId) || null;
+        const snap = snapshots.get(p.stationId) || null;
+        const effectiveCap =
+          canonical?.config?.dcCapacityKwp ?? resolvePlantDcCapacityKwp(p, settings, fleetPlants);
+        const overrides = canonical?.config?.physicsOverrides || buildPhysicsArgsFromSettings(settings, effectiveCap);
+        const lat = parseFloat(canonical?.config?.lat ?? settings.plantLocation?.lat ?? solarTruth.SOLAR_CONSTANTS.DEFAULT_LAT);
+        const lon = parseFloat(canonical?.config?.lon ?? settings.plantLocation?.lon ?? solarTruth.SOLAR_CONSTANTS.DEFAULT_LON);
+        const dailyLedger = Array.isArray(snap?.intelligenceReport?.dailyLedger)
+          ? snap.intelligenceReport.dailyLedger
+          : [];
+        const ledgerRow = dailyLedger.find((d) => d.ymd === selectedYmd) || null;
+        const surfaceLossPct =
+          selectedYmd === istClock.ymd
+            ? Number(canonical?.soiling?.surfaceLossPct ?? snap?.intelligenceReport?.soiling?.surfaceLossPct ?? 0)
+            : Number(ledgerRow?.particleSurfaceLossPct ?? canonical?.soiling?.surfaceLossPct ?? 0);
 
-    let physicsModel = null;
-    try {
-      physicsModel = solarTruth.computeDailySolarPhysicsModel({
-        sunriseIso: dayWeather?.sunrise,
-        sunsetIso: dayWeather?.sunset,
-        ymd: selectedYmd,
-        lat,
-        lon,
-        hourlyGti: dayWeather?.hourlyGti || [],
-        hourlyGtiInstant: dayWeather?.hourlyGtiInstant || [],
-        hourlyTempC: dayWeather?.hourlyTempC || [],
-        hourlyWindKmh: dayWeather?.hourlyWindSpeed || [],
-        hourlyAod: dayWeather?.hourlyAod || [],
-        hourlyPm10: dayWeather?.hourlyPm10 || [],
-        radiationMjM2: dayWeather?.radiationMjM2 ?? 15.0,
-        capacityKwp: totalCap,
-        dcCapacityKwp: phys.dcCapacityKwp || totalCap,
-        acInverterCapacityKw: phys.acInverterCapacityKw || totalCap,
-        arrayTiltDeg: phys.arrayTiltDeg,
-        arrayAzimuthDeg: phys.arrayAzimuthDeg,
-        mountingType: phys.mountingType,
-        roofAlbedo: phys.roofAlbedo,
-        surfaceLossPct: 4.0,
-        thermalCoeffPerC: phys.thermalCoeffPerC,
-        basePrAtStc: phys.basePrAtStc,
-        inverterEfficiency: phys.inverterEfficiency,
-      });
-      expectedDayKwh = round1(physicsModel.targetDailyModelKwh);
-      sunriseLabel = physicsModel.sunriseText || sunriseLabel;
-      sunsetLabel = physicsModel.sunsetText || sunsetLabel;
-    } catch {
-      expectedDayKwh = 0;
+        // Exact match with Website PerformanceTab: reuse canonical.todayPhysics.model for Today when available
+        if (selectedYmd === istClock.ymd && canonical?.todayPhysics?.model) {
+          return { plant: p, canonical, model: canonical.todayPhysics.model };
+        }
+
+        const tiltKey = Number(overrides.arrayTiltDeg ?? 26.5).toFixed(1);
+        const azKey = Math.round(Number(overrides.arrayAzimuthDeg ?? 0));
+        const wxKey = `${lat.toFixed(4)}_${lon.toFixed(4)}_${selectedYmd}_${tiltKey}_${azKey}`;
+        let wxPromise = weatherByCoordCache.get(wxKey);
+        if (!wxPromise) {
+          wxPromise = fetchOpenMeteoDay(lat, lon, selectedYmd, false, Number(tiltKey), azKey).catch(() => null);
+          weatherByCoordCache.set(wxKey, wxPromise);
+        }
+        const dayWeather = await wxPromise;
+
+        try {
+          const model = buildPhysicsModelForDate({
+            ymd: selectedYmd,
+            todayYmd: istClock.ymd,
+            lat,
+            lon,
+            capacityKwp: effectiveCap,
+            dcCapacityKwp: overrides.dcCapacityKwp || effectiveCap,
+            acInverterCapacityKw: overrides.acInverterCapacityKw || effectiveCap,
+            arrayTiltDeg: overrides.arrayTiltDeg,
+            arrayAzimuthDeg: overrides.arrayAzimuthDeg,
+            gtiReferenceAzimuthDeg:
+              overrides.gtiReferenceAzimuthDeg ?? dayWeather?.gtiFetchedAzimuthDeg ?? overrides.arrayAzimuthDeg,
+            mountingType: overrides.mountingType,
+            roofAlbedo: overrides.roofAlbedo,
+            dcCleanFactor: overrides.dcCleanFactor,
+            thermalCoeffPerC: overrides.thermalCoeffPerC,
+            basePrAtStc: overrides.basePrAtStc,
+            inverterEfficiency: overrides.inverterEfficiency,
+            kSite: overrides.kSite,
+            inverterLossCoeffs: overrides.inverterLossCoeffs,
+            hourlyShadeFactors: overrides.hourlyShadeFactors,
+            canonicalTodayModel: canonical?.todayPhysics?.model || null,
+            weatherData: snap?.weather || null,
+            histWeather: dayWeather,
+            surfaceLossPct,
+          });
+          return { plant: p, canonical, model };
+        } catch {
+          return { plant: p, canonical, model: null };
+        }
+      })
+    );
+
+    const validItems = plantModels.filter((x) => x.model);
+    if (validItems.length > 0) {
+      expectedDayKwh = round1(validItems.reduce((s, x) => s + (Number(x.model.targetDailyModelKwh) || 0), 0));
+      daySunriseMin = Math.min(...validItems.map((x) => x.model.sunriseMin ?? 360));
+      daySunsetMin = Math.max(...validItems.map((x) => x.model.sunsetMin ?? 1080));
+      sunriseLabel = validItems[0].model.sunriseText || sunriseLabel;
+      sunsetLabel = validItems[0].model.sunsetText || sunsetLabel;
+      isTodayDaylight =
+        selectedYmd === istClock.ymd &&
+        istClock.minutesSinceMidnight >= daySunriseMin &&
+        istClock.minutesSinceMidnight <= daySunsetMin;
+      if (selectedYmd === istClock.ymd) {
+        expectedSoFarKwh = round2(
+          validItems.reduce(
+            (s, x) =>
+              s +
+              Number(
+                x.canonical?.today?.expectedSoFarKwh ??
+                  x.model.lookupAtMinute(istClock.minutesSinceMidnight)?.cumKwh ??
+                  0
+              ),
+            0
+          )
+        );
+      } else {
+        expectedSoFarKwh = expectedDayKwh;
+      }
     }
 
     const [plantRawList, prevRawList] = await Promise.all([
@@ -857,13 +996,16 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
       ),
     ]);
 
-    const startMin = Math.max(300, Math.floor(((physicsModel?.sunriseMin ?? 360) - 10) / 5) * 5);
-    const endMin = Math.min(1170, Math.ceil(((physicsModel?.sunsetMin ?? 1080) + 10) / 5) * 5);
+    const startMin = Math.max(300, Math.floor((daySunriseMin - 10) / 5) * 5);
+    const endMin = Math.min(1170, Math.ceil((daySunsetMin + 10) / 5) * 5);
 
     const bucketMap = new Map();
     const ensureBucket = (slot) => {
       if (!bucketMap.has(slot)) {
-        const expectedKw = physicsModel ? round2(physicsModel.lookupAtMinute(slot).kw) : 0;
+        const expectedKw =
+          validItems.length > 0
+            ? round2(validItems.reduce((s, x) => s + (Number(x.model.lookupAtMinute(slot)?.kw) || 0), 0))
+            : 0;
         bucketMap.set(slot, {
           minute: slot,
           time: formatHm(slot),
@@ -943,8 +1085,8 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
 
     // Detect daytime telemetry gaps > 16 minutes
     const sortedSamples = Array.from(activeSampleMinutes).sort((a, b) => a - b);
-    const sunriseCut = (physicsModel?.sunriseMin ?? 370) + 15;
-    const sunsetCut = (physicsModel?.sunsetMin ?? 1060) - 15;
+    const sunriseCut = daySunriseMin + 15;
+    const sunsetCut = daySunsetMin - 15;
     for (let i = 1; i < sortedSamples.length; i++) {
       const prevM = sortedSamples[i - 1];
       const currM = sortedSamples[i];
@@ -1093,9 +1235,13 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
     }
   }
 
+  const scoreDenominatorKwh =
+    selectedYmd === istClock.ymd && isTodayDaylight && expectedSoFarKwh > 0.1
+      ? expectedSoFarKwh
+      : expectedDayKwh;
   const matchPct =
-    expectedDayKwh > 0.2 && actualDayKwh > 0
-      ? Math.min(130, Math.round((actualDayKwh / expectedDayKwh) * 100))
+    scoreDenominatorKwh > 0.1 && actualDayKwh > 0
+      ? Math.min(130, Math.round((actualDayKwh / scoreDenominatorKwh) * 100))
       : null;
 
   const weekStartYmd = shiftYmdStr(weekEndYmd, -6);
@@ -1123,6 +1269,8 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
     daySummary: {
       actualKwh: actualDayKwh,
       expectedKwh: expectedDayKwh,
+      expectedSoFarKwh,
+      isTodayDaylight,
       matchPct,
       peakKw: round2(peakKw),
       peakTime,
@@ -1265,11 +1413,19 @@ async function buildV2HealthPayload({ profile, selectedStationId }) {
   const ledger = Array.isArray(snap?.intelligenceReport?.dailyLedger)
     ? snap.intelligenceReport.dailyLedger
     : [];
+  const healthSettings = loadSettings();
+  const isSecondaryHealthPlant = isSecondaryFleetPlant(activePlant, fleetPlants);
+  const healthTodayKwh = resolvePlantEnergyTotals(activePlant, snap, healthSettings, null, {
+    usePlantCapacityOverride: isSecondaryHealthPlant,
+  }).todayKwh;
   const sync14Days = [];
   for (let offset = -13; offset <= 0; offset++) {
     const d = shiftISTYmd(offset);
     const entry = ledger.find((x) => x.ymd === d.ymd);
-    const kwh = entry?.realKwh ?? null;
+    let kwh = entry?.realKwh ?? null;
+    if (d.ymd === istClock.ymd && healthTodayKwh > (Number(kwh) || 0)) {
+      kwh = healthTodayKwh;
+    }
     const status =
       d.ymd === istClock.ymd && !w.isHardwareLive && !isNight
         ? "pending"
