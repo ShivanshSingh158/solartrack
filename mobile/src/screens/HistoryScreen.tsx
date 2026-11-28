@@ -112,8 +112,21 @@ function buildSmoothSpline(
   return d;
 }
 
+function getSolarBarGradient(
+  value: number,
+  maxVal: number,
+  isSelected: boolean
+): readonly [string, string] {
+  if (isSelected) return ["#F59E0B", "#EA580C"];
+  if (value <= 0.05) return ["#CBD5E1", "#94A3B8"];
+  const ratio = maxVal > 0 ? value / maxVal : 0;
+  if (ratio >= 0.72) return ["#10B981", "#059669"];
+  if (ratio >= 0.40) return ["#2DD4BF", "#0D9488"];
+  return ["#FCD34D", "#F59E0B"];
+}
+
 export const HistoryScreen: React.FC = React.memo(() => {
-  const { activeContext, atmosphereMode, overview, dataVersion } = useSolarApp();
+  const { user, activeContext, atmosphereMode, overview, dataVersion } = useSolarApp();
   const { lang, copy } = useAppLanguage();
   const hc = copy.history;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
@@ -446,6 +459,25 @@ export const HistoryScreen: React.FC = React.memo(() => {
     () => Math.max(1, ...activeBars.map((b) => b.value)),
     [activeBars]
   );
+
+  const tariffRate = overview?.energy?.tariffPerKwh ?? user?.tariffPerKwh ?? 7.35;
+
+  const periodStats = useMemo(() => {
+    const valid = activeBars.filter((b) => b.value > 0);
+    const totalKwh = activeBars.reduce((acc, b) => acc + (b.value || 0), 0);
+    const avgKwh = valid.length > 0 ? totalKwh / valid.length : 0;
+    let best: (typeof activeBars)[number] | null = null;
+    for (const b of valid) {
+      if (!best || b.value > best.value) best = b;
+    }
+    return {
+      totalKwh,
+      savedInr: Math.round(totalKwh * tariffRate),
+      avgKwh,
+      avgFrac: maxBarValue > 0 ? Math.max(0, Math.min(1, avgKwh / maxBarValue)) : 0,
+      best,
+    };
+  }, [activeBars, maxBarValue, tariffRate]);
 
   const isHydrating = !data;
   const attribution = data?.attribution || null;
@@ -912,17 +944,20 @@ export const HistoryScreen: React.FC = React.memo(() => {
               </View>
             </View>
 
-            {/* Open Day Summary Metrics with Inline Skeletons */}
-            <View style={[styles.summaryStrip, { borderBottomColor: palette.hairline }]}>
+            {/* Solid White Day Summary Strip */}
+            <View style={styles.summaryCard}>
               <View style={styles.summaryCol}>
-                <Text
-                  style={[styles.sumLabel, { color: palette.textMuted }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.82}
-                >
-                  {hc.produced}
-                </Text>
+                <View style={styles.sumLabelRow}>
+                  <View style={[styles.sumDot, { backgroundColor: "#10B981" }]} />
+                  <Text
+                    style={[styles.sumLabel, { color: palette.textMuted }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.82}
+                  >
+                    {hc.produced}
+                  </Text>
+                </View>
                 {isHydrating ? (
                   <SkeletonBox width={68} height={20} borderRadius={6} />
                 ) : (
@@ -934,15 +969,19 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   />
                 )}
               </View>
+              <View style={styles.summaryDivider} />
               <View style={styles.summaryCol}>
-                <Text
-                  style={[styles.sumLabel, { color: palette.textMuted }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.82}
-                >
-                  {hc.expected}
-                </Text>
+                <View style={styles.sumLabelRow}>
+                  <View style={[styles.sumDot, { backgroundColor: "#F59E0B" }]} />
+                  <Text
+                    style={[styles.sumLabel, { color: palette.textMuted }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.82}
+                  >
+                    {hc.expected}
+                  </Text>
+                </View>
                 {isHydrating ? (
                   <SkeletonBox width={68} height={20} borderRadius={6} />
                 ) : (
@@ -954,15 +993,19 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   />
                 )}
               </View>
+              <View style={styles.summaryDivider} />
               <View style={styles.summaryCol}>
-                <Text
-                  style={[styles.sumLabel, { color: palette.textMuted }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.82}
-                >
-                  {hc.highest}
-                </Text>
+                <View style={styles.sumLabelRow}>
+                  <View style={[styles.sumDot, { backgroundColor: "#0284C7" }]} />
+                  <Text
+                    style={[styles.sumLabel, { color: palette.textMuted }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.82}
+                  >
+                    {hc.highest}
+                  </Text>
+                </View>
                 {isHydrating ? (
                   <SkeletonBox width={64} height={20} borderRadius={6} />
                 ) : (
@@ -1040,99 +1083,304 @@ export const HistoryScreen: React.FC = React.memo(() => {
               </View>
             )}
 
-            <View
-              style={[
-                styles.chartSurface,
-                {
-                  backgroundColor: palette.glassBg,
-                  borderColor: palette.hairline,
-                  shadowColor: palette.shadowColor,
-                },
-              ]}
-            >
+            <View style={styles.chartSurface}>
               <View style={styles.barHeaderRow}>
-                <Text style={[styles.barHeaderTitle, { color: palette.textPrimary }]}>
-                  {mode === "week"
-                    ? hc.past7Days
-                    : mode === "month"
-                    ? `${hc.dailyOutput} (${formatYmIN(data?.selectedYm || selectedYm)})`
-                    : `${hc.monthlyOutput} (${data?.selectedYear || selectedYear})`}
-                </Text>
-                {selectedBarIdx != null && activeBars[selectedBarIdx] && (
-                  <Text style={[styles.barInspectText, TABULAR_NUMS, { color: palette.accentColor }]}>
-                    {activeBars[selectedBarIdx].subLabel}:{" "}
-                    {activeBars[selectedBarIdx].value.toFixed(1)} kWh
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={[styles.barHeaderTitle, { color: palette.textPrimary }]}>
+                    {mode === "week"
+                      ? hc.past7Days
+                      : mode === "month"
+                      ? `${hc.dailyOutput} (${formatYmIN(data?.selectedYm || selectedYm)})`
+                      : `${hc.monthlyOutput} (${data?.selectedYear || selectedYear})`}
                   </Text>
-                )}
+                  {!isHydrating && periodStats.avgKwh > 0 && (
+                    <Text style={[styles.barHeaderSub, TABULAR_NUMS]}>
+                      {mode === "year" ? hc.monthlyAvg : hc.dailyAvg}:{" "}
+                      {periodStats.avgKwh.toFixed(1)} kWh
+                    </Text>
+                  )}
+                </View>
+
+                {selectedBarIdx != null && activeBars[selectedBarIdx] ? (
+                  <View style={styles.selectedBarChip}>
+                    <Text style={[styles.barInspectText, TABULAR_NUMS]}>
+                      {activeBars[selectedBarIdx].subLabel}:{" "}
+                      {activeBars[selectedBarIdx].value.toFixed(1)} kWh · ₹
+                      {Math.round(activeBars[selectedBarIdx].value * tariffRate).toLocaleString("en-IN")}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
 
               {isHydrating ? (
                 <View style={styles.barsFit}>
                   {Array.from({ length: 7 }).map((_, i) => (
-                    <SkeletonBox key={i} width={16} height={95} borderRadius={7} />
+                    <SkeletonBox key={i} width={20} height={105} borderRadius={8} />
                   ))}
                 </View>
               ) : (
-                <ScrollView
-                  horizontal={mode === "month"}
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={mode === "month" ? styles.barsScroll : styles.barsFit}
-                >
-                  {activeBars.map((b, idx) => {
-                    const frac = Math.max(0.05, Math.min(1, b.value / maxBarValue));
-                    const isSelected = selectedBarIdx === idx;
-                    return (
-                      <TouchableOpacity
-                        key={b.key}
-                        onPress={() => {
-                          triggerHaptic("light");
-                          setSelectedBarIdx(idx);
-                        }}
-                        onLongPress={() => {
-                          if (b.ymd) {
-                            setSelectedDate(b.ymd);
-                            setMode("day");
-                          }
-                        }}
-                        style={[styles.barCol, mode === "month" && { width: 28 }]}
-                        activeOpacity={0.75}
-                      >
-                        {mode !== "month" && (
-                          <Text style={[styles.barTopVal, TABULAR_NUMS, { color: palette.textMuted }]}>
-                            {b.value >= 100 ? Math.round(b.value) : b.value.toFixed(1)}
-                          </Text>
-                        )}
-                        <View style={[styles.barTrack, { backgroundColor: "rgba(17,24,39,0.06)" }]}>
-                          <LinearGradient
-                            colors={
-                              isSelected
-                                ? [palette.solarGoldColor, "#F59E0B"]
-                                : ["#111827", "#374151"]
-                            }
-                            style={[styles.barFill, { height: Math.round(frac * 120) }]}
-                          />
-                        </View>
-                        <Text
+                <View style={styles.barStageRow}>
+                  {/* Y-Axis numeric ticks beside bars */}
+                  <View style={styles.barYAxis}>
+                    <Text style={[styles.barYAxisText, TABULAR_NUMS]}>
+                      {maxBarValue >= 100 ? Math.round(maxBarValue) : maxBarValue.toFixed(0)}
+                    </Text>
+                    <Text style={[styles.barYAxisText, TABULAR_NUMS]}>
+                      {maxBarValue >= 100
+                        ? Math.round(maxBarValue / 2)
+                        : (maxBarValue / 2).toFixed(0)}
+                    </Text>
+                    <Text style={[styles.barYAxisText, TABULAR_NUMS]}>0</Text>
+                  </View>
+
+                  <View style={styles.barPlotArea}>
+                    {/* Background Horizontal Dashed Reference Lines + Period Average Line */}
+                    <View pointerEvents="none" style={styles.barGridLayer}>
+                      <View style={styles.barGridLine} />
+                      <View style={styles.barGridLine} />
+                      <View style={[styles.barGridLine, styles.barGridBase]} />
+                      {periodStats.avgFrac > 0.05 && periodStats.avgFrac < 0.96 && (
+                        <View
                           style={[
-                            styles.barLabel,
-                            { color: isSelected ? palette.textPrimary : palette.textMuted },
+                            styles.avgGuideLine,
+                            { bottom: Math.round(periodStats.avgFrac * 132) },
                           ]}
-                          numberOfLines={1}
-                        >
-                          {b.label}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
+                        />
+                      )}
+                    </View>
+
+                    <ScrollView
+                      horizontal={mode === "month"}
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={
+                        mode === "month" ? styles.barsScroll : styles.barsFit
+                      }
+                    >
+                      {activeBars.map((b, idx) => {
+                        const frac =
+                          b.value <= 0
+                            ? 0.02
+                            : Math.max(0.06, Math.min(1, b.value / maxBarValue));
+                        const isSelected = selectedBarIdx === idx;
+                        const isBest = periodStats.best?.key === b.key && b.value > 0;
+                        const gradColors = getSolarBarGradient(b.value, maxBarValue, isSelected);
+                        const barWidth = mode === "week" ? 24 : mode === "month" ? 20 : 14;
+                        const showTopLabel =
+                          b.value > 0 &&
+                          (mode !== "month" || isSelected || isBest || idx % 5 === 0);
+
+                        return (
+                          <TouchableOpacity
+                            key={b.key}
+                            onPress={() => {
+                              triggerHaptic("light");
+                              setSelectedBarIdx(isSelected ? null : idx);
+                            }}
+                            onLongPress={() => {
+                              if (b.ymd) {
+                                triggerHaptic("medium");
+                                setSelectedDate(b.ymd);
+                                setMode("day");
+                              }
+                            }}
+                            style={[
+                              styles.barCol,
+                              mode === "month" && { width: 32, flex: 0 },
+                            ]}
+                            activeOpacity={0.78}
+                          >
+                            <View style={styles.barTopSlot}>
+                              {showTopLabel && (
+                                <Text
+                                  style={[
+                                    styles.barTopVal,
+                                    TABULAR_NUMS,
+                                    isSelected && styles.barTopValSelected,
+                                    isBest && !isSelected && styles.barTopValBest,
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {b.value >= 100
+                                    ? Math.round(b.value)
+                                    : b.value >= 10
+                                    ? Math.round(b.value)
+                                    : b.value.toFixed(1)}
+                                </Text>
+                              )}
+                            </View>
+
+                            <View
+                              style={[
+                                styles.barTrack,
+                                {
+                                  width: barWidth,
+                                  borderRadius: Math.round(barWidth / 2),
+                                },
+                              ]}
+                            >
+                              <LinearGradient
+                                colors={gradColors}
+                                start={{ x: 0, y: 0 }}
+                                end={{ x: 0, y: 1 }}
+                                style={[
+                                  styles.barFill,
+                                  {
+                                    height: Math.max(4, Math.round(frac * 132)),
+                                    borderRadius: Math.round(barWidth / 2),
+                                  },
+                                ]}
+                              />
+                            </View>
+
+                            <Text
+                              style={[
+                                styles.barLabel,
+                                isSelected && styles.barLabelSelected,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {b.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                </View>
               )}
+
+              {/* Vibrant Color Tier Legend & Hold Hint */}
+              <View style={styles.barFooterRow}>
+                <View style={styles.barLegendGroup}>
+                  <View style={styles.barLegendItem}>
+                    <View style={[styles.legendDot, { backgroundColor: "#059669" }]} />
+                    <Text style={styles.barLegendText}>{hc.legHigh}</Text>
+                  </View>
+                  <View style={styles.barLegendItem}>
+                    <View style={[styles.legendDot, { backgroundColor: "#0D9488" }]} />
+                    <Text style={styles.barLegendText}>{hc.legMid}</Text>
+                  </View>
+                  <View style={styles.barLegendItem}>
+                    <View style={[styles.legendDot, { backgroundColor: "#F59E0B" }]} />
+                    <Text style={styles.barLegendText}>{hc.legLow}</Text>
+                  </View>
+                </View>
+                <Text style={styles.barHintText}>
+                  {mode === "year" ? hc.tapHint : hc.holdHint}
+                </Text>
+              </View>
             </View>
 
-            {/* Period Totals */}
-            <View style={[styles.summaryStrip, { borderBottomColor: palette.hairline }]}>
+            {/* Period Summary Card (7 Days / Month / Year live totals + ₹ saved + Average + Best) */}
+            <View style={[styles.summaryCard, { marginTop: 12 }]}>
+              <View style={styles.summaryCol}>
+                <View style={styles.sumLabelRow}>
+                  <View style={[styles.sumDot, { backgroundColor: "#10B981" }]} />
+                  <Text
+                    style={[styles.sumLabel, { color: palette.textMuted }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.82}
+                  >
+                    {hc.periodTotal}
+                  </Text>
+                </View>
+                {isHydrating ? (
+                  <SkeletonBox width={70} height={20} borderRadius={6} />
+                ) : (
+                  <>
+                    <RollingNumber
+                      value={
+                        periodStats.totalKwh >= 100
+                          ? String(Math.round(periodStats.totalKwh))
+                          : periodStats.totalKwh.toFixed(1)
+                      }
+                      suffix=" kWh"
+                      style={[styles.sumVal, { color: palette.textPrimary }]}
+                      suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
+                    />
+                    <Text style={styles.sumSavedChip}>
+                      ₹{periodStats.savedInr.toLocaleString("en-IN")} {copy.cockpit.savedWord}
+                    </Text>
+                  </>
+                )}
+              </View>
+
+              <View style={styles.summaryDivider} />
+
+              <View style={styles.summaryCol}>
+                <View style={styles.sumLabelRow}>
+                  <View style={[styles.sumDot, { backgroundColor: "#0D9488" }]} />
+                  <Text
+                    style={[styles.sumLabel, { color: palette.textMuted }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.82}
+                  >
+                    {mode === "year" ? hc.monthlyAvg : hc.dailyAvg}
+                  </Text>
+                </View>
+                {isHydrating ? (
+                  <SkeletonBox width={64} height={20} borderRadius={6} />
+                ) : (
+                  <RollingNumber
+                    value={
+                      periodStats.avgKwh >= 100
+                        ? String(Math.round(periodStats.avgKwh))
+                        : periodStats.avgKwh.toFixed(1)
+                    }
+                    suffix=" kWh"
+                    style={[styles.sumVal, { color: palette.textPrimary }]}
+                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
+                  />
+                )}
+              </View>
+
+              <View style={styles.summaryDivider} />
+
+              <View style={styles.summaryCol}>
+                <View style={styles.sumLabelRow}>
+                  <View style={[styles.sumDot, { backgroundColor: "#F59E0B" }]} />
+                  <Text
+                    style={[styles.sumLabel, { color: palette.textMuted }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.82}
+                  >
+                    {mode === "year" ? hc.bestMonth : hc.bestDay}
+                  </Text>
+                </View>
+                {isHydrating ? (
+                  <SkeletonBox width={66} height={20} borderRadius={6} />
+                ) : (
+                  <>
+                    <RollingNumber
+                      value={
+                        periodStats.best
+                          ? periodStats.best.value >= 100
+                            ? String(Math.round(periodStats.best.value))
+                            : periodStats.best.value.toFixed(1)
+                          : "0"
+                      }
+                      suffix=" kWh"
+                      style={[styles.sumVal, { color: palette.textPrimary }]}
+                      suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
+                    />
+                    {periodStats.best ? (
+                      <Text style={styles.bestLabelText} numberOfLines={1}>
+                        {periodStats.best.subLabel}
+                      </Text>
+                    ) : null}
+                  </>
+                )}
+              </View>
+            </View>
+
+            {/* Fleet Overall Totals */}
+            <View style={[styles.summaryCard, { marginTop: 10 }]}>
               <View style={styles.summaryCol}>
                 <Text
-                  style={[styles.sumLabel, { color: palette.textMuted }]}
+                  style={[styles.sumLabel, { color: palette.textMuted, marginBottom: 4 }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.82}
@@ -1150,9 +1398,10 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   />
                 )}
               </View>
+              <View style={styles.summaryDivider} />
               <View style={styles.summaryCol}>
                 <Text
-                  style={[styles.sumLabel, { color: palette.textMuted }]}
+                  style={[styles.sumLabel, { color: palette.textMuted, marginBottom: 4 }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.82}
@@ -1170,9 +1419,10 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   />
                 )}
               </View>
+              <View style={styles.summaryDivider} />
               <View style={styles.summaryCol}>
                 <Text
-                  style={[styles.sumLabel, { color: palette.textMuted }]}
+                  style={[styles.sumLabel, { color: palette.textMuted, marginBottom: 4 }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.82}
@@ -1320,13 +1570,16 @@ const styles = StyleSheet.create({
   },
   dateTitle: { fontSize: 15, fontWeight: "600", letterSpacing: -0.2 },
   chartSurface: {
+    backgroundColor: "#FFFFFF",
     borderRadius: 24,
     borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.07)",
     paddingTop: 16,
     paddingBottom: 12,
     overflow: "hidden",
+    shadowColor: "#0F172A",
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.04,
+    shadowOpacity: 0.05,
     shadowRadius: 16,
     elevation: 2,
   },
@@ -1378,60 +1631,208 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "700",
   },
-  summaryStrip: {
+  summaryCard: {
+    marginTop: 12,
     flexDirection: "row",
-    justifyContent: "space-between",
-    paddingVertical: 18,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    paddingVertical: 15,
+    paddingHorizontal: 8,
+    borderRadius: 22,
+    backgroundColor: "#FFFFFF",
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.07)",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.04,
+    shadowRadius: 14,
+    elevation: 2,
   },
-  summaryCol: { flex: 1 },
-  sumLabel: { fontSize: 10, fontWeight: "700", letterSpacing: 0.5, marginBottom: 4 },
-  sumVal: { fontSize: 18, fontWeight: "700", letterSpacing: -0.4 },
-  sumUnit: { fontSize: 11.5, fontWeight: "600" },
+  summaryCol: {
+    flex: 1,
+    paddingHorizontal: 8,
+  },
+  summaryDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 44,
+    backgroundColor: "#E2E8F0",
+  },
+  sumLabelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    marginBottom: 5,
+  },
+  sumDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  sumLabel: { fontSize: 9.5, fontWeight: "700", letterSpacing: 0.4, flexShrink: 1 },
+  sumVal: { fontSize: 17.5, fontWeight: "800", letterSpacing: -0.4 },
+  sumUnit: { fontSize: 11, fontWeight: "600" },
+  sumSavedChip: {
+    marginTop: 4,
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#059669",
+  },
+  bestLabelText: {
+    marginTop: 4,
+    fontSize: 10.5,
+    fontWeight: "600",
+    color: "#D97706",
+  },
   barHeaderRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 16,
-    marginBottom: 16,
+    marginBottom: 14,
   },
-  barHeaderTitle: { fontSize: 14, fontWeight: "700" },
-  barInspectText: { fontSize: 12.5, fontWeight: "700" },
+  barHeaderTitle: { fontSize: 15, fontWeight: "700", letterSpacing: -0.2 },
+  barHeaderSub: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    color: "#059669",
+    marginTop: 2,
+  },
+  selectedBarChip: {
+    backgroundColor: "#FFFBEB",
+    borderWidth: 1,
+    borderColor: "#FDE68A",
+    borderRadius: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  barInspectText: { fontSize: 11.5, fontWeight: "700", color: "#B45309" },
+  barStageRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    paddingLeft: 12,
+    paddingRight: 10,
+  },
+  barYAxis: {
+    width: 28,
+    height: 132,
+    marginBottom: 22,
+    justifyContent: "space-between",
+    alignItems: "flex-end",
+    paddingRight: 6,
+  },
+  barYAxisText: {
+    fontSize: 9.5,
+    fontWeight: "600",
+    color: "#94A3B8",
+  },
+  barPlotArea: {
+    flex: 1,
+    position: "relative",
+  },
+  barGridLayer: {
+    position: "absolute",
+    left: 4,
+    right: 6,
+    bottom: 22,
+    height: 132,
+    justifyContent: "space-between",
+    zIndex: 0,
+  },
+  barGridLine: {
+    width: "100%",
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: "rgba(15, 23, 42, 0.08)",
+  },
+  barGridBase: {
+    height: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.14)",
+  },
+  avgGuideLine: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    borderBottomWidth: 1,
+    borderStyle: "dashed",
+    borderColor: "rgba(5, 150, 105, 0.40)",
+  },
   barsFit: {
     flexDirection: "row",
     alignItems: "flex-end",
     justifyContent: "space-between",
-    paddingHorizontal: 14,
+    paddingHorizontal: 4,
     width: "100%",
-    height: 165,
+    height: 174,
   },
   barsScroll: {
     flexDirection: "row",
     alignItems: "flex-end",
-    paddingHorizontal: 14,
-    height: 165,
+    paddingHorizontal: 4,
+    height: 174,
   },
   barCol: {
     flex: 1,
     alignItems: "center",
     justifyContent: "flex-end",
-    marginHorizontal: 2,
+    marginHorizontal: 1.5,
   },
-  barTopVal: { fontSize: 9.5, fontWeight: "600", marginBottom: 4 },
+  barTopSlot: {
+    height: 18,
+    justifyContent: "flex-end",
+    alignItems: "center",
+    marginBottom: 2,
+  },
+  barTopVal: { fontSize: 9.5, fontWeight: "700", color: "#64748B" },
+  barTopValSelected: { color: "#D97706", fontWeight: "800" },
+  barTopValBest: { color: "#059669", fontWeight: "800" },
   barTrack: {
-    width: 14,
-    height: 120,
-    borderRadius: 7,
+    height: 132,
+    backgroundColor: "rgba(15, 23, 42, 0.045)",
     justifyContent: "flex-end",
     overflow: "hidden",
   },
   barFill: {
     width: "100%",
-    borderRadius: 7,
   },
-  barLabel: { fontSize: 10, fontWeight: "600", marginTop: 6 },
+  barLabel: { fontSize: 10, fontWeight: "600", color: "#64748B", marginTop: 6 },
+  barLabelSelected: { color: "#0F172A", fontWeight: "800" },
+  barFooterRow: {
+    marginTop: 12,
+    paddingTop: 10,
+    paddingHorizontal: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "rgba(15, 23, 42, 0.07)",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  barLegendGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  barLegendItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  legendDot: {
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 3.5,
+  },
+  barLegendText: {
+    fontSize: 10.5,
+    fontWeight: "600",
+    color: "#64748B",
+  },
+  barHintText: {
+    fontSize: 10.5,
+    fontWeight: "500",
+    color: "#94A3B8",
+  },
   attributionBlock: {
-    paddingVertical: 16,
+    paddingTop: 16,
   },
   attribHeader: {
     flexDirection: "row",
@@ -1446,10 +1847,17 @@ const styles = StyleSheet.create({
   },
   attribCell: {
     flex: 1,
-    borderRadius: 15,
+    borderRadius: 18,
+    backgroundColor: "#FFFFFF",
     borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 10,
+    borderColor: "rgba(15, 23, 42, 0.07)",
+    paddingHorizontal: 11,
+    paddingVertical: 12,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.035,
+    shadowRadius: 10,
+    elevation: 1,
   },
   attribTitle: {
     fontSize: 11,

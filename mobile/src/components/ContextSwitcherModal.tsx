@@ -96,7 +96,7 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
                 style={styles.addBtn}
                 onPress={() => {
                   onClose();
-                  onAddAccount();
+                  setTimeout(() => onAddAccount(), 110);
                 }}
               >
                 <Plus size={16} color="#FFFFFF" />
@@ -113,7 +113,7 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(17, 24, 39, 0.35)",
+    backgroundColor: "rgba(15, 23, 42, 0.36)",
     justifyContent: "flex-end",
   },
   sheetClip: {
@@ -121,9 +121,9 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 30,
     overflow: "hidden",
     backgroundColor:
-      Platform.OS === "ios" ? "rgba(246, 246, 244, 0.88)" : "rgba(246, 246, 244, 0.96)",
+      Platform.OS === "ios" ? "rgba(248, 250, 252, 0.90)" : "#F8FAFC",
     borderTopWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.96)",
+    borderColor: "#FFFFFF",
   },
   sheetBlur: {
     paddingHorizontal: 20,

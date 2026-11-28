@@ -40,7 +40,14 @@ async function authenticateAndUpsertAccount({
     passwordHash
   )}`;
 
-  const result = await queuedForwardToWaaree("POST", "/c/v0/user/login", postData, "");
+  const result = await queuedForwardToWaaree(
+    "POST",
+    "/c/v0/user/login",
+    postData,
+    "",
+    "en",
+    { priority: "high" }
+  );
   let accObj = null;
   if (result.data && result.data.errno === 0 && result.data.result && result.data.result.token) {
     const token = result.data.result.token;
@@ -51,8 +58,14 @@ async function authenticateAndUpsertAccount({
       } catch {}
     }
 
-    await sleep(350);
-    const dropRes = await queuedForwardToWaaree("GET", "/generic/v0/plant/droplist", null, token);
+    const dropRes = await queuedForwardToWaaree(
+      "GET",
+      "/generic/v0/plant/droplist",
+      null,
+      token,
+      "en",
+      { priority: "high" }
+    );
     let plants = [];
     if (dropRes.data && dropRes.data.result) {
       plants = Array.isArray(dropRes.data.result)

@@ -54,109 +54,126 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
       }
     }, [username, password, onLinked, onClose]);
 
+    const handleClose = useCallback(() => {
+      if (!loading) {
+        setError(null);
+        onClose();
+      }
+    }, [loading, onClose]);
+
+    const formContent = (
+      <>
+        <View style={styles.grabber} />
+        <View style={styles.headerRow}>
+          <View style={{ flex: 1, marginRight: 10 }}>
+            <Text style={styles.title}>{mc.linkModalTitle}</Text>
+            <Text style={styles.subtitle}>{mc.linkModalSub}</Text>
+          </View>
+          <SpringPressable onPress={handleClose} style={styles.closeBtn}>
+            <X size={18} color="#374151" />
+          </SpringPressable>
+        </View>
+
+        {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+        <View style={styles.groupedBox}>
+          <View style={styles.insetRow}>
+            <Text style={styles.insetLabel}>{mc.accLabel}</Text>
+            <TextInput
+              style={styles.input}
+              placeholder={mc.accPh}
+              placeholderTextColor="#9CA3AF"
+              cursorColor="#059669"
+              selectionColor="rgba(5, 150, 105, 0.22)"
+              value={username}
+              onChangeText={setUsername}
+              autoComplete="off"
+              importantForAutofill="no"
+              textContentType="none"
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="next"
+            />
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.insetRow}>
+            <Text style={styles.insetLabel}>{mc.passLabel}</Text>
+            <View style={styles.passInputBox}>
+              {!showPass && password.length > 0 && (
+                <Text style={styles.maskedOverlay} numberOfLines={1} pointerEvents="none">
+                  {"*".repeat(password.length)}
+                </Text>
+              )}
+              <TextInput
+                style={[
+                  styles.passInput,
+                  { color: showPass || password.length === 0 ? "#111827" : "transparent" },
+                ]}
+                placeholder={mc.passPh}
+                placeholderTextColor="#9CA3AF"
+                cursorColor="#059669"
+                selectionColor="rgba(5, 150, 105, 0.22)"
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry={false}
+                autoComplete="off"
+                importantForAutofill="no"
+                textContentType="none"
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="done"
+                onSubmitEditing={handleSubmit}
+              />
+            </View>
+            <TouchableOpacity onPress={() => setShowPass((v) => !v)} hitSlop={8}>
+              {showPass ? (
+                <EyeOff size={18} color="#6B7280" />
+              ) : (
+                <Eye size={18} color="#6B7280" />
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <SpringPressable
+          onPress={handleSubmit}
+          disabled={loading}
+          haptic="medium"
+          style={styles.btnShadow}
+        >
+          <LinearGradient
+            colors={["#111827", "#064E3B"]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={styles.submitBtn}
+          >
+            {loading ? (
+              <ActivityIndicator color="#FFFFFF" />
+            ) : (
+              <Text style={styles.submitText}>{mc.linkSubmit}</Text>
+            )}
+          </LinearGradient>
+        </SpringPressable>
+      </>
+    );
+
     return (
-      <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose}>
         <KeyboardAvoidingView
           style={styles.backdrop}
           behavior={Platform.OS === "ios" ? "padding" : "height"}
         >
           <View style={styles.sheetClip}>
-            <BlurView
-              intensity={85}
-              tint="light"
-              experimentalBlurMethod="dimezisBlurView"
-              style={styles.sheetBlur}
-            >
-              <View style={styles.grabber} />
-              <View style={styles.headerRow}>
-                <View style={{ flex: 1, marginRight: 10 }}>
-                  <Text style={styles.title}>{mc.linkModalTitle}</Text>
-                  <Text style={styles.subtitle}>{mc.linkModalSub}</Text>
-                </View>
-                <SpringPressable onPress={onClose} style={styles.closeBtn}>
-                  <X size={18} color="#374151" />
-                </SpringPressable>
-              </View>
-
-              {error ? <Text style={styles.errorText}>{error}</Text> : null}
-
-              <View style={styles.groupedBox}>
-                <View style={styles.insetRow}>
-                  <Text style={styles.insetLabel}>{mc.accLabel}</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder={mc.accPh}
-                    placeholderTextColor="#9CA3AF"
-                    value={username}
-                    onChangeText={setUsername}
-                    autoComplete="off"
-                    importantForAutofill="no"
-                    textContentType="none"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
-                </View>
-
-                <View style={styles.divider} />
-
-                <View style={styles.insetRow}>
-                  <Text style={styles.insetLabel}>{mc.passLabel}</Text>
-                  <View style={styles.passInputBox}>
-                    {!showPass && password.length > 0 && (
-                      <Text style={styles.maskedOverlay} numberOfLines={1} pointerEvents="none">
-                        {"*".repeat(password.length)}
-                      </Text>
-                    )}
-                    <TextInput
-                      style={[
-                        styles.passInput,
-                        { color: showPass || password.length === 0 ? "#111827" : "transparent" },
-                      ]}
-                      placeholder={mc.passPh}
-                      placeholderTextColor="#9CA3AF"
-                      cursorColor="#111827"
-                      selectionColor="rgba(17, 24, 39, 0.22)"
-                      value={password}
-                      onChangeText={setPassword}
-                      secureTextEntry={false}
-                      autoComplete="off"
-                      importantForAutofill="no"
-                      textContentType="none"
-                      spellCheck={false}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                  </View>
-                  <TouchableOpacity onPress={() => setShowPass((v) => !v)} hitSlop={8}>
-                    {showPass ? (
-                      <EyeOff size={18} color="#6B7280" />
-                    ) : (
-                      <Eye size={18} color="#6B7280" />
-                    )}
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              <SpringPressable
-                onPress={handleSubmit}
-                disabled={loading}
-                haptic="medium"
-                style={styles.btnShadow}
-              >
-                <LinearGradient
-                  colors={["#111827", "#1F2937"]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 0 }}
-                  style={styles.submitBtn}
-                >
-                  {loading ? (
-                    <ActivityIndicator color="#FFFFFF" />
-                  ) : (
-                    <Text style={styles.submitText}>{mc.linkSubmit}</Text>
-                  )}
-                </LinearGradient>
-              </SpringPressable>
-            </BlurView>
+            {Platform.OS === "ios" ? (
+              <BlurView intensity={85} tint="light" style={styles.sheetBlur}>
+                {formContent}
+              </BlurView>
+            ) : (
+              <View style={styles.sheetBlur}>{formContent}</View>
+            )}
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -167,7 +184,7 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: "rgba(17, 24, 39, 0.35)",
+    backgroundColor: "rgba(15, 23, 42, 0.36)",
     justifyContent: "flex-end",
   },
   sheetClip: {
@@ -175,9 +192,9 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 30,
     overflow: "hidden",
     backgroundColor:
-      Platform.OS === "ios" ? "rgba(246, 246, 244, 0.88)" : "rgba(246, 246, 244, 0.96)",
+      Platform.OS === "ios" ? "rgba(248, 250, 252, 0.90)" : "#F8FAFC",
     borderTopWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.96)",
+    borderColor: "#FFFFFF",
   },
   sheetBlur: {
     paddingHorizontal: 22,

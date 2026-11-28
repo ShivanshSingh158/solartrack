@@ -18,6 +18,7 @@ interface SpringPressableProps {
   scaleTo?: number;
   haptic?: "none" | "light" | "medium" | "success";
   style?: StyleProp<ViewStyle>;
+  containerStyle?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }
 
@@ -32,10 +33,19 @@ export const SpringPressable: React.FC<SpringPressableProps> = React.memo(
     scaleTo = 0.968,
     haptic = "light",
     style,
+    containerStyle,
     children,
   }) => {
     const scale = useRef(new Animated.Value(1)).current;
     const opacity = useRef(new Animated.Value(1)).current;
+    const flatStyle = StyleSheet.flatten(style) || {};
+    const pressableFlexStyle: ViewStyle = {
+      ...(flatStyle.flex !== undefined ? { flex: flatStyle.flex } : null),
+      ...(flatStyle.flexGrow !== undefined ? { flexGrow: flatStyle.flexGrow } : null),
+      ...(flatStyle.flexShrink !== undefined ? { flexShrink: flatStyle.flexShrink } : null),
+      ...(flatStyle.flexBasis !== undefined ? { flexBasis: flatStyle.flexBasis } : null),
+      ...(flatStyle.alignSelf !== undefined ? { alignSelf: flatStyle.alignSelf } : null),
+    };
 
     const handlePressIn = useCallback(() => {
       if (disabled) return;
@@ -82,6 +92,7 @@ export const SpringPressable: React.FC<SpringPressableProps> = React.memo(
         onPressOut={handlePressOut}
         onPress={handlePress}
         disabled={disabled}
+        style={[pressableFlexStyle, containerStyle]}
       >
         <Animated.View style={[style, { transform: [{ scale }], opacity }]}>
           {children}

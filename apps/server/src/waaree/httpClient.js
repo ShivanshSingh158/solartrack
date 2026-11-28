@@ -132,6 +132,10 @@ async function forwardToWaaree(method, apiPath, postData, token = "", lang = "en
       });
     });
 
+    req.setTimeout(10000, () => {
+      req.destroy(new Error(`Upstream timeout on ${apiPath}`));
+    });
+
     req.on("error", (err) => {
       console.error(`[Waaree Proxy] Error on ${apiPath}:`, err.message);
       reject(err);
@@ -147,107 +151,115 @@ async function forwardToWaaree(method, apiPath, postData, token = "", lang = "en
 let lastOutboundTime = 0;
 let requestDispatchQueue = Promise.resolve();
 
-/**
- * Serialize outbound Waaree requests with >=400ms stagger, automatic backoff on
- * rate limit/5xx errors, and last-known response fallback on cooldown/network loss.
- * @param {string} method
- * @param {string} apiPath
- * @param {string|object|null} postData
- * @param {string} [token=""]
- * @param {string} [lang="en"]
- * @returns {Promise<{status: number, data?: object, raw?: string}>}
- */
-function queuedForwardToWaaree(method, apiPath, postData, token = "", lang = "en") {
-  const cacheKey = `${method}:${apiPath}:${
-    typeof postData === "object" ? JSON.stringify(postData) : postData || ""
-  }`;
-
-  requestDispatchQueue = requestDispatchQueue.then(async () => {
-    if (isBackoffActive()) {
-      const remainingSec = getBackoffRemainingSec();
-      const reason = getBackoffReason();
-      const fallback = getLastKnown(cacheKey);
-      if (fallback) {
-        console.log(
-          `[Auto-Backoff] Serving last-known cached data for ${apiPath} (${remainingSec}s remaining in cooldown)`
-        );
-        return {
-          status: 200,
-          data: {
-            ...fallback.data,
-            cached: true,
-            fallback: true,
-            inBackoff: true,
-            backoffRemainingSec: remainingSec,
-            backoffReason: reason,
-          },
-        };
-      }
+async function executeWaareeForward(method, apiPath, postData, token = "", lang = "en", cacheKey) {
+  if (isBackoffActive()) {
+    const remainingSec = getBackoffRemainingSec();
+    const reason = getBackoffReason();
+    const fallback = getLastKnown(cacheKey);
+    if (fallback) {
+      console.log(
+        `[Auto-Backoff] Serving last-known cached data for ${apiPath} (${remainingSec}s remaining in cooldown)`
+      );
       return {
-        status: 429,
+        status: 200,
         data: {
-          errno: 429,
-          error: `Auto-backoff active: ${reason}. Cooldown remaining: ${remainingSec}s`,
+          ...fallback.data,
+          cached: true,
+          fallback: true,
           inBackoff: true,
           backoffRemainingSec: remainingSec,
           backoffReason: reason,
         },
       };
     }
+    return {
+      status: 429,
+      data: {
+        errno: 429,
+        error: `Auto-backoff active: ${reason}. Cooldown remaining: ${remainingSec}s`,
+        inBackoff: true,
+        backoffRemainingSec: remainingSec,
+        backoffReason: reason,
+      },
+    };
+  }
 
+  try {
+    const result = await forwardToWaaree(method, apiPath, postData, token, lang);
+
+    if (result.data && (result.data.errno === 0 || result.status === 200)) {
+      saveLastKnown(cacheKey, result.data);
+    }
+
+    if (isTokenExpiredResponse(result.status, result.data)) {
+      console.warn(`[Token Expired] Waaree returned 401/41808/41809 for ${apiPath}.`);
+    }
+
+    if (
+      result.status === 429 ||
+      (result.data && (result.data.errno === 429 || result.data.errno === 4029))
+    ) {
+      triggerAutoBackoff(
+        10,
+        `Upstream Rate Limit Exceeded (HTTP ${result.status} / errno ${result.data?.errno})`
+      );
+    } else if (result.status >= 500) {
+      triggerAutoBackoff(5, `Upstream Cloud Server Error (HTTP ${result.status})`);
+    }
+
+    return result;
+  } catch (err) {
+    const fallback = getLastKnown(cacheKey);
+    if (fallback) {
+      return {
+        status: 200,
+        data: {
+          ...fallback.data,
+          cached: true,
+          fallback: true,
+          networkError: err.message,
+        },
+      };
+    }
+    return {
+      status: 503,
+      data: {
+        errno: -3008,
+        error: `Network unreachable: ${err.message}`,
+        networkError: err.message,
+      },
+    };
+  }
+}
+
+/**
+ * Serialize background outbound Waaree requests with >=400ms stagger, while
+ * allowing `{ priority: "high" }` interactive auth calls to run immediately without queue delay.
+ * @param {string} method
+ * @param {string} apiPath
+ * @param {string|object|null} postData
+ * @param {string} [token=""]
+ * @param {string} [lang="en"]
+ * @param {{ priority?: "high" | "normal" }} [options]
+ * @returns {Promise<{status: number, data?: object, raw?: string}>}
+ */
+function queuedForwardToWaaree(method, apiPath, postData, token = "", lang = "en", options = {}) {
+  const cacheKey = `${method}:${apiPath}:${
+    typeof postData === "object" ? JSON.stringify(postData) : postData || ""
+  }`;
+
+  if (options?.priority === "high") {
+    return executeWaareeForward(method, apiPath, postData, token, lang, cacheKey);
+  }
+
+  requestDispatchQueue = requestDispatchQueue.then(async () => {
     const now = Date.now();
     const elapsed = now - lastOutboundTime;
     if (elapsed < MIN_REQUEST_INTERVAL_MS) {
       await sleep(MIN_REQUEST_INTERVAL_MS - elapsed);
     }
     lastOutboundTime = Date.now();
-
-    try {
-      const result = await forwardToWaaree(method, apiPath, postData, token, lang);
-
-      if (result.data && (result.data.errno === 0 || result.status === 200)) {
-        saveLastKnown(cacheKey, result.data);
-      }
-
-      if (isTokenExpiredResponse(result.status, result.data)) {
-        console.warn(`[Token Expired] Waaree returned 401/41808/41809 for ${apiPath}.`);
-      }
-
-      if (
-        result.status === 429 ||
-        (result.data && (result.data.errno === 429 || result.data.errno === 4029))
-      ) {
-        triggerAutoBackoff(
-          10,
-          `Upstream Rate Limit Exceeded (HTTP ${result.status} / errno ${result.data?.errno})`
-        );
-      } else if (result.status >= 500) {
-        triggerAutoBackoff(5, `Upstream Cloud Server Error (HTTP ${result.status})`);
-      }
-
-      return result;
-    } catch (err) {
-      const fallback = getLastKnown(cacheKey);
-      if (fallback) {
-        return {
-          status: 200,
-          data: {
-            ...fallback.data,
-            cached: true,
-            fallback: true,
-            networkError: err.message,
-          },
-        };
-      }
-      return {
-        status: 503,
-        data: {
-          errno: -3008,
-          error: `Network unreachable: ${err.message}`,
-          networkError: err.message,
-        },
-      };
-    }
+    return executeWaareeForward(method, apiPath, postData, token, lang, cacheKey);
   });
 
   return requestDispatchQueue;

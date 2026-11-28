@@ -262,11 +262,11 @@ export const SKY_STAGE_THEMES: Record<EffectiveAtmosphereMode, SkyStageThemeSpec
 
 const APPLE_SOLAR_LIGHT_BASE = {
   isDark: false,
-  glassBg: "rgba(255, 255, 255, 0.78)",
-  glassBorderTop: "rgba(255, 255, 255, 0.96)",
-  glassBorderBottom: "rgba(17, 24, 39, 0.08)",
-  surfaceSubtle: "rgba(241, 242, 239, 0.90)",
-  hairline: "rgba(17, 24, 39, 0.08)",
+  glassBg: "#FFFFFF",
+  glassBorderTop: "rgba(255, 255, 255, 0.98)",
+  glassBorderBottom: "rgba(15, 23, 42, 0.08)",
+  surfaceSubtle: "rgba(241, 245, 249, 0.92)",
+  hairline: "rgba(15, 23, 42, 0.07)",
   textPrimary: "#111827",
   textSecondary: "#4B5563",
   textMuted: "#6B7280",

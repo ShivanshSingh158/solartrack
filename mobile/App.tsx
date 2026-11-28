@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } from "react";
+import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { Animated, StyleSheet, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
@@ -18,18 +18,13 @@ import { HistoryScreen } from "./src/screens/HistoryScreen";
 import { DiagnosticsScreen } from "./src/screens/DiagnosticsScreen";
 import { SavingsScreen } from "./src/screens/SavingsScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
+import { ContextSwitcherModal } from "./src/components/ContextSwitcherModal";
+import { LinkAccountModal } from "./src/components/LinkAccountModal";
 import { FloatingPillTabBar, TabId, TabItemDef } from "./src/components/FloatingPillTabBar";
 import { getAtmospherePalette } from "./src/theme/solarTheme";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 SystemUI.setBackgroundColorAsync("#F6F6F3").catch(() => {});
-
-const ContextSwitcherModal = React.lazy(() =>
-  import("./src/components/ContextSwitcherModal").then((m) => ({ default: m.ContextSwitcherModal }))
-);
-const LinkAccountModal = React.lazy(() =>
-  import("./src/components/LinkAccountModal").then((m) => ({ default: m.LinkAccountModal }))
-);
 
 const TAB_ICONS: Array<{ id: TabId; Icon: TabItemDef["Icon"] }> = [
   { id: "cockpit", Icon: Sun },
@@ -126,28 +121,20 @@ const MainShell: React.FC = React.memo(() => {
         isDark={palette.isDark}
       />
 
-      {switcherOpen && (
-        <Suspense fallback={null}>
-          <ContextSwitcherModal
-            visible={switcherOpen}
-            plants={user.plants || []}
-            activeContext={activeContext}
-            onSelect={setActiveContext}
-            onAddAccount={() => setLinkOpen(true)}
-            onClose={() => setSwitcherOpen(false)}
-          />
-        </Suspense>
-      )}
+      <ContextSwitcherModal
+        visible={switcherOpen}
+        plants={user.plants || []}
+        activeContext={activeContext}
+        onSelect={setActiveContext}
+        onAddAccount={() => setLinkOpen(true)}
+        onClose={() => setSwitcherOpen(false)}
+      />
 
-      {linkOpen && (
-        <Suspense fallback={null}>
-          <LinkAccountModal
-            visible={linkOpen}
-            onClose={() => setLinkOpen(false)}
-            onLinked={updateUserProfile}
-          />
-        </Suspense>
-      )}
+      <LinkAccountModal
+        visible={linkOpen}
+        onClose={() => setLinkOpen(false)}
+        onLinked={updateUserProfile}
+      />
     </View>
   );
 });
