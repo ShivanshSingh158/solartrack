@@ -161,7 +161,7 @@ before(async () => {
   const prevMonthNum = istNow.month === 1 ? 12 : istNow.month - 1;
   const prevMonthYear = istNow.month === 1 ? istNow.year - 1 : istNow.year;
 
-  const [liveSyncRes, intelRes, weatherRes, realAllRes, monthHistRes, prevMonthHistRes, yearHistRes] = await Promise.all([
+  const [liveSyncRes, intelRes, weatherRes, realAllRes, monthHistRes, prevMonthHistRes, yearHistRes, nov25DcRes] = await Promise.all([
     fetchJsonSafe(`${WEB_BASE}/api/live/sync?stationID=${encodeURIComponent(stationId)}`),
     fetchJsonSafe(`${WEB_BASE}/api/solar-intelligence?stationID=${encodeURIComponent(stationId)}`),
     fetchJsonSafe(`${WEB_BASE}/api/weather/solar`),
@@ -196,6 +196,7 @@ before(async () => {
         variables: ["generation"],
       }),
     }),
+    fetchJsonSafe(`${WEB_BASE}/api/day-comparison?stationID=${encodeURIComponent(stationId)}&date=2026-11-25`),
   ]);
 
   // Fallback to local caches if live Render API is unreachable
@@ -265,6 +266,7 @@ before(async () => {
     intelligenceReport,
     realElectrical,
     alarms,
+    nov25Dc: nov25DcRes,
   };
 
   // Build exact Website CanonicalSolarSnapshot (mirrors apps/web/src/app/hooks/useLiveTelemetry.ts)
@@ -323,7 +325,13 @@ before(async () => {
       2
     )
   );
-  fs.writeFileSync(path.join(tempDataDir, "cache", "weather_history_cache.json"), JSON.stringify(localWeatherHist, null, 2));
+  const latKey = Number(settings?.plantLocation?.lat ?? 26.4499).toFixed(4);
+  const lonKey = Number(settings?.plantLocation?.lon ?? 80.3319).toFixed(4);
+  const seededWeatherHist = { ...localWeatherHist };
+  if (nov25DcRes?.weather) {
+    seededWeatherHist[`${latKey}_${lonKey}_2026-11-25`] = nov25DcRes.weather;
+  }
+  fs.writeFileSync(path.join(tempDataDir, "cache", "weather_history_cache.json"), JSON.stringify(seededWeatherHist, null, 2));
 
   process.env.SOLAR_DATA_DIR = tempDataDir;
 
@@ -556,6 +564,35 @@ test("Tab 2 (Generation History: Day, Yesterday, 7 Days, Month, Year) matches We
   const webYestModelKwh = +yestModel.targetDailyModelKwh.toFixed(1);
   recordComparison("2-History-Yesterday", "actualKwh", +webSnapshot.yesterday.displayKwh.toFixed(1), histYesterday.daySummary.actualKwh, { tolerance: 0.2 });
   recordComparison("2-History-Yesterday", "expectedKwh", webYestModelKwh, histYesterday.daySummary.expectedKwh, { tolerance: 0.3 });
+
+  // Shaded past-day parity check (2026-11-25 against Website /api/day-comparison)
+  if (webState.nov25Dc?.weather) {
+    const hist25 = await fetchMobile(`/api/app/v2/history?context=${encodeURIComponent(stationId)}&mode=day&date=2026-11-25`);
+    const led25 = dailyLedger.find((d) => d.ymd === "2026-11-25");
+    const m25 = buildPhysicsModelForDate({
+      ymd: "2026-11-25",
+      todayYmd: webState.istNow.ymd,
+      lat: webSnapshot.config.lat,
+      lon: webSnapshot.config.lon,
+      capacityKwp: webSnapshot.config.dcCapacityKwp,
+      ...webSnapshot.config.physicsOverrides,
+      canonicalTodayModel: webSnapshot.todayPhysics.model,
+      weatherData: webState.weatherData,
+      histWeather: webState.nov25Dc.weather,
+      surfaceLossPct: Number(led25?.particleSurfaceLossPct ?? webSnapshot.soiling.surfaceLossPct ?? 0),
+    });
+    const pt0800 = (hist25.hourlyCurve || []).find((p) => p.minute === 480);
+    const pt1200 = (hist25.hourlyCurve || []).find((p) => p.minute === 720);
+    const pt1600 = (hist25.hourlyCurve || []).find((p) => p.minute === 960);
+    const webActual25 = Number(webState.nov25Dc?.waaree?.eepromKwh ?? led25?.realKwh ?? 10.6);
+    const webScore25 = Math.round((webActual25 / m25.targetDailyModelKwh) * 100);
+    assert.ok(recordComparison("2-History-Nov25", "actualKwh", +webActual25.toFixed(1), hist25.daySummary.actualKwh, { tolerance: 0.1 }));
+    assert.ok(recordComparison("2-History-Nov25", "expectedKwh", +m25.targetDailyModelKwh.toFixed(1), hist25.daySummary.expectedKwh, { tolerance: 0.1 }));
+    assert.ok(recordComparison("2-History-Nov25", "matchPct (DAY SCORE)", webScore25, hist25.daySummary.matchPct, { tolerance: 1 }));
+    if (pt0800) assert.ok(recordComparison("2-History-Nov25", "expectedKw@08:00", +m25.lookupAtMinute(480).kw.toFixed(2), pt0800.expectedKw, { tolerance: 0.02 }));
+    if (pt1200) assert.ok(recordComparison("2-History-Nov25", "expectedKw@12:00", +m25.lookupAtMinute(720).kw.toFixed(2), pt1200.expectedKw, { tolerance: 0.02 }));
+    if (pt1600) assert.ok(recordComparison("2-History-Nov25", "expectedKw@16:00", +m25.lookupAtMinute(960).kw.toFixed(2), pt1600.expectedKw, { tolerance: 0.02 }));
+  }
 
   // 7 Days parity (note Web PerformanceTab may show cloud vs buffered kWh)
   const webMonthMap = new Map(webState.monthDays.map((d) => [Number(d.index), Number(d.value) || 0]));

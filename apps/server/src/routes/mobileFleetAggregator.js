@@ -922,7 +922,25 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
           wxPromise = fetchOpenMeteoDay(lat, lon, selectedYmd, false, Number(tiltKey), azKey).catch(() => null);
           weatherByCoordCache.set(wxKey, wxPromise);
         }
-        const dayWeather = await wxPromise;
+        const rawDayWeather = await wxPromise;
+        const dayWeather =
+          rawDayWeather && ledgerRow
+            ? {
+                ...rawDayWeather,
+                hourlyAod:
+                  Array.isArray(rawDayWeather.hourlyAod) && rawDayWeather.hourlyAod.length >= 24
+                    ? rawDayWeather.hourlyAod
+                    : ledgerRow.aodAvg != null
+                    ? Array(24).fill(Number(ledgerRow.aodAvg))
+                    : rawDayWeather.hourlyAod || [],
+                hourlyPm10:
+                  Array.isArray(rawDayWeather.hourlyPm10) && rawDayWeather.hourlyPm10.length >= 24
+                    ? rawDayWeather.hourlyPm10
+                    : ledgerRow.pm10Avg != null
+                    ? Array(24).fill(Number(ledgerRow.pm10Avg))
+                    : rawDayWeather.hourlyPm10 || [],
+              }
+            : rawDayWeather;
 
         try {
           const model = buildPhysicsModelForDate({

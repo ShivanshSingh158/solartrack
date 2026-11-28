@@ -50,7 +50,7 @@ const STORAGE_KEYS = {
   USER: "@solartrack_user_profile_v2",
   BASE_URL: "@solartrack_base_url_v2",
   CONTEXT: "@solartrack_active_context_v2",
-  SWR_PREFIX: "@solartrack_swr_v2_",
+  SWR_PREFIX: "@solartrack_swr_v3_",
 };
 
 export interface LinkedPlantInfo {
@@ -560,7 +560,7 @@ function parseMinutesFrom12h(label: string, fallback: number): number {
   return h * 60 + min;
 }
 
-const SWR_TS_KEY = "solartrack_swr_ts_v1";
+const SWR_TS_KEY = "solartrack_swr_ts_v3";
 
 class SolarApiClient {
   private token: string | null = null;
@@ -714,6 +714,12 @@ class SolarApiClient {
   async preloadSwrCache(): Promise<void> {
     try {
       const allKeys = await AsyncStorage.getAllKeys();
+      const legacyKeys = allKeys.filter(
+        (k) => k.startsWith("@solartrack_swr_v2_") || k === "solartrack_swr_ts_v1"
+      );
+      if (legacyKeys.length > 0) {
+        AsyncStorage.multiRemove(legacyKeys).catch(() => {});
+      }
       const targetKeys = allKeys.filter((k) => k.startsWith(STORAGE_KEYS.SWR_PREFIX));
       const keysToFetch = Array.from(new Set([...targetKeys, SWR_TS_KEY]));
       if (keysToFetch.length === 0) return;
