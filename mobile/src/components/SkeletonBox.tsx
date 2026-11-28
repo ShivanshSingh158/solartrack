@@ -10,19 +10,25 @@ const ShimmerContext = createContext<ShimmerContextValue | null>(null);
 
 interface ShimmerHostProps {
   isDark?: boolean;
+  active?: boolean;
   children: React.ReactNode;
   style?: ViewStyle;
 }
 
 /**
  * Synchronized native-driver shimmer phase host (ZenFit pattern).
- * Shares a single Animated.loop clock across all child SkeletonBox placeholders.
+ * Shares a single Animated.loop clock across child SkeletonBox placeholders,
+ * and stops completely when active=false so hidden/hydrated tabs use zero GPU ticks.
  */
 export const ShimmerHost: React.FC<ShimmerHostProps> = React.memo(
-  ({ isDark = false, children, style }) => {
+  ({ isDark = false, active = true, children, style }) => {
     const opacity = useRef(new Animated.Value(isDark ? 0.35 : 0.45)).current;
 
     useEffect(() => {
+      if (!active) {
+        opacity.setValue(isDark ? 0.52 : 0.65);
+        return;
+      }
       const anim = Animated.loop(
         Animated.sequence([
           Animated.timing(opacity, {
@@ -41,7 +47,7 @@ export const ShimmerHost: React.FC<ShimmerHostProps> = React.memo(
       );
       anim.start();
       return () => anim.stop();
-    }, [isDark, opacity]);
+    }, [isDark, active, opacity]);
 
     const ctx = useMemo(() => ({ opacity, isDark }), [opacity, isDark]);
 

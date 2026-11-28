@@ -57,6 +57,7 @@ interface TachometerGaugeProps {
   weather?: OverviewWeatherHud | null;
   loading?: boolean;
   isPreview?: boolean;
+  active?: boolean;
 }
 
 const NIGHT_STARS = [
@@ -135,6 +136,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
     weather,
     loading = false,
     isPreview = false,
+    active = true,
   }) => {
     const mode: EffectiveAtmosphereMode = normalizeAtmosphereMode(
       atmosphereMode || (isNight ? "night" : palette.mode)
@@ -201,6 +203,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
     const lightningAnim = useRef(new Animated.Value(0)).current;
 
     useEffect(() => {
+      if (!active) return;
       const spin = Animated.loop(
         Animated.timing(rotateAnim, {
           toValue: 1,
@@ -311,6 +314,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
         bolt.stop();
       };
     }, [
+      active,
       isNightStage,
       isRainMode,
       isSnowMode,

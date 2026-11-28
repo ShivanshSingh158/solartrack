@@ -29,7 +29,7 @@ import { solarClient, HistoryCurvePoint, HistoryPayload } from "../api/solarClie
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useSolarApp } from "../context/SolarAppContext";
-import { AtmosphericBackground } from "../components/AtmosphericBackground";
+import { useIsTabActive } from "../context/TabActiveContext";
 import {
   AnimatedSubTabPane,
   AppleSegmentedControl,
@@ -264,11 +264,13 @@ interface CurveGeometry {
 const LiveSunBeacon = React.memo<{
   sun: SunBeaconInfo;
   dimmed: boolean;
-}>(({ sun, dimmed }) => {
+  active?: boolean;
+}>(({ sun, dimmed, active = true }) => {
   const pulseAnim = useRef(new Animated.Value(0)).current;
   const spinAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
+    if (!active) return;
     const pulseLoop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulseAnim, {
@@ -299,7 +301,7 @@ const LiveSunBeacon = React.memo<{
       pulseLoop.stop();
       spinLoop.stop();
     };
-  }, [pulseAnim, spinAnim]);
+  }, [active, pulseAnim, spinAnim]);
 
   const haloScale = pulseAnim.interpolate({
     inputRange: [0, 1],
@@ -886,6 +888,7 @@ const HistoryBarColumn = React.memo<{
 
 export const HistoryScreen: React.FC = React.memo(() => {
   const { user, activeContext, atmosphereMode, overview, dataVersion } = useSolarApp();
+  const isTabActive = useIsTabActive();
   const { lang, copy } = useAppLanguage();
   const hc = copy.history;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
@@ -939,11 +942,13 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const [nowMinuteOfDay, setNowMinuteOfDay] = useState<number>(() => todayParts.minuteOfDay);
 
   useEffect(() => {
+    if (!isTabActive) return;
+    setNowMinuteOfDay(getTodayIstParts().minuteOfDay);
     const id = setInterval(() => {
       setNowMinuteOfDay(getTodayIstParts().minuteOfDay);
     }, 30000);
     return () => clearInterval(id);
-  }, []);
+  }, [isTabActive]);
 
   const dataRef = useRef<HistoryPayload | null>(data);
   dataRef.current = data;
@@ -1476,38 +1481,37 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const sunsetAxis = `${hc.sunsetFallback} · ${data?.daySummary.sunsetLabel || "5:15 PM"}`;
 
   return (
-    <AtmosphericBackground mode={atmosphereMode}>
-      <ScrollView
-        style={styles.container}
-        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
-        }
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Clean Aligned Header */}
-        <View style={styles.headerRow}>
-          <View style={styles.headerTitleWrap}>
-            <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
-              {hc.title}
-            </Text>
-            <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
-              {overview?.meta.plantName || user.plantName || "Solar"} · {hc.subtitle}
-            </Text>
-          </View>
-          <LanguageSwitchPill compact />
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
+      }
+      showsVerticalScrollIndicator={false}
+    >
+      {/* Clean Aligned Header */}
+      <View style={styles.headerRow}>
+        <View style={styles.headerTitleWrap}>
+          <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
+            {hc.title}
+          </Text>
+          <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
+            {overview?.meta.plantName || user.plantName || "Solar"} · {hc.subtitle}
+          </Text>
         </View>
+        <LanguageSwitchPill compact />
+      </View>
 
-        <View style={styles.segWrap}>
-          <AppleSegmentedControl
-            options={modes}
-            selectedId={mode}
-            onSelect={handleSelectMode}
-            isDark={false}
-          />
-        </View>
+      <View style={styles.segWrap}>
+        <AppleSegmentedControl
+          options={modes}
+          selectedId={mode}
+          onSelect={handleSelectMode}
+          isDark={false}
+        />
+      </View>
 
-        <ShimmerHost isDark={false}>
+      <ShimmerHost isDark={false} active={isHydrating && isTabActive}>
           {/* TAB 1: DAY 5-MINUTE TELEMETRY */}
           <AnimatedSubTabPane visible={mode === "day"}>
             <View style={styles.dateStepper}>
@@ -1656,7 +1660,11 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     solarGoldColor="#F59E0B"
                   />
                   {curveGeometry.sunInfo ? (
-                    <LiveSunBeacon sun={curveGeometry.sunInfo} dimmed={isScrubbing} />
+                    <LiveSunBeacon
+                      sun={curveGeometry.sunInfo}
+                      dimmed={isScrubbing}
+                      active={isTabActive && !isScrubbing}
+                    />
                   ) : null}
                   <DayScrubOverlaySvg
                     chartW={chartW}
@@ -2151,8 +2159,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
           </AnimatedSubTabPane>
         </ShimmerHost>
       </ScrollView>
-    </AtmosphericBackground>
-  );
+    );
 });
 
 const styles = StyleSheet.create({

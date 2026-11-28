@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, startTransition } from "react";
 import { StyleSheet, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
@@ -12,12 +12,14 @@ import { registerSolarBackgroundTask } from "./src/services/backgroundSolarTask"
 import { solarClient, UserProfile } from "./src/api/solarClient";
 import { LanguageProvider, useAppLanguage } from "./src/context/LanguageContext";
 import { SolarAppProvider, useSolarApp } from "./src/context/SolarAppContext";
+import { TabActiveContext } from "./src/context/TabActiveContext";
 import { LoginScreen } from "./src/screens/LoginScreen";
 import { CockpitScreen } from "./src/screens/CockpitScreen";
 import { HistoryScreen } from "./src/screens/HistoryScreen";
 import { DiagnosticsScreen } from "./src/screens/DiagnosticsScreen";
 import { SavingsScreen } from "./src/screens/SavingsScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
+import { AtmosphericBackground } from "./src/components/AtmosphericBackground";
 import { ContextSwitcherModal } from "./src/components/ContextSwitcherModal";
 import { LinkAccountModal } from "./src/components/LinkAccountModal";
 import { FloatingPillTabBar, TabId, TabItemDef } from "./src/components/FloatingPillTabBar";
@@ -34,6 +36,8 @@ const TAB_ICONS: Array<{ id: TabId; Icon: TabItemDef["Icon"] }> = [
   { id: "settings", Icon: Settings },
 ];
 
+const STAGGERED_BG_TABS: TabId[] = ["history", "savings", "diagnostics", "settings"];
+
 const TabSceneContainer: React.FC<{
   active: boolean;
   mounted: boolean;
@@ -42,16 +46,19 @@ const TabSceneContainer: React.FC<{
   if (!mounted && !active) return null;
 
   return (
-    <View
-      collapsable={false}
-      style={[
-        styles.tabScreen,
-        active ? styles.tabScreenActive : styles.tabScreenInactive,
-      ]}
-      pointerEvents={active ? "auto" : "none"}
-    >
-      {children}
-    </View>
+    <TabActiveContext.Provider value={active}>
+      <View
+        collapsable={false}
+        style={[
+          styles.tabScreen,
+          active ? styles.tabScreenActive : styles.tabScreenInactive,
+        ]}
+        pointerEvents={active ? "auto" : "none"}
+        importantForAccessibility={active ? "auto" : "no-hide-descendants"}
+      >
+        {children}
+      </View>
+    </TabActiveContext.Provider>
   );
 });
 
@@ -69,18 +76,28 @@ const MainShell: React.FC = React.memo(() => {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
 
-  // Stagger-mount remaining tab scenes right after Frame #1 so subsequent tab switches are 0ms instant
+  // Stagger-mount remaining tabs sequentially inside low-priority transitions so boot
+  // stays fluid and subsequent tab switches hit zero-mount overhead.
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setMountedTabs({
-        cockpit: true,
-        history: true,
-        diagnostics: true,
-        savings: true,
-        settings: true,
+    let cancelled = false;
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled) return;
+      STAGGERED_BG_TABS.forEach((tabId, index) => {
+        const t = setTimeout(() => {
+          if (cancelled) return;
+          startTransition(() => {
+            setMountedTabs((prev) => (prev[tabId] ? prev : { ...prev, [tabId]: true }));
+          });
+        }, 160 + 140 * index);
+        timers.push(t);
       });
-    }, 90);
-    return () => clearTimeout(timer);
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      timers.forEach(clearTimeout);
+    };
   }, []);
 
   const tabs = useMemo<TabItemDef[]>(
@@ -102,37 +119,53 @@ const MainShell: React.FC = React.memo(() => {
   const handleOpenLink = useCallback(() => setLinkOpen(true), []);
   const handleCloseLink = useCallback(() => setLinkOpen(false), []);
 
+  // Memoized scene elements keep TabSceneContainer's React.memo valid on untouched tabs
+  const cockpitScene = useMemo(
+    () => (
+      <CockpitScreen
+        onNavigateHistory={handleNavigateHistory}
+        onOpenContextSwitcher={handleOpenSwitcher}
+        onOpenLinkAccount={handleOpenLink}
+      />
+    ),
+    [handleNavigateHistory, handleOpenSwitcher, handleOpenLink]
+  );
+  const historyScene = useMemo(() => <HistoryScreen />, []);
+  const diagnosticsScene = useMemo(() => <DiagnosticsScreen />, []);
+  const savingsScene = useMemo(() => <SavingsScreen />, []);
+  const settingsScene = useMemo(
+    () => <SettingsScreen onOpenLinkAccount={handleOpenLink} />,
+    [handleOpenLink]
+  );
+
   const palette = getAtmospherePalette(atmosphereMode);
 
   return (
     <View style={[styles.root, { backgroundColor: palette.canvasGradient[0] }]}>
       <ExpoStatusBar style="dark" />
-      <View style={styles.screenArea}>
-        {/* All 5 tab modules stay mounted & static edge-to-edge for instant 0ms switching */}
-        <TabSceneContainer active={activeTab === "cockpit"} mounted={mountedTabs.cockpit}>
-          <CockpitScreen
-            onNavigateHistory={handleNavigateHistory}
-            onOpenContextSwitcher={handleOpenSwitcher}
-            onOpenLinkAccount={handleOpenLink}
-          />
-        </TabSceneContainer>
+      <AtmosphericBackground mode={atmosphereMode}>
+        <View style={styles.screenArea}>
+          <TabSceneContainer active={activeTab === "cockpit"} mounted={mountedTabs.cockpit}>
+            {cockpitScene}
+          </TabSceneContainer>
 
-        <TabSceneContainer active={activeTab === "history"} mounted={mountedTabs.history}>
-          <HistoryScreen />
-        </TabSceneContainer>
+          <TabSceneContainer active={activeTab === "history"} mounted={mountedTabs.history}>
+            {historyScene}
+          </TabSceneContainer>
 
-        <TabSceneContainer active={activeTab === "diagnostics"} mounted={mountedTabs.diagnostics}>
-          <DiagnosticsScreen />
-        </TabSceneContainer>
+          <TabSceneContainer active={activeTab === "diagnostics"} mounted={mountedTabs.diagnostics}>
+            {diagnosticsScene}
+          </TabSceneContainer>
 
-        <TabSceneContainer active={activeTab === "savings"} mounted={mountedTabs.savings}>
-          <SavingsScreen />
-        </TabSceneContainer>
+          <TabSceneContainer active={activeTab === "savings"} mounted={mountedTabs.savings}>
+            {savingsScene}
+          </TabSceneContainer>
 
-        <TabSceneContainer active={activeTab === "settings"} mounted={mountedTabs.settings}>
-          <SettingsScreen onOpenLinkAccount={handleOpenLink} />
-        </TabSceneContainer>
-      </View>
+          <TabSceneContainer active={activeTab === "settings"} mounted={mountedTabs.settings}>
+            {settingsScene}
+          </TabSceneContainer>
+        </View>
+      </AtmosphericBackground>
 
       <FloatingPillTabBar
         activeTab={activeTab}
@@ -244,16 +277,17 @@ const styles = StyleSheet.create({
   screenArea: {
     flex: 1,
     position: "relative",
+    overflow: "hidden",
   },
   tabScreen: {
     ...StyleSheet.absoluteFill,
   },
   tabScreenActive: {
-    zIndex: 2,
     opacity: 1,
+    transform: [{ translateX: 0 }],
   },
   tabScreenInactive: {
-    zIndex: 0,
     opacity: 0,
+    transform: [{ translateX: 10000 }],
   },
 });

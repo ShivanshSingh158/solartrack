@@ -6,7 +6,7 @@ import { solarClient, SavingsPayload } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useSolarApp } from "../context/SolarAppContext";
-import { AtmosphericBackground } from "../components/AtmosphericBackground";
+import { useIsTabActive } from "../context/TabActiveContext";
 import { SpringPressable } from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { RollingNumber } from "../components/RollingNumber";
@@ -21,6 +21,7 @@ function formatCompactInr(val: number): string {
 
 export const SavingsScreen: React.FC = React.memo(() => {
   const { activeContext, atmosphereMode, overview, dataVersion, invalidateAndSyncAll } = useSolarApp();
+  const isTabActive = useIsTabActive();
   const { copy } = useAppLanguage();
   const sc = copy.savings;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
@@ -114,29 +115,28 @@ export const SavingsScreen: React.FC = React.memo(() => {
   }, [pnl]);
 
   return (
-    <AtmosphericBackground mode={atmosphereMode}>
-      <ScrollView
-        style={styles.container}
-        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
-        }
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Clean Header */}
-        <View style={styles.headerRow}>
-          <View style={styles.headerTitleWrap}>
-            <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
-              {sc.title}
-            </Text>
-            <Text style={[styles.subtitle, TABULAR_NUMS, { color: palette.textMuted }]} numberOfLines={1}>
-              {overview?.meta.plantName || sc.title} · ₹{baseTariff.toFixed(2)} {sc.subtitleRate}
-            </Text>
-          </View>
-          <LanguageSwitchPill compact />
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
+      }
+      showsVerticalScrollIndicator={false}
+    >
+      {/* Clean Header */}
+      <View style={styles.headerRow}>
+        <View style={styles.headerTitleWrap}>
+          <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
+            {sc.title}
+          </Text>
+          <Text style={[styles.subtitle, TABULAR_NUMS, { color: palette.textMuted }]} numberOfLines={1}>
+            {overview?.meta.plantName || sc.title} · ₹{baseTariff.toFixed(2)} {sc.subtitleRate}
+          </Text>
         </View>
+        <LanguageSwitchPill compact />
+      </View>
 
-        <ShimmerHost isDark={false}>
+      <ShimmerHost isDark={false} active={isHydrating && isTabActive}>
           {/* Unified White Hero Card (matches Cockpit / History minimalist geometry) */}
           <View style={styles.heroCard}>
             <View style={styles.heroTopRow}>
@@ -602,8 +602,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
           </View>
         </ShimmerHost>
       </ScrollView>
-    </AtmosphericBackground>
-  );
+    );
 });
 
 const styles = StyleSheet.create({

@@ -23,7 +23,7 @@ import { solarClient, ThreeDayForecastItem } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useSolarApp } from "../context/SolarAppContext";
-import { AtmosphericBackground } from "../components/AtmosphericBackground";
+import { useIsTabActive } from "../context/TabActiveContext";
 import { TachometerGauge } from "../components/TachometerGauge";
 import { RollingNumber } from "../components/RollingNumber";
 import { SpringPressable } from "../components/AppleMotion";
@@ -89,6 +89,7 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
       setActiveContext,
     } = useSolarApp();
     const { lang, copy } = useAppLanguage();
+    const isTabActive = useIsTabActive();
     const c = copy.cockpit;
     const insets = useSafeAreaInsets();
 
@@ -196,73 +197,73 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
       : "#10B981";
 
     return (
-      <AtmosphericBackground mode={atmosphereMode}>
-        <ScrollView
-          style={styles.container}
-          contentContainerStyle={[
-            styles.content,
-            { paddingTop: Math.max(insets.top + 8, 20) },
-          ]}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={palette.accentColor}
-            />
-          }
-          showsVerticalScrollIndicator={false}
-        >
-          {/* Balanced Minimal Top Bar: Matched 36px height on left selector & right language pill */}
-          <View style={styles.topBar}>
-            <SpringPressable
-              onPress={onOpenContextSwitcher}
-              containerStyle={styles.plantTriggerWrap}
-              style={styles.plantTriggerPill}
-            >
-              <View style={[styles.liveDot, { backgroundColor: statusDotColor }]} />
-              <Text style={styles.plantTitle} numberOfLines={1}>
-                {headerTitle}
-              </Text>
-              <ChevronDown size={14} color="#64748B" style={{ marginLeft: 4 }} />
-            </SpringPressable>
-
-            <LanguageSwitchPill compact />
-          </View>
-
-          {/* Show critical alert bar ONLY on active power cut (offline sleep/daytime stays calmly inside Hero) */}
-          {showGridCutOnly && alertBanner ? (
-            <View style={styles.gridCutBar}>
-              <ZapOff size={14} color="#DC2626" style={{ marginRight: 7 }} />
-              <Text style={styles.gridCutText} numberOfLines={1}>
-                {c.gridCutHeadline} · {localizeCleanLabel(alertBanner.timeLabel, lang)}
-              </Text>
-            </View>
-          ) : null}
-
-          {/* Primary Focal Card: Minimal Atmospheric Power Stage */}
-          <TachometerGauge
-            currentKw={overview?.liveDial.currentPowerKw ?? 0}
-            peakKw={overview?.liveDial.peakTodayKw ?? 0}
-            peakTimeLabel={overview?.liveDial.peakTodayTime ?? "--"}
-            expectedKwNow={overview?.liveDial.expectedPowerNowKw ?? 0}
-            performanceRatioPct={overview?.liveDial.performanceRatioPct ?? 0}
-            maxCapacityKwp={overview?.meta.capacityKwp ?? user.capacityKwp ?? 3.0}
-            isGenerating={overview?.systemStatus.isGenerating ?? false}
-            isNight={isNight}
-            dataState={overview?.meta.dataState ?? "UNAVAILABLE"}
-            isCombined={overview?.isCombined ?? false}
-            plantCount={overview?.plantCount ?? 1}
-            palette={palette}
-            atmosphereMode={atmosphereMode}
-            sunriseLabel={overview?.meta.sunriseLabel}
-            sunsetLabel={overview?.meta.sunsetLabel}
-            lastUpdateDate={overview?.meta.lastUpdateDate}
-            weather={overview?.weather}
-            loading={isBootstrapping}
-            isPreview={isAtmospherePreview}
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: Math.max(insets.top + 8, 20) },
+        ]}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={palette.accentColor}
           />
+        }
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Balanced Minimal Top Bar: Matched 36px height on left selector & right language pill */}
+        <View style={styles.topBar}>
+          <SpringPressable
+            onPress={onOpenContextSwitcher}
+            containerStyle={styles.plantTriggerWrap}
+            style={styles.plantTriggerPill}
+          >
+            <View style={[styles.liveDot, { backgroundColor: statusDotColor }]} />
+            <Text style={styles.plantTitle} numberOfLines={1}>
+              {headerTitle}
+            </Text>
+            <ChevronDown size={14} color="#64748B" style={{ marginLeft: 4 }} />
+          </SpringPressable>
 
-          <ShimmerHost isDark={false} style={styles.body}>
+          <LanguageSwitchPill compact />
+        </View>
+
+        {/* Show critical alert bar ONLY on active power cut (offline sleep/daytime stays calmly inside Hero) */}
+        {showGridCutOnly && alertBanner ? (
+          <View style={styles.gridCutBar}>
+            <ZapOff size={14} color="#DC2626" style={{ marginRight: 7 }} />
+            <Text style={styles.gridCutText} numberOfLines={1}>
+              {c.gridCutHeadline} · {localizeCleanLabel(alertBanner.timeLabel, lang)}
+            </Text>
+          </View>
+        ) : null}
+
+        {/* Primary Focal Card: Minimal Atmospheric Power Stage */}
+        <TachometerGauge
+          currentKw={overview?.liveDial.currentPowerKw ?? 0}
+          peakKw={overview?.liveDial.peakTodayKw ?? 0}
+          peakTimeLabel={overview?.liveDial.peakTodayTime ?? "--"}
+          expectedKwNow={overview?.liveDial.expectedPowerNowKw ?? 0}
+          performanceRatioPct={overview?.liveDial.performanceRatioPct ?? 0}
+          maxCapacityKwp={overview?.meta.capacityKwp ?? user.capacityKwp ?? 3.0}
+          isGenerating={overview?.systemStatus.isGenerating ?? false}
+          isNight={isNight}
+          dataState={overview?.meta.dataState ?? "UNAVAILABLE"}
+          isCombined={overview?.isCombined ?? false}
+          plantCount={overview?.plantCount ?? 1}
+          palette={palette}
+          atmosphereMode={atmosphereMode}
+          sunriseLabel={overview?.meta.sunriseLabel}
+          sunsetLabel={overview?.meta.sunsetLabel}
+          lastUpdateDate={overview?.meta.lastUpdateDate}
+          weather={overview?.weather}
+          loading={isBootstrapping}
+          isPreview={isAtmospherePreview}
+          active={isTabActive}
+        />
+
+        <ShimmerHost isDark={false} active={isBootstrapping && isTabActive} style={styles.body}>
             {/* Clean 1-Row Energy Summary Card (identical column geometry & optically aligned text) */}
             <View style={styles.metricsStrip}>
               <View style={styles.metricCol}>
@@ -561,11 +562,10 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                   {c.graphCardSub}
                 </Text>
               </View>
-              <ChevronRight size={18} color="#64748B" />
-            </SpringPressable>
-          </ShimmerHost>
-        </ScrollView>
-      </AtmosphericBackground>
+            <ChevronRight size={18} color="#64748B" />
+          </SpringPressable>
+        </ShimmerHost>
+      </ScrollView>
     );
   }
 );

@@ -5,7 +5,7 @@ import { solarClient, HealthPayload } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useSolarApp } from "../context/SolarAppContext";
-import { AtmosphericBackground } from "../components/AtmosphericBackground";
+import { useIsTabActive } from "../context/TabActiveContext";
 import { AppleSegmentedControl } from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { RollingNumber } from "../components/RollingNumber";
@@ -21,6 +21,7 @@ function formatDateInsideTextIN(val: string | null | undefined): string {
 
 export const DiagnosticsScreen: React.FC = React.memo(() => {
   const { user, atmosphereMode, activeContext, dataVersion } = useSolarApp();
+  const isTabActive = useIsTabActive();
   const { lang, copy } = useAppLanguage();
   const hc = copy.health;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
@@ -104,45 +105,44 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
   const isOnlineHero = data?.inverter?.status === "Generating";
 
   return (
-    <AtmosphericBackground mode={atmosphereMode}>
-      <ScrollView
-        style={styles.container}
-        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
-        }
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Clean Aligned Header */}
-        <View style={styles.headerRow}>
-          <View style={styles.headerTitleWrap}>
-            <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
-              {hc.title}
-            </Text>
-            <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
-              {data?.fleetSummary.statusLabel
-                ? localizeSystemStatus(data.fleetSummary.statusLabel, lang)
-                : hc.subtitle}
-            </Text>
-          </View>
-          <LanguageSwitchPill compact />
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
+      }
+      showsVerticalScrollIndicator={false}
+    >
+      {/* Clean Aligned Header */}
+      <View style={styles.headerRow}>
+        <View style={styles.headerTitleWrap}>
+          <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
+            {hc.title}
+          </Text>
+          <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
+            {data?.fleetSummary.statusLabel
+              ? localizeSystemStatus(data.fleetSummary.statusLabel, lang)
+              : hc.subtitle}
+          </Text>
         </View>
+        <LanguageSwitchPill compact />
+      </View>
 
-        {(data?.plantsList?.length || 0) > 1 && (
-          <View style={styles.switcherWrap}>
-            <AppleSegmentedControl
-              options={data!.plantsList.map((p) => ({
-                id: p.stationId,
-                label: p.plantName,
-              }))}
-              selectedId={selectedStationId || data?.selectedStationId || ""}
-              onSelect={handleSelectStation}
-              isDark={false}
-            />
-          </View>
-        )}
+      {(data?.plantsList?.length || 0) > 1 && (
+        <View style={styles.switcherWrap}>
+          <AppleSegmentedControl
+            options={data!.plantsList.map((p) => ({
+              id: p.stationId,
+              label: p.plantName,
+            }))}
+            selectedId={selectedStationId || data?.selectedStationId || ""}
+            onSelect={handleSelectStation}
+            isDark={false}
+          />
+        </View>
+      )}
 
-        <ShimmerHost isDark={false}>
+      <ShimmerHost isDark={false} active={isHydrating && isTabActive}>
           {/* Unified White Hero Inverter Stage */}
           <View style={styles.heroCard}>
             <View style={styles.heroTopRow}>
@@ -622,8 +622,7 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
           </View>
         </ShimmerHost>
       </ScrollView>
-    </AtmosphericBackground>
-  );
+    );
 });
 
 const styles = StyleSheet.create({

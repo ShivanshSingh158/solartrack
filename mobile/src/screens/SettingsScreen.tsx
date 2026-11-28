@@ -11,6 +11,7 @@ import {
 } from "../api/solarClient";
 import { secureVault, triggerHaptic } from "../api/secureVault";
 import { useSolarApp } from "../context/SolarAppContext";
+import { useIsTabActive } from "../context/TabActiveContext";
 import { OtaManualStatus, checkAndApplyOTAUpdate, getOTAUpdateInfo } from "../services/otaUpdateService";
 import {
   disableSolarNotifications,
@@ -21,7 +22,6 @@ import {
 } from "../services/solarNotifications";
 import { shareSolarSummaryCsv } from "../services/solarShareService";
 import { useAppLanguage } from "../context/LanguageContext";
-import { AtmosphericBackground } from "../components/AtmosphericBackground";
 import { AppleSwitch, SpringPressable } from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { ShimmerHost, SkeletonBox } from "../components/SkeletonBox";
@@ -112,6 +112,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     onLogout,
   } = useSolarApp();
   const { lang, copy } = useAppLanguage();
+  const isTabActive = useIsTabActive();
   const isHi = lang === "hi";
   const sc = copy.settings;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
@@ -612,27 +613,26 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   );
 
   return (
-    <AtmosphericBackground mode={atmosphereMode}>
-      <ScrollView
-        style={styles.container}
-        contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-      >
-        {/* Clean Aligned Header */}
-        <View style={styles.headerRow}>
-          <View style={styles.headerTitleWrap}>
-            <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
-              {sc.title}
-            </Text>
-            <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
-              {sc.subtitlePrefix} @{user.username}
-            </Text>
-          </View>
-          <LanguageSwitchPill compact />
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
+      showsVerticalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+    >
+      {/* Clean Aligned Header */}
+      <View style={styles.headerRow}>
+        <View style={styles.headerTitleWrap}>
+          <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
+            {sc.title}
+          </Text>
+          <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
+            {sc.subtitlePrefix} @{user.username}
+          </Text>
         </View>
+        <LanguageSwitchPill compact />
+      </View>
 
-        <ShimmerHost isDark={false}>
+      <ShimmerHost isDark={false} active={!settings && isTabActive}>
           {/* Unified Top Summary Hero Card (mirrors live saved values immediately) */}
           <View style={styles.heroCard}>
             <View style={styles.heroTopRow}>
@@ -1485,8 +1485,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           </SpringPressable>
         </View>
       </ScrollView>
-    </AtmosphericBackground>
-  );
+    );
 });
 
 const styles = StyleSheet.create({

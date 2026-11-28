@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback, useState } from "react";
+import React, { useEffect, useRef, useCallback, useState, startTransition } from "react";
 import {
   Animated,
   Easing,
@@ -13,24 +13,24 @@ import {
 } from "react-native";
 import { triggerHaptic } from "../api/secureVault";
 
-const CUPERTINO_EASE = Easing.bezier(0.2, 0.9, 0.25, 1);
-
 /**
- * Interrupt-safe Cupertino deceleration glide for segmented/dock indicator pills.
+ * Interrupt-safe Cupertino spring glide on native UI thread for segmented/dock indicator pills.
  */
 export function runCapsuleSlide(
   anim: Animated.Value,
   toValue: number,
   activeRef?: React.MutableRefObject<Animated.CompositeAnimation | null>,
-  duration = 120
+  _duration = 120
 ): void {
   if (activeRef?.current) {
     activeRef.current.stop();
   }
-  const composite = Animated.timing(anim, {
+  const composite = Animated.spring(anim, {
     toValue,
-    duration,
-    easing: CUPERTINO_EASE,
+    stiffness: 520,
+    damping: 36,
+    mass: 0.72,
+    overshootClamping: true,
     useNativeDriver: true,
   });
   if (activeRef) {
@@ -262,14 +262,28 @@ export function AppleSegmentedControl<T extends string>({
   isDark = false,
 }: AppleSegmentedControlProps<T>) {
   const [trackWidth, setTrackWidth] = useState(0);
+  const [visualSelectedId, setVisualSelectedId] = useState<T>(selectedId);
+  useEffect(() => {
+    setVisualSelectedId(selectedId);
+  }, [selectedId]);
+
   const activeIdx = Math.max(
     0,
-    options.findIndex((o) => o.id === selectedId)
+    options.findIndex((o) => o.id === visualSelectedId)
   );
   const slideAnim = useRef(new Animated.Value(0)).current;
   const activeAnimRef = useRef<Animated.CompositeAnimation | null>(null);
   const lastThumbWidthRef = useRef<number>(0);
   const lastTargetIdxRef = useRef<number>(activeIdx);
+  const pendingRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pendingRafRef.current != null) {
+        cancelAnimationFrame(pendingRafRef.current);
+      }
+    };
+  }, []);
 
   const padding = 3;
   const thumbWidth =
@@ -330,7 +344,7 @@ export function AppleSegmentedControl<T extends string>({
         />
       )}
       {options.map((opt, idx) => {
-        const isActive = opt.id === selectedId;
+        const isActive = opt.id === visualSelectedId;
         return (
           <Pressable
             key={opt.id}
@@ -339,12 +353,21 @@ export function AppleSegmentedControl<T extends string>({
             onPress={() => {
               if (!isActive) {
                 triggerHaptic("light");
+                setVisualSelectedId(opt.id);
                 lastTargetIdxRef.current = idx;
                 if (thumbWidth > 0) {
-                  runCapsuleSlide(slideAnim, idx * thumbWidth, activeAnimRef, 120);
+                  runCapsuleSlide(slideAnim, idx * thumbWidth, activeAnimRef);
                 }
               }
-              onSelect(opt.id);
+              if (pendingRafRef.current != null) {
+                cancelAnimationFrame(pendingRafRef.current);
+              }
+              pendingRafRef.current = requestAnimationFrame(() => {
+                pendingRafRef.current = null;
+                startTransition(() => {
+                  onSelect(opt.id);
+                });
+              });
             }}
           >
             <Text
@@ -358,7 +381,7 @@ export function AppleSegmentedControl<T extends string>({
                     : isDark
                     ? "#9CA3AF"
                     : "#6B7280",
-                  fontWeight: isActive ? "700" : "500",
+                  fontWeight: "600",
                 },
               ]}
               numberOfLines={1}
