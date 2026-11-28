@@ -136,7 +136,7 @@ export const App: React.FC = () => {
 
   const handleLogout = useCallback(async () => {
     try {
-      await ApiService.logout();
+      await ApiService.logout({ forgetDevice: false });
     } finally {
       setAuthStatus({ isChecked: true, authenticated: false });
     }
@@ -456,7 +456,10 @@ export const App: React.FC = () => {
       <AddAccountModal
         isOpen={isAddAccountOpen}
         onClose={() => setIsAddAccountOpen(false)}
-        onAccountAdded={telemetry.handleFullRefresh}
+        onAccountAdded={async () => {
+          await telemetry.loadAccounts();
+          await telemetry.handleFullRefresh();
+        }}
       />
 
       <DataCatalogModal

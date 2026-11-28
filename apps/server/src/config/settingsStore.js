@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const solarTruth = require("@solar-track/core/physics");
 const { SETTINGS_FILE } = require("./env");
+const { scheduleRemoteWrite } = require("../storage/upstashStore");
 
 const DEFAULT_SETTINGS = {
   billingCycleDay: 1,
@@ -281,6 +282,7 @@ function saveSettings(settings) {
   try {
     fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true });
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+    scheduleRemoteWrite("settings", settings);
   } catch (e) {
     console.error("[Settings] Error writing settings.json:", e.message);
   }

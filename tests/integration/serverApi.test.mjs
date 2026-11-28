@@ -244,3 +244,52 @@ test("Enterprise Security Headers & Complete Auth Lifecycle (Login, Session, Loc
   const statusJson3 = await statusRes3.json();
   assert.equal(statusJson3.authenticated, false);
 });
+
+test("GET /api/healthz responds fast with healthy metadata and Website 1-Click quick-signin", async () => {
+  const healthRes = await fetch(`${baseUrl}/api/healthz`);
+  assert.equal(healthRes.status, 200);
+  const healthJson = await healthRes.json();
+  assert.equal(healthJson.ok, true);
+  assert.equal(healthJson.status, "ok");
+  assert.equal(typeof healthJson.accounts, "number");
+
+  // Seed AppProfile quick-signin token bound to test account and verify Website /api/auth/quick-signin
+  const { createOrUpdateProfileForLogin } = await import("../../apps/server/src/auth/appProfileStore.js");
+  const { quickSignInToken } = createOrUpdateProfileForLogin({
+    username: "Test Solar Account",
+    password: "dummy_password",
+    accountId: "acc-test",
+    rememberMe: true,
+    deviceLabel: "Integration Web",
+  });
+  assert.ok(quickSignInToken);
+
+  const quickRes = await fetch(`${baseUrl}/api/auth/quick-signin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ quickSignInToken }),
+  });
+  assert.equal(quickRes.status, 200);
+  const quickJson = await quickRes.json();
+  assert.equal(quickJson.errno, 0);
+  assert.equal(quickJson.authenticated, true);
+  assert.ok(quickJson.sessionToken);
+  assert.equal(quickJson.user?.accountsCount, 1);
+
+  const forgetRes = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${quickJson.sessionToken}`,
+    },
+    body: JSON.stringify({ forgetDevice: true, quickSignInToken }),
+  });
+  assert.equal(forgetRes.status, 200);
+
+  const revokedRes = await fetch(`${baseUrl}/api/auth/quick-signin`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ quickSignInToken }),
+  });
+  assert.equal(revokedRes.status, 401);
+});

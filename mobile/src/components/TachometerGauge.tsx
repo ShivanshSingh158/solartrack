@@ -1,242 +1,1375 @@
-import React from "react";
-import { View, Text, StyleSheet } from "react-native";
-import Svg, { Line, Defs, LinearGradient, Stop } from "react-native-svg";
+import React, { useEffect, useMemo, useRef } from "react";
+import { View, Text, StyleSheet, Animated, Easing, Platform } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
+import { BlurView } from "expo-blur";
+import Svg, {
+  Circle,
+  Defs,
+  Ellipse,
+  LinearGradient as SvgGrad,
+  Path,
+  Polygon,
+  RadialGradient,
+  Stop,
+  Line,
+} from "react-native-svg";
+import {
+  Cloud,
+  CloudFog,
+  CloudLightning,
+  CloudRain,
+  CloudSun,
+  Droplets,
+  Moon,
+  Snowflake,
+  Sparkles,
+  Sun,
+  Wind,
+} from "lucide-react-native";
+import { OverviewWeatherHud } from "../api/solarClient";
+import {
+  AtmosphereMode,
+  AtmospherePalette,
+  EffectiveAtmosphereMode,
+  SKY_STAGE_THEMES,
+  TABULAR_NUMS,
+  normalizeAtmosphereMode,
+} from "../theme/solarTheme";
+import { RollingNumber } from "./RollingNumber";
+import { SkeletonBox } from "./SkeletonBox";
+import { useAppLanguage } from "../context/LanguageContext";
+import { SKY_LABELS_BY_LANG, localizeWeatherCondition } from "../i18n/solarCopy";
 
 interface TachometerGaugeProps {
   currentKw: number;
-  peakKw?: number;
-  peakTimeLabel?: string;
-  maxCapacityKwp?: number;
+  peakKw: number;
+  peakTimeLabel: string;
+  expectedKwNow?: number;
+  performanceRatioPct?: number;
+  maxCapacityKwp: number;
   isGenerating: boolean;
   isNight: boolean;
-  efficiencyPct?: number;
+  dataState: "LIVE" | "ESTIMATED" | "CACHED" | "UNAVAILABLE";
+  isCombined: boolean;
+  plantCount: number;
+  palette: AtmospherePalette;
+  atmosphereMode?: AtmosphereMode;
+  sunriseLabel?: string;
+  sunsetLabel?: string;
+  lastUpdateDate?: string;
+  weather?: OverviewWeatherHud | null;
+  loading?: boolean;
+  isPreview?: boolean;
 }
 
-export const TachometerGauge: React.FC<TachometerGaugeProps> = ({
-  currentKw,
-  peakKw = 2.11,
-  peakTimeLabel = "11:47 AM",
-  maxCapacityKwp = 3.27,
-  isGenerating,
-  isNight,
-  efficiencyPct = 93.8,
-}) => {
-  const size = 310;
-  const cx = size / 2;
-  const cy = 160;
-  const radius = 126;
-  const tickLength = 12;
+const NIGHT_STARS = [
+  { x: "7%", y: "13%", s: 2.2, p: 0, c: "#FFFDF7" },
+  { x: "14%", y: "32%", s: 1.5, p: 1, c: "#BAE6FD" },
+  { x: "22%", y: "10%", s: 2.6, p: 2, c: "#FEF08A" },
+  { x: "29%", y: "25%", s: 1.5, p: 0, c: "#FFFFFF" },
+  { x: "37%", y: "15%", s: 2.0, p: 1, c: "#FDE68A" },
+  { x: "45%", y: "36%", s: 2.4, p: 2, c: "#E0F2FE" },
+  { x: "52%", y: "11%", s: 1.8, p: 0, c: "#FFFFFF" },
+  { x: "60%", y: "27%", s: 1.5, p: 1, c: "#FDE68A" },
+  { x: "68%", y: "9%", s: 2.3, p: 2, c: "#FEF08A" },
+  { x: "76%", y: "21%", s: 1.6, p: 0, c: "#BAE6FD" },
+  { x: "84%", y: "13%", s: 2.4, p: 1, c: "#FFFFFF" },
+  { x: "92%", y: "34%", s: 1.8, p: 2, c: "#FEF08A" },
+  { x: "11%", y: "51%", s: 1.4, p: 1, c: "#E0F2FE" },
+  { x: "26%", y: "44%", s: 1.7, p: 2, c: "#FFFDF7" },
+  { x: "41%", y: "54%", s: 1.5, p: 0, c: "#FDE68A" },
+  { x: "57%", y: "45%", s: 2.0, p: 1, c: "#FFFFFF" },
+  { x: "73%", y: "49%", s: 1.4, p: 2, c: "#BAE6FD" },
+  { x: "89%", y: "46%", s: 1.6, p: 0, c: "#FEF08A" },
+];
 
-  // Arc angles: 150 deg to 390 deg -> 240 deg total sweep
-  const startAngle = 150;
-  const sweepAngle = 240;
-  const totalTicks = 60;
+const RAIN_DROPS = [
+  { x: "8%", y: "6%", l: 16, p: 0 },
+  { x: "16%", y: "22%", l: 20, p: 1 },
+  { x: "24%", y: "10%", l: 15, p: 0 },
+  { x: "32%", y: "28%", l: 22, p: 1 },
+  { x: "41%", y: "4%", l: 18, p: 0 },
+  { x: "49%", y: "18%", l: 21, p: 1 },
+  { x: "57%", y: "8%", l: 17, p: 0 },
+  { x: "65%", y: "24%", l: 19, p: 1 },
+  { x: "74%", y: "12%", l: 16, p: 0 },
+  { x: "82%", y: "20%", l: 22, p: 1 },
+  { x: "90%", y: "7%", l: 17, p: 0 },
+];
 
-  const currentFrac = Math.min(Math.max(currentKw / (maxCapacityKwp > 0 ? maxCapacityKwp : 3.27), 0), 1);
-  const activeTicksCount = Math.round(currentFrac * totalTicks);
+const SNOW_FLAKES = [
+  { x: "10%", s: 3.5, p: 0 },
+  { x: "20%", s: 4.5, p: 1 },
+  { x: "31%", s: 3.0, p: 0 },
+  { x: "43%", s: 5.0, p: 1 },
+  { x: "54%", s: 3.8, p: 0 },
+  { x: "66%", s: 4.2, p: 1 },
+  { x: "77%", s: 3.2, p: 0 },
+  { x: "88%", s: 4.6, p: 1 },
+];
 
-  const ticks = [];
-  for (let i = 0; i <= totalTicks; i++) {
-    const angleDeg = startAngle + (i / totalTicks) * sweepAngle;
-    const angleRad = (angleDeg * Math.PI) / 180;
+const DUST_MOTES = [
+  { x: "14%", y: "20%", s: 3.2, p: 0 },
+  { x: "28%", y: "38%", s: 2.4, p: 1 },
+  { x: "44%", y: "18%", s: 3.5, p: 0 },
+  { x: "58%", y: "34%", s: 2.6, p: 1 },
+  { x: "72%", y: "24%", s: 3.0, p: 0 },
+  { x: "86%", y: "40%", s: 2.2, p: 1 },
+];
 
-    const x1 = cx + (radius - tickLength) * Math.cos(angleRad);
-    const y1 = cy + (radius - tickLength) * Math.sin(angleRad);
-    const x2 = cx + radius * Math.cos(angleRad);
-    const y2 = cy + radius * Math.sin(angleRad);
+export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
+  ({
+    currentKw,
+    peakKw,
+    peakTimeLabel,
+    expectedKwNow = 0,
+    performanceRatioPct = 0,
+    maxCapacityKwp,
+    isGenerating: _isGenerating,
+    isNight,
+    dataState,
+    isCombined,
+    plantCount,
+    palette,
+    atmosphereMode,
+    sunriseLabel = "6:35 AM",
+    sunsetLabel = "5:25 PM",
+    lastUpdateDate,
+    weather,
+    loading = false,
+    isPreview = false,
+  }) => {
+    const mode: EffectiveAtmosphereMode = normalizeAtmosphereMode(
+      atmosphereMode || (isNight ? "night" : palette.mode)
+    );
+    const sky = SKY_STAGE_THEMES[mode];
+    const isNightStage = mode === "night";
+    const isDarkTheme = sky.isDarkStage; // Both `night` and `thunderstorm` use dark frosted HUD
+    const isRainMode = mode === "rainy" || mode === "showers" || mode === "thunderstorm";
+    const isSnowMode = mode === "snow";
+    const isHazyMode = mode === "hazy";
+    const hasClouds =
+      mode === "partly_cloudy" ||
+      mode === "cloudy" ||
+      mode === "showers" ||
+      mode === "rainy" ||
+      mode === "thunderstorm";
 
-    const isActive = i <= activeTicksCount && !isNight && currentKw > 0.05;
-    const isMajor = i % 10 === 0;
+    // Preview mode lets user inspect daytime sky scenes with sample physics even at night;
+    // Live Auto mode strictly shows real live telemetry only.
+    const effectiveKw = isPreview ? sky.sampleKw : isNightStage ? 0 : currentKw;
+    const effectiveTemp = isPreview && isNight && !isNightStage ? sky.sampleTempC : weather?.tempC;
+    const effectiveHumidity =
+      isPreview && isNight && !isNightStage ? sky.sampleHumidity : weather?.humidityPct;
+    const effectiveWind =
+      isPreview && isNight && !isNightStage ? sky.sampleWind : weather?.windKmh;
+    const effectiveSunStrength = isNightStage
+      ? 0
+      : isPreview && isNight
+      ? sky.sampleDni
+      : weather?.sunStrengthWm2;
+    const { lang, copy } = useAppLanguage();
+    const gCopy = copy.gauge;
+    const skyText = SKY_LABELS_BY_LANG[lang][mode];
+    const effectiveCondition = isPreview
+      ? skyText.defaultCondition
+      : localizeWeatherCondition(weather?.condition, lang) || skyText.defaultCondition;
 
-    ticks.push({
-      x1,
-      y1,
-      x2,
-      y2,
-      isActive,
-      isMajor,
-      key: i,
+    const cap = Math.max(0.5, maxCapacityKwp || 3);
+    const ratio = isNightStage ? 0 : Math.min(1, Math.max(0, effectiveKw / cap));
+    const markerPct = Math.max(2, Math.min(97, Math.round(ratio * 100)));
+
+    // Native UI-thread animations across all 10 modes
+    const rotateAnim = useRef(new Animated.Value(0)).current;
+    const driftAnim = useRef(new Animated.Value(0)).current;
+    const twinkleA = useRef(new Animated.Value(0.3)).current;
+    const twinkleB = useRef(new Animated.Value(0.85)).current;
+    const shootAnim = useRef(new Animated.Value(0)).current;
+    const dotPulse = useRef(new Animated.Value(1)).current;
+    const fallA = useRef(new Animated.Value(0)).current;
+    const fallB = useRef(new Animated.Value(0.5)).current;
+    const lightningAnim = useRef(new Animated.Value(0)).current;
+
+    useEffect(() => {
+      const spin = Animated.loop(
+        Animated.timing(rotateAnim, {
+          toValue: 1,
+          duration: 32000,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        })
+      );
+      const drift = Animated.loop(
+        Animated.sequence([
+          Animated.timing(driftAnim, {
+            toValue: 1,
+            duration: 4800,
+            easing: Easing.inOut(Easing.sin),
+            useNativeDriver: true,
+          }),
+          Animated.timing(driftAnim, {
+            toValue: 0,
+            duration: 4800,
+            easing: Easing.inOut(Easing.sin),
+            useNativeDriver: true,
+          }),
+        ])
+      );
+      const pulse = Animated.loop(
+        Animated.sequence([
+          Animated.timing(dotPulse, { toValue: 0.45, duration: 1100, useNativeDriver: true }),
+          Animated.timing(dotPulse, { toValue: 1, duration: 1100, useNativeDriver: true }),
+        ])
+      );
+      const tA = Animated.loop(
+        Animated.sequence([
+          Animated.timing(twinkleA, { toValue: 1, duration: 1500, useNativeDriver: true }),
+          Animated.timing(twinkleA, { toValue: 0.25, duration: 1500, useNativeDriver: true }),
+        ])
+      );
+      const tB = Animated.loop(
+        Animated.sequence([
+          Animated.timing(twinkleB, { toValue: 0.25, duration: 2000, useNativeDriver: true }),
+          Animated.timing(twinkleB, { toValue: 0.95, duration: 2000, useNativeDriver: true }),
+        ])
+      );
+      const shoot = Animated.loop(
+        Animated.sequence([
+          Animated.delay(2000),
+          Animated.timing(shootAnim, {
+            toValue: 1,
+            duration: 900,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.timing(shootAnim, { toValue: 0, duration: 0, useNativeDriver: true }),
+          Animated.delay(3200),
+        ])
+      );
+      const fA = Animated.loop(
+        Animated.timing(fallA, {
+          toValue: 1,
+          duration: isSnowMode ? 3600 : 950,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        })
+      );
+      const fB = Animated.loop(
+        Animated.timing(fallB, {
+          toValue: 1,
+          duration: isSnowMode ? 4400 : 1250,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        })
+      );
+      const bolt = Animated.loop(
+        Animated.sequence([
+          Animated.delay(2400),
+          Animated.timing(lightningAnim, { toValue: 1, duration: 90, useNativeDriver: true }),
+          Animated.timing(lightningAnim, { toValue: 0.15, duration: 80, useNativeDriver: true }),
+          Animated.timing(lightningAnim, { toValue: 0.9, duration: 70, useNativeDriver: true }),
+          Animated.timing(lightningAnim, { toValue: 0, duration: 260, useNativeDriver: true }),
+          Animated.delay(1800),
+        ])
+      );
+
+      spin.start();
+      drift.start();
+      pulse.start();
+      if (isNightStage) {
+        tA.start();
+        tB.start();
+        shoot.start();
+      }
+      if (isRainMode || isSnowMode) {
+        fA.start();
+        fB.start();
+      }
+      if (mode === "thunderstorm") {
+        bolt.start();
+      }
+
+      return () => {
+        spin.stop();
+        drift.stop();
+        pulse.stop();
+        tA.stop();
+        tB.stop();
+        shoot.stop();
+        fA.stop();
+        fB.stop();
+        bolt.stop();
+      };
+    }, [
+      isNightStage,
+      isRainMode,
+      isSnowMode,
+      mode,
+      rotateAnim,
+      driftAnim,
+      dotPulse,
+      twinkleA,
+      twinkleB,
+      shootAnim,
+      fallA,
+      fallB,
+      lightningAnim,
+    ]);
+
+    const sunSpinDeg = rotateAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: ["0deg", "360deg"],
     });
-  }
+    const cloudShiftX = driftAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [-8, 10],
+    });
+    const cloudShiftSlowX = driftAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [6, -6],
+    });
+    const hazeFade = driftAnim.interpolate({
+      inputRange: [0, 0.5, 1],
+      outputRange: [0.32, 0.72, 0.32],
+    });
+    const shootTranslateX = shootAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [-28, 34],
+    });
+    const shootTranslateY = shootAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [-14, 18],
+    });
+    const shootOpacity = shootAnim.interpolate({
+      inputRange: [0, 0.15, 0.75, 1],
+      outputRange: [0, 1, 0.9, 0],
+    });
+    const dropYA = fallA.interpolate({ inputRange: [0, 1], outputRange: [-20, 140] });
+    const dropYB = fallB.interpolate({ inputRange: [0, 1], outputRange: [-30, 145] });
+    const ambientFlashOpacity = lightningAnim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [0, 0.28],
+    });
 
-  // Calculate percentage of target/peak
-  const peakFrac = peakKw > 0 ? Math.min(100, Math.round((currentKw / peakKw) * 100)) : 0;
+    const aqiBadgeColors = (() => {
+      const aqi = weather?.usAqi;
+      if (aqi == null) {
+        return {
+          dot: "#9CA3AF",
+          text: isDarkTheme ? "#CBD5E1" : "#4B5563",
+          bg: isDarkTheme ? "rgba(255,255,255,0.08)" : "rgba(17,24,39,0.06)",
+        };
+      }
+      if (aqi <= 80) {
+        return {
+          dot: "#10B981",
+          text: isDarkTheme ? "#6EE7B7" : "#065F46",
+          bg: isDarkTheme ? "rgba(16,185,129,0.16)" : "rgba(16,185,129,0.14)",
+        };
+      }
+      if (aqi <= 160) {
+        return {
+          dot: "#F59E0B",
+          text: isDarkTheme ? "#FCD34D" : "#92400E",
+          bg: isDarkTheme ? "rgba(245,158,11,0.16)" : "rgba(245,158,11,0.16)",
+        };
+      }
+      return {
+        dot: "#FB7185",
+        text: isDarkTheme ? "#FDA4AF" : "#9F1239",
+        bg: isDarkTheme ? "rgba(244,63,94,0.18)" : "rgba(244,63,94,0.12)",
+      };
+    })();
 
-  return (
-    <View style={styles.container}>
-      {/* Svg Radial Ticks Arch */}
-      <View style={styles.svgWrap}>
-        <Svg width={size} height={205}>
-          <Defs>
-            <LinearGradient id="solarTickGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-              <Stop offset="0%" stopColor="#F59E0B" />
-              <Stop offset="100%" stopColor="#D97706" />
-            </LinearGradient>
-          </Defs>
+    const statusLabelTop = isNightStage
+      ? skyText.label
+      : isPreview
+      ? `${skyText.label}`
+      : dataState === "LIVE"
+      ? lang === "hi" ? "ताज़ा रीडिंग" : "Live Power"
+      : dataState === "ESTIMATED"
+      ? lang === "hi" ? "अनुमान" : "Estimated"
+      : lang === "hi" ? "सोलर पावर" : "Solar Power";
 
-          {ticks.map((t) => (
-            <Line
-              key={t.key}
-              x1={t.x1}
-              y1={t.y1}
-              x2={t.x2}
-              y2={t.y2}
-              stroke={
-                t.isActive
-                  ? "#F59E0B"
-                  : t.isMajor
-                  ? "#CBD5E1"
-                  : "#E2E8F0"
-              }
-              strokeWidth={t.isActive ? (t.isMajor ? 3 : 2.2) : t.isMajor ? 2 : 1.3}
-              strokeLinecap="round"
+    const topDotColor = isNightStage
+      ? "#94A3B8"
+      : dataState === "ESTIMATED" && !isPreview
+      ? "#D97706"
+      : sky.dotColor;
+
+    return (
+      <LinearGradient
+        colors={sky.stageGradient}
+        locations={[0, 0.52, 1]}
+        start={{ x: 0.05, y: 0 }}
+        end={{ x: 0.95, y: 1 }}
+        style={[
+          styles.stageCard,
+          {
+            borderColor: isDarkTheme ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.94)",
+            shadowColor: palette.shadowColor,
+          },
+        ]}
+      >
+        {/* Ambient Thunderstorm Lightning Card Flash Overlay */}
+        {mode === "thunderstorm" && (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              { backgroundColor: "#FFFFFF", opacity: ambientFlashOpacity },
+            ]}
+          />
+        )}
+
+        {/* Ambient Layer 1: Night Multi-Color Starfield & Shooting Star */}
+        {isNightStage && (
+          <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+            {NIGHT_STARS.map((st, idx) => (
+              <Animated.View
+                key={idx}
+                style={[
+                  styles.starDot,
+                  {
+                    left: st.x as any,
+                    top: st.y as any,
+                    width: st.s,
+                    height: st.s,
+                    borderRadius: st.s,
+                    backgroundColor: st.c,
+                    opacity: st.p === 0 ? twinkleA : st.p === 1 ? twinkleB : 0.72,
+                  },
+                ]}
+              />
+            ))}
+            <Animated.View
+              style={[
+                styles.shootingStarWrap,
+                {
+                  opacity: shootOpacity,
+                  transform: [
+                    { translateX: shootTranslateX },
+                    { translateY: shootTranslateY },
+                    { rotate: "28deg" },
+                  ],
+                },
+              ]}
+            >
+              <LinearGradient
+                colors={["rgba(255,255,255,0)", "#FFFFFF"]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.shootingTail}
+              />
+              <View style={styles.shootingHead} />
+            </Animated.View>
+          </View>
+        )}
+
+        {/* Ambient Layer 2: Multi-Layer Drifting Background Clouds (Partly Cloudy / Cloudy / Rain / Storm) */}
+        {hasClouds && (
+          <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+            <Animated.View
+              style={[
+                styles.bgCloudWrapTop,
+                { transform: [{ translateX: cloudShiftSlowX }], opacity: mode === "partly_cloudy" ? 0.35 : 0.52 },
+              ]}
+            >
+              <Svg width={150} height={54} viewBox="0 0 180 65">
+                <Path
+                  d="M22 52 H148 C160 52 168 44 168 35 C168 25 160 19 150 19 C145 9 132 4 118 6 C106 2 88 4 78 13 C66 10 52 14 45 24 C32 23 20 31 18 41 C16 48 18 52 22 52 Z"
+                  fill={mode === "thunderstorm" ? "#334155" : isRainMode ? "#94A3B8" : "#FFFFFF"}
+                />
+              </Svg>
+            </Animated.View>
+          </View>
+        )}
+
+        {/* Ambient Layer 3: Rain Streaks Curtain (Showers / Rainy / Thunderstorm) */}
+        {isRainMode && (
+          <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+            {RAIN_DROPS.map((d, idx) => (
+              <Animated.View
+                key={idx}
+                style={[
+                  styles.rainStreak,
+                  {
+                    left: d.x as any,
+                    top: d.y as any,
+                    height: d.l,
+                    backgroundColor: mode === "thunderstorm" ? "#BAE6FD" : "#FFFFFF",
+                    opacity: mode === "showers" ? 0.55 : 0.72,
+                    transform: [
+                      { translateY: d.p === 0 ? dropYA : dropYB },
+                      { rotate: "14deg" },
+                    ],
+                  },
+                ]}
+              />
+            ))}
+          </View>
+        )}
+
+        {/* Ambient Layer 4: Drifting Snow Particles (Snow mode) */}
+        {isSnowMode && (
+          <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+            {SNOW_FLAKES.map((sf, idx) => (
+              <Animated.View
+                key={idx}
+                style={[
+                  styles.snowParticle,
+                  {
+                    left: sf.x as any,
+                    width: sf.s,
+                    height: sf.s,
+                    borderRadius: sf.s,
+                    transform: [
+                      { translateY: sf.p === 0 ? dropYA : dropYB },
+                      { translateX: sf.p === 0 ? cloudShiftX : cloudShiftSlowX },
+                    ],
+                  },
+                ]}
+              />
+            ))}
+          </View>
+        )}
+
+        {/* Ambient Layer 5: Floating Dust Motes (Hazy mode) */}
+        {isHazyMode && (
+          <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+            {DUST_MOTES.map((dm, idx) => (
+              <Animated.View
+                key={idx}
+                style={[
+                  styles.dustMote,
+                  {
+                    left: dm.x as any,
+                    top: dm.y as any,
+                    width: dm.s,
+                    height: dm.s,
+                    borderRadius: dm.s,
+                    opacity: hazeFade,
+                    transform: [{ translateX: dm.p === 0 ? cloudShiftX : cloudShiftSlowX }],
+                  },
+                ]}
+              />
+            ))}
+          </View>
+        )}
+
+        {/* Rooftop City Skyline Silhouette */}
+        <View pointerEvents="none" style={styles.skylineWrap}>
+          <Svg width="100%" height={42} viewBox="0 0 1000 55" preserveAspectRatio="none">
+            <Path
+              d="M0 55 L0 42 L25 42 L25 32 L50 32 L50 42 L68 42 L68 20 L85 20 L85 16 L100 16 L100 20 L118 20 L118 42 L150 42 L150 30 L175 30 L185 14 L195 30 L220 30 L220 42 L255 42 L255 24 L290 24 L290 42 L330 42 L330 18 L345 12 L360 18 L360 42 L405 42 L405 28 L440 28 L440 42 L485 42 L485 22 L515 22 L515 35 L545 35 L545 42 L580 42 L580 15 L605 15 L605 25 L625 25 L625 42 L670 42 L670 28 L715 28 L715 42 L765 42 L765 20 L785 8 L805 20 L805 42 L845 42 L845 26 L880 26 L880 42 L915 42 L915 22 L955 22 L955 42 L1000 42 L1000 55 Z"
+              fill={isDarkTheme ? "#E2E8F0" : "#0F172A"}
+              opacity={isDarkTheme ? 0.08 : 0.07}
             />
-          ))}
-        </Svg>
+          </Svg>
+        </View>
 
-        {/* Center Illuminated Readout matching Reference Design */}
-        <View style={styles.centerReadout}>
-          <Text style={styles.heroNumber}>
-            {isNight ? "0.00" : currentKw.toFixed(2)}
+        {/* Top Bar: Live Status & Last Updated */}
+        <View style={styles.topRow}>
+          <View style={styles.statusRow}>
+            <Animated.View
+              style={[
+                styles.statusDot,
+                { backgroundColor: topDotColor, opacity: isNightStage ? 0.85 : dotPulse },
+              ]}
+            />
+            <Text style={[styles.statusText, { color: sky.labelColor }]}>{statusLabelTop}</Text>
+          </View>
+
+          <Text style={[styles.syncTimeText, { color: sky.mutedColor }]} numberOfLines={1}>
+            {isCombined ? `${plantCount} ${gCopy.plantsLabel} · ` : ""}
+            {lastUpdateDate || copy.common.connecting}
           </Text>
-          <Text style={styles.heroSubLabel}>kW AC OUTPUT</Text>
+        </View>
 
-          <View style={styles.metaRow}>
-            <View style={styles.metricBadge}>
-              <Text style={styles.metricBadgeText}>
-                {isNight ? "Night Standby" : `${peakFrac}% of Peak`}
+        {/* Main Hero Row: kW Readout Left + All 10 Animated Sky Artworks Right */}
+        <View style={styles.heroSplit}>
+          <View style={styles.heroLeft}>
+            {loading && !isPreview ? (
+              <SkeletonBox
+                width={154}
+                height={42}
+                borderRadius={12}
+                isDark={isDarkTheme}
+                style={{ marginVertical: 4 }}
+              />
+            ) : (
+              <View style={styles.kwLine}>
+                <RollingNumber
+                  value={effectiveKw.toFixed(2)}
+                  style={[styles.heroKw, { color: sky.kwColor }]}
+                  suffix=" kW"
+                  suffixStyle={[styles.heroUnit, { color: sky.labelColor }]}
+                />
+              </View>
+            )}
+
+            <View
+              style={[
+                styles.modePill,
+                {
+                  backgroundColor: isDarkTheme
+                    ? "rgba(255, 255, 255, 0.10)"
+                    : "rgba(255, 255, 255, 0.72)",
+                  borderColor: isDarkTheme
+                    ? "rgba(255, 255, 255, 0.16)"
+                    : "rgba(255, 255, 255, 0.92)",
+                },
+              ]}
+            >
+              <Text style={[styles.modePillText, { color: sky.primaryColor }]} numberOfLines={1}>
+                {skyText.badgeText}
               </Text>
             </View>
-            <Text style={styles.dotSeparator}>•</Text>
-            <Text style={styles.secondaryMeta}>
-              Peak {peakKw.toFixed(2)} kW ({peakTimeLabel})
+
+            <View style={styles.subMetaRow}>
+              <Text
+                style={[styles.subMetaText, TABULAR_NUMS, { color: sky.labelColor }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
+              >
+                {isNightStage
+                  ? `${gCopy.sunRises} ${sunriseLabel}`
+                  : isPreview
+                  ? `${gCopy.estPeak} ~${sky.sampleKw.toFixed(1)} kW`
+                  : `${gCopy.highWord} ${peakKw.toFixed(2)} kW (${peakTimeLabel}) · ${gCopy.setsWord} ${sunsetLabel}`}
+              </Text>
+              {!isNightStage && !isPreview && expectedKwNow > 0.05 && performanceRatioPct > 0 ? (
+                <Text
+                  style={[
+                    styles.skyModelCheckText,
+                    TABULAR_NUMS,
+                    {
+                      color:
+                        performanceRatioPct >= 85
+                          ? isDarkTheme
+                            ? "#6EE7B7"
+                            : "#047857"
+                          : isDarkTheme
+                          ? "#FDE68A"
+                          : "#B45309",
+                    },
+                  ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                >
+                  {gCopy.ofExpectedPrefix} {performanceRatioPct}% {gCopy.ofExpectedMid}
+                  {expectedKwNow.toFixed(1)} {gCopy.ofExpectedEnd}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+
+          {/* Animated Celestial Artwork Switcher across ALL 10 Modes */}
+          <View style={styles.artworkBox}>
+            {mode === "night" && (
+              <View style={styles.artworkInner}>
+                <Svg width={82} height={74} viewBox="0 0 88 80">
+                  <Defs>
+                    <RadialGradient id="moonGlow" cx="48%" cy="42%" r="50%">
+                      <Stop offset="0%" stopColor="#FEF08A" stopOpacity="0.34" />
+                      <Stop offset="100%" stopColor="#FEF08A" stopOpacity="0" />
+                    </RadialGradient>
+                  </Defs>
+                  <Circle cx="44" cy="30" r="28" fill="url(#moonGlow)" />
+                  <Path
+                    d="M44 12 A22 22 0 1 0 70 50 A18 18 0 1 1 44 12 Z"
+                    fill="#FEF08A"
+                  />
+                  <Ellipse cx="34" cy="34" rx="2.5" ry="2" fill="#D97706" opacity="0.28" />
+                  <Ellipse cx="41" cy="46" rx="2" ry="1.5" fill="#D97706" opacity="0.25" />
+                </Svg>
+                <Animated.View style={[styles.cloudOverlay, { transform: [{ translateX: cloudShiftX }] }]}>
+                  <Svg width={66} height={36} viewBox="0 0 66 36">
+                    <Path
+                      d="M16 30 H50 C56 30 60 26 60 21 C60 16 56 13 51 13 C49 7 43 4 37 4 C29 4 23 9 22 15 C16 15 10 19 10 24 C10 28 13 30 16 30 Z"
+                      fill="#1E293B"
+                      stroke="rgba(254, 240, 138, 0.35)"
+                      strokeWidth="1"
+                    />
+                  </Svg>
+                </Animated.View>
+              </View>
+            )}
+
+            {mode === "sunny" && (
+              <View style={styles.artworkInner}>
+                <Animated.View style={{ transform: [{ rotate: sunSpinDeg }] }}>
+                  <Svg width={84} height={84} viewBox="0 0 100 100">
+                    <Defs>
+                      <RadialGradient id="sunHalo" cx="50%" cy="50%" r="50%">
+                        <Stop offset="0%" stopColor="#FFFBEB" stopOpacity="0.7" />
+                        <Stop offset="60%" stopColor="#F59E0B" stopOpacity="0.25" />
+                        <Stop offset="100%" stopColor="#F59E0B" stopOpacity="0" />
+                      </RadialGradient>
+                    </Defs>
+                    <Circle cx="50" cy="50" r="46" fill="url(#sunHalo)" />
+                    {[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map((deg) => {
+                      const a1 = ((deg - 5) * Math.PI) / 180;
+                      const a2 = ((deg + 5) * Math.PI) / 180;
+                      const x1 = 50 + Math.cos(a1) * 44;
+                      const y1 = 50 + Math.sin(a1) * 44;
+                      const x2 = 50 + Math.cos(a2) * 44;
+                      const y2 = 50 + Math.sin(a2) * 44;
+                      return (
+                        <Polygon
+                          key={deg}
+                          points={`50,50 ${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`}
+                          fill="#FEF08A"
+                          opacity="0.35"
+                        />
+                      );
+                    })}
+                    {[0, 45, 90, 135, 180, 225, 270, 315].map((deg) => {
+                      const r = (deg * Math.PI) / 180;
+                      return (
+                        <Line
+                          key={`t_${deg}`}
+                          x1={50 + Math.cos(r) * 23}
+                          y1={50 + Math.sin(r) * 23}
+                          x2={50 + Math.cos(r) * 30}
+                          y2={50 + Math.sin(r) * 30}
+                          stroke="#D97706"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                        />
+                      );
+                    })}
+                    <Circle cx="50" cy="50" r="18" fill="#F59E0B" />
+                    <Path d="M40 43 A14 14 0 0 1 56 36" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" opacity="0.8" />
+                  </Svg>
+                </Animated.View>
+                <Animated.View style={[styles.cloudOverlay, { transform: [{ translateX: cloudShiftX }], opacity: 0.9 }]}>
+                  <Svg width={56} height={30} viewBox="0 0 66 36">
+                    <Path
+                      d="M14 30 H52 C57 30 61 26 61 21 C61 16 57 13 52 13 C50 7 43 4 37 4 C29 4 23 9 22 15 C15 15 10 19 10 24 C10 28 12 30 14 30 Z"
+                      fill="#FFFFFF"
+                      stroke="#FEF08A"
+                      strokeWidth="1.2"
+                    />
+                  </Svg>
+                </Animated.View>
+              </View>
+            )}
+
+            {(mode === "partly_cloudy" || mode === "cloudy") && (
+              <View style={styles.artworkInner}>
+                <Svg width={84} height={74} viewBox="0 0 84 74">
+                  <Circle
+                    cx="32"
+                    cy="24"
+                    r={mode === "partly_cloudy" ? 16 : 13}
+                    fill="#F59E0B"
+                    opacity={mode === "partly_cloudy" ? 0.95 : 0.65}
+                  />
+                </Svg>
+                <Animated.View style={[styles.cloudOverlay, { transform: [{ translateX: cloudShiftX }] }]}>
+                  <Svg width={78} height={46} viewBox="0 0 80 48">
+                    <Path
+                      d="M16 40 H62 C70 40 76 34 76 27 C76 20 70 15 63 15 C59 7 50 3 41 4 C31 4 24 11 22 20 C14 20 8 25 8 32 C8 37 12 40 16 40 Z"
+                      fill="#FFFFFF"
+                      stroke={mode === "partly_cloudy" ? "#FEF08A" : "#CBD5E1"}
+                      strokeWidth="1.4"
+                    />
+                  </Svg>
+                </Animated.View>
+              </View>
+            )}
+
+            {mode === "hazy" && (
+              <View style={styles.artworkInner}>
+                <Svg width={80} height={72} viewBox="0 0 80 72">
+                  <Circle cx="40" cy="30" r="26" fill="#FDBA74" opacity="0.45" />
+                  <Circle cx="40" cy="30" r="17" fill="#EA580C" opacity="0.88" />
+                </Svg>
+                <Animated.View style={[styles.cloudOverlay, { transform: [{ translateX: cloudShiftX }], opacity: hazeFade }]}>
+                  <Svg width={76} height={36} viewBox="0 0 76 36">
+                    <Path d="M8 10 H62 M16 20 H70 M10 30 H58" stroke="#EA580C" strokeWidth="3.5" strokeLinecap="round" opacity="0.55" />
+                  </Svg>
+                </Animated.View>
+              </View>
+            )}
+
+            {mode === "sunset" && (
+              <View style={styles.artworkInner}>
+                <Svg width={84} height={74} viewBox="0 0 84 74">
+                  <Circle cx="44" cy="28" r="24" fill="#F59E0B" opacity="0.28" />
+                  <Circle cx="44" cy="28" r="16" fill="#F97316" />
+                </Svg>
+                <Animated.View style={[styles.cloudOverlay, { transform: [{ translateX: cloudShiftX }] }]}>
+                  <Svg width={76} height={42} viewBox="0 0 76 42">
+                    <Defs>
+                      <SvgGrad id="sunsetCloudGrad" x1="0" y1="0" x2="0" y2="1">
+                        <Stop offset="0%" stopColor="#FFFBEB" />
+                        <Stop offset="55%" stopColor="#FED7AA" />
+                        <Stop offset="100%" stopColor="#FB7185" />
+                      </SvgGrad>
+                    </Defs>
+                    <Path
+                      d="M14 36 H60 C67 36 72 31 72 25 C72 19 67 15 60 15 C57 8 49 4 41 5 C32 5 25 11 23 18 C16 18 10 23 10 29 C10 33 12 36 14 36 Z"
+                      fill="url(#sunsetCloudGrad)"
+                      stroke="#FEF08A"
+                      strokeWidth="1.5"
+                    />
+                  </Svg>
+                </Animated.View>
+              </View>
+            )}
+
+            {(mode === "showers" || mode === "rainy") && (
+              <View style={styles.artworkInner}>
+                <Svg width={84} height={76} viewBox="0 0 84 76">
+                  {mode === "showers" && <Circle cx="28" cy="20" r="12" fill="#F59E0B" />}
+                  <Path
+                    d="M16 42 H64 C71 42 76 37 76 31 C76 25 71 20 65 20 C62 12 54 8 45 9 C36 9 29 15 27 23 C19 23 13 28 13 34 C13 39 15 42 16 42 Z"
+                    fill="#334155"
+                    stroke="rgba(255,255,255,0.22)"
+                    strokeWidth="1"
+                  />
+                  <Line x1="28" y1="48" x2="24" y2="62" stroke="#38BDF8" strokeWidth="2.4" strokeLinecap="round" />
+                  <Line x1="42" y1="50" x2="38" y2="64" stroke="#E0F2FE" strokeWidth="2.4" strokeLinecap="round" />
+                  <Line x1="56" y1="48" x2="52" y2="62" stroke="#38BDF8" strokeWidth="2.4" strokeLinecap="round" />
+                </Svg>
+              </View>
+            )}
+
+            {mode === "thunderstorm" && (
+              <View style={styles.artworkInner}>
+                <Animated.View style={{ transform: [{ translateX: cloudShiftX }] }}>
+                  <Svg width={84} height={78} viewBox="0 0 84 78">
+                    <Path
+                      d="M16 40 H64 C71 40 76 35 76 29 C76 23 71 18 65 18 C62 10 54 6 45 7 C36 7 29 13 27 21 C19 21 13 26 13 32 C13 37 15 40 16 40 Z"
+                      fill="#1E293B"
+                      stroke="rgba(250, 204, 21, 0.55)"
+                      strokeWidth="1.2"
+                    />
+                    <Path
+                      d="M46 38 L37 54 L47 54 L38 72"
+                      stroke="#FDE047"
+                      strokeWidth="3.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      fill="none"
+                    />
+                  </Svg>
+                </Animated.View>
+              </View>
+            )}
+
+            {mode === "snow" && (
+              <View style={styles.artworkInner}>
+                <Animated.View style={{ transform: [{ translateX: cloudShiftX }] }}>
+                  <Svg width={84} height={76} viewBox="0 0 84 76">
+                    <Path
+                      d="M16 42 H64 C71 42 76 37 76 31 C76 25 71 20 65 20 C62 12 54 8 45 9 C36 9 29 15 27 23 C19 23 13 28 13 34 C13 39 15 42 16 42 Z"
+                      fill="#FFFFFF"
+                      stroke="#BAE6FD"
+                      strokeWidth="1.2"
+                    />
+                    <Path d="M28 52 V62 M23 57 H33" stroke="#0284C7" strokeWidth="1.8" strokeLinecap="round" />
+                    <Circle cx="44" cy="58" r="3" fill="#38BDF8" />
+                    <Path d="M58 52 V62 M53 57 H63" stroke="#0284C7" strokeWidth="1.8" strokeLinecap="round" />
+                  </Svg>
+                </Animated.View>
+              </View>
+            )}
+          </View>
+        </View>
+
+        {/* Website Spectrum Gradient Track */}
+        <View style={styles.spectrumSection}>
+          <View style={styles.trackContainer}>
+            <LinearGradient
+              colors={["#94A3B8", "#F59E0B", "#10B981"]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.spectrumBar}
+            />
+            <View
+              style={[
+                styles.trackDimMask,
+                {
+                  width: `${100 - markerPct}%`,
+                  backgroundColor: isDarkTheme
+                    ? "rgba(255, 255, 255, 0.14)"
+                    : "rgba(17, 24, 39, 0.10)",
+                },
+              ]}
+            />
+            <View
+              style={[
+                styles.markerDot,
+                {
+                  left: `${markerPct}%`,
+                  borderColor: sky.needleColor,
+                },
+              ]}
+            />
+          </View>
+          <View style={styles.trackScaleRow}>
+            <Text style={[styles.trackScaleText, TABULAR_NUMS, { color: sky.mutedColor }]}>
+              0.0 kW
+            </Text>
+            <Text style={[styles.trackScaleText, TABULAR_NUMS, { color: sky.mutedColor }]}>
+              {cap.toFixed(2)} kWp {gCopy.sizeLabel}
             </Text>
           </View>
         </View>
-      </View>
 
-      {/* 3-Column Luxury Micro Metrics directly below arch matching reference */}
-      <View style={styles.threeColRow}>
-        <View style={styles.colItem}>
-          <Text style={styles.colLabel}>Daily Goal</Text>
-          <Text style={styles.colValue}>
-            {peakFrac > 0 ? `${peakFrac}%` : "--"}
-          </Text>
+        {/* Compact Frosted Glass Weather & Air Quality HUD */}
+        <View
+          style={[
+            styles.wxHudCard,
+            {
+              backgroundColor: isDarkTheme
+                ? "rgba(15, 23, 42, 0.62)"
+                : "rgba(255, 255, 255, 0.72)",
+              borderColor: isDarkTheme
+                ? "rgba(255, 255, 255, 0.14)"
+                : "rgba(255, 255, 255, 0.94)",
+            },
+          ]}
+        >
+          {Platform.OS === "ios" && (
+            <BlurView
+              intensity={45}
+              tint={isDarkTheme ? "dark" : "light"}
+              style={StyleSheet.absoluteFill}
+            />
+          )}
+
+          <View style={styles.wxTopRow}>
+            <View style={styles.wxMainLeft}>
+              <View
+                style={[
+                  styles.wxIconBadge,
+                  {
+                    backgroundColor: isDarkTheme
+                      ? "rgba(255, 255, 255, 0.10)"
+                      : "rgba(17, 24, 39, 0.06)",
+                  },
+                ]}
+              >
+                {mode === "night" ? (
+                  <Moon size={16} color="#FDE047" />
+                ) : mode === "thunderstorm" ? (
+                  <CloudLightning size={16} color="#FACC15" />
+                ) : mode === "snow" ? (
+                  <Snowflake size={16} color="#0284C7" />
+                ) : mode === "rainy" || mode === "showers" ? (
+                  <CloudRain size={16} color="#0284C7" />
+                ) : mode === "cloudy" ? (
+                  <Cloud size={16} color="#475569" />
+                ) : mode === "partly_cloudy" ? (
+                  <CloudSun size={16} color="#D97706" />
+                ) : mode === "hazy" ? (
+                  <CloudFog size={16} color="#EA580C" />
+                ) : (
+                  <Sun size={16} color="#D97706" />
+                )}
+              </View>
+
+              {loading && !weather && !isPreview ? (
+                <SkeletonBox width={96} height={22} borderRadius={6} isDark={isDarkTheme} />
+              ) : (
+                <View style={styles.wxTempLine}>
+                  <RollingNumber
+                    value={effectiveTemp != null ? `${Math.round(effectiveTemp)}°C` : "--"}
+                    style={[styles.wxTempNum, { color: isDarkTheme ? "#FFFFFF" : "#111827" }]}
+                  />
+                  <Text
+                    style={[
+                      styles.wxCondText,
+                      { color: isDarkTheme ? "#CBD5E1" : "#374151" },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {effectiveCondition}
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            <View style={[styles.aqiBadge, { backgroundColor: aqiBadgeColors.bg }]}>
+              <View style={[styles.aqiDot, { backgroundColor: aqiBadgeColors.dot }]} />
+              <Text style={[styles.aqiText, TABULAR_NUMS, { color: aqiBadgeColors.text }]}>
+                AQI {weather?.usAqi != null ? Math.round(weather.usAqi) : "--"}
+              </Text>
+            </View>
+          </View>
+
+          <View
+            style={[
+              styles.wxDivider,
+              {
+                backgroundColor: isDarkTheme
+                  ? "rgba(255, 255, 255, 0.12)"
+                  : "rgba(17, 24, 39, 0.08)",
+              },
+            ]}
+          />
+
+          <View style={styles.wxBottomRow}>
+            <View style={styles.wxMetricCol}>
+              <View style={styles.wxMetricHead}>
+                <Droplets size={12} color="#0EA5E9" />
+                <Text style={[styles.wxMetricLabel, { color: sky.mutedColor }]} numberOfLines={1}>
+                  {gCopy.humidity}
+                </Text>
+              </View>
+              {loading && !weather && !isPreview ? (
+                <SkeletonBox width={38} height={15} borderRadius={5} isDark={isDarkTheme} />
+              ) : (
+                <Text
+                  style={[
+                    styles.wxMetricVal,
+                    TABULAR_NUMS,
+                    { color: isDarkTheme ? "#FFFFFF" : "#111827" },
+                  ]}
+                >
+                  {effectiveHumidity != null ? `${Math.round(effectiveHumidity)}%` : "--"}
+                </Text>
+              )}
+            </View>
+
+            <View style={styles.wxMetricCol}>
+              <View style={styles.wxMetricHead}>
+                <Wind size={12} color="#8B5CF6" />
+                <Text style={[styles.wxMetricLabel, { color: sky.mutedColor }]} numberOfLines={1}>
+                  {gCopy.wind}
+                </Text>
+              </View>
+              {loading && !weather && !isPreview ? (
+                <SkeletonBox width={46} height={15} borderRadius={5} isDark={isDarkTheme} />
+              ) : (
+                <Text
+                  style={[
+                    styles.wxMetricVal,
+                    TABULAR_NUMS,
+                    { color: isDarkTheme ? "#FFFFFF" : "#111827" },
+                  ]}
+                >
+                  {effectiveWind != null ? `${Math.round(effectiveWind)} km/h` : "--"}
+                </Text>
+              )}
+            </View>
+
+            <View style={styles.wxMetricCol}>
+              <View style={styles.wxMetricHead}>
+                <Sparkles size={12} color="#F59E0B" />
+                <Text style={[styles.wxMetricLabel, { color: sky.mutedColor }]} numberOfLines={1}>
+                  {gCopy.sunlight}
+                </Text>
+              </View>
+              {loading && !weather && !isPreview ? (
+                <SkeletonBox width={54} height={15} borderRadius={5} isDark={isDarkTheme} />
+              ) : (
+                <Text
+                  style={[
+                    styles.wxMetricVal,
+                    TABULAR_NUMS,
+                    { color: isDarkTheme ? "#FFFFFF" : "#111827" },
+                  ]}
+                >
+                  {effectiveSunStrength != null ? `${effectiveSunStrength} W/m²` : "--"}
+                </Text>
+              )}
+            </View>
+          </View>
         </View>
-        <View style={styles.colDivider} />
-        <View style={styles.colItem}>
-          <Text style={styles.colLabel}>Inverter Eff</Text>
-          <Text style={styles.colValue}>{efficiencyPct}%</Text>
-        </View>
-        <View style={styles.colDivider} />
-        <View style={styles.colItem}>
-          <Text style={styles.colLabel}>Capacity</Text>
-          <Text style={styles.colValue}>{maxCapacityKwp.toFixed(2)} kW</Text>
-        </View>
-      </View>
-    </View>
-  );
-};
+      </LinearGradient>
+    );
+  }
+);
 
 const styles = StyleSheet.create({
-  container: {
-    alignItems: "center",
-    justifyContent: "center",
-    width: "100%",
+  stageCard: {
+    marginHorizontal: 16,
+    marginTop: 6,
+    borderRadius: 26,
+    borderWidth: 1,
+    paddingHorizontal: 18,
+    paddingTop: 14,
+    paddingBottom: 16,
+    overflow: "hidden",
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.10,
+    shadowRadius: 24,
+    elevation: 5,
   },
-  svgWrap: {
-    width: 310,
-    height: 195,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  centerReadout: {
+  starDot: {
     position: "absolute",
-    top: 50,
-    alignItems: "center",
-    justifyContent: "center",
   },
-  heroNumber: {
-    fontSize: 54,
-    fontWeight: "300",
-    color: "#0F172A",
-    letterSpacing: -1,
-    lineHeight: 58,
-    includeFontPadding: false,
-  },
-  heroSubLabel: {
-    fontSize: 10,
-    fontWeight: "500",
-    color: "#64748B",
-    letterSpacing: 2.5,
-    marginTop: 2,
-  },
-  metaRow: {
+  shootingStarWrap: {
+    position: "absolute",
+    right: "28%",
+    top: "26%",
     flexDirection: "row",
     alignItems: "center",
-    marginTop: 8,
   },
-  metricBadge: {
-    backgroundColor: "#FEF3C7",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "#FDE68A",
+  shootingTail: {
+    width: 34,
+    height: 1.5,
+    borderRadius: 1,
   },
-  metricBadgeText: {
-    fontSize: 11,
+  shootingHead: {
+    width: 3.5,
+    height: 3.5,
+    borderRadius: 2,
+    backgroundColor: "#FFFFFF",
+  },
+  bgCloudWrapTop: {
+    position: "absolute",
+    top: 10,
+    left: "30%",
+  },
+  rainStreak: {
+    position: "absolute",
+    width: 1.5,
+    borderRadius: 1,
+  },
+  snowParticle: {
+    position: "absolute",
+    top: 8,
+    backgroundColor: "#FFFFFF",
+  },
+  dustMote: {
+    position: "absolute",
+    backgroundColor: "#FEF08A",
+  },
+  skylineWrap: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 42,
+  },
+  topRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  statusRow: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    marginRight: 7,
+  },
+  statusText: {
+    fontSize: 12.5,
     fontWeight: "600",
-    color: "#B45309",
+    letterSpacing: -0.1,
   },
-  dotSeparator: {
-    color: "#94A3B8",
-    marginHorizontal: 6,
-    fontSize: 10,
-  },
-  secondaryMeta: {
-    fontSize: 11,
-    color: "#64748B",
+  syncTimeText: {
+    fontSize: 11.5,
     fontWeight: "500",
   },
-  threeColRow: {
+  heroSplit: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    width: "90%",
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-    borderRadius: 18,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    marginTop: 4,
-    marginBottom: 8,
-    shadowColor: "#0F172A",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
-    elevation: 2,
+    marginTop: 10,
   },
-  colItem: {
+  heroLeft: {
     flex: 1,
+    paddingRight: 8,
+  },
+  kwLine: {
+    flexDirection: "row",
+    alignItems: "baseline",
+  },
+  heroKw: {
+    fontSize: 42,
+    fontWeight: "700",
+    letterSpacing: -1.5,
+    lineHeight: 46,
+  },
+  heroUnit: {
+    fontSize: 15,
+    fontWeight: "600",
+  },
+  modePill: {
+    alignSelf: "flex-start",
+    marginTop: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+    borderRadius: 99,
+    borderWidth: 1,
+  },
+  modePillText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    letterSpacing: -0.1,
+  },
+  subMetaRow: {
+    marginTop: 7,
+  },
+  subMetaText: {
+    fontSize: 11.5,
+    fontWeight: "500",
+  },
+  skyModelCheckText: {
+    fontSize: 12,
+    fontWeight: "700",
+    marginTop: 3,
+    letterSpacing: -0.1,
+  },
+  artworkBox: {
+    width: 84,
+    height: 78,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  artworkInner: {
+    width: 84,
+    height: 78,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cloudOverlay: {
+    position: "absolute",
+    bottom: 2,
+    right: 2,
+  },
+  spectrumSection: {
+    marginTop: 14,
+  },
+  trackContainer: {
+    height: 7,
+    borderRadius: 4,
+    overflow: "visible",
+    position: "relative",
+    justifyContent: "center",
+  },
+  spectrumBar: {
+    width: "100%",
+    height: 7,
+    borderRadius: 4,
+  },
+  trackDimMask: {
+    position: "absolute",
+    right: 0,
+    top: 0,
+    bottom: 0,
+    borderTopRightRadius: 4,
+    borderBottomRightRadius: 4,
+  },
+  markerDot: {
+    position: "absolute",
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    marginLeft: -6,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 2.5,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.25,
+    shadowRadius: 3,
+    elevation: 3,
+  },
+  trackScaleRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginTop: 5,
+  },
+  trackScaleText: {
+    fontSize: 10.5,
+    fontWeight: "500",
+  },
+  wxHudCard: {
+    marginTop: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    overflow: "hidden",
+  },
+  wxTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  wxMainLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    flex: 1,
+    marginRight: 8,
+  },
+  wxIconBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 10,
+  },
+  wxTempLine: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 8,
+    flexShrink: 1,
+  },
+  wxTempNum: {
+    fontSize: 21,
+    fontWeight: "700",
+    letterSpacing: -0.5,
+  },
+  wxCondText: {
+    fontSize: 12.5,
+    fontWeight: "500",
+  },
+  aqiBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 99,
+  },
+  aqiDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  aqiText: {
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  wxDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginVertical: 9,
+  },
+  wxBottomRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
     alignItems: "center",
   },
-  colLabel: {
+  wxMetricCol: {
+    flex: 1,
+  },
+  wxMetricHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginBottom: 2,
+  },
+  wxMetricLabel: {
     fontSize: 11,
-    color: "#64748B",
-    fontWeight: "400",
-    letterSpacing: 0.3,
+    fontWeight: "500",
   },
-  colValue: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#0F172A",
-    marginTop: 2,
-  },
-  colDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: "#E2E8F0",
+  wxMetricVal: {
+    fontSize: 13.5,
+    fontWeight: "700",
   },
 });

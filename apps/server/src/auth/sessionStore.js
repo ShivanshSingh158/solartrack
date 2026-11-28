@@ -1,17 +1,63 @@
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const { scheduleRemoteWrite } = require("../storage/upstashStore");
 
 /**
- * Enterprise In-Memory Session & Brute-Force Rate Limiter.
- * Provides cryptographically random 256-bit session tokens, rolling 24-hour expiration,
- * and adaptive IP rate-limiting to prevent credential stuffing attacks.
+ * Persistent File-Backed Session Store & Brute-Force Rate Limiter.
+ * Provides cryptographically random 256-bit session tokens, rolling expiration,
+ * disk persistence across server restarts, and adaptive IP rate-limiting.
  */
 
 const activeSessions = new Map();
 const loginAttempts = new Map();
+let loadedForDir = null;
 
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days rolling mobile session
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
+
+function getSessionsFilePath() {
+  const dataDir = process.env.SOLAR_DATA_DIR
+    ? path.resolve(process.env.SOLAR_DATA_DIR)
+    : path.resolve(__dirname, "..", "..", "..", "..", "data");
+  return path.join(dataDir, "secrets", "sessions.json");
+}
+
+function ensureLoaded() {
+  const filePath = getSessionsFilePath();
+  if (loadedForDir === filePath) return;
+  loadedForDir = filePath;
+  activeSessions.clear();
+  try {
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      const now = Date.now();
+      if (Array.isArray(parsed)) {
+        for (const s of parsed) {
+          if (s && s.token && s.expiresAt > now) {
+            activeSessions.set(s.token, s);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("[SessionStore] Load warning:", err.message);
+  }
+}
+
+function persistSessions() {
+  const filePath = getSessionsFilePath();
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const now = Date.now();
+    const valid = Array.from(activeSessions.values()).filter((s) => s.expiresAt > now);
+    fs.writeFileSync(filePath, JSON.stringify(valid, null, 2));
+    scheduleRemoteWrite("sessions", valid);
+  } catch (err) {
+    console.warn("[SessionStore] Persist warning:", err.message);
+  }
+}
 
 /**
  * Check if an IP address is currently locked out from login attempts.
@@ -29,7 +75,6 @@ function checkLoginRateLimit(ip) {
     return { allowed: false, remainingSec };
   }
 
-  // If lockout expired or window elapsed, clean up
   if (record.firstAttempt && now - record.firstAttempt > LOCKOUT_WINDOW_MS) {
     loginAttempts.delete(safeIp);
     return { allowed: true };
@@ -57,7 +102,9 @@ function recordLoginAttempt(ip, success) {
 
   if (record.count >= MAX_LOGIN_ATTEMPTS) {
     record.lockedUntil = now + LOCKOUT_WINDOW_MS;
-    console.warn(`[Security Guard] IP ${safeIp} locked out for 5 minutes due to ${record.count} failed login attempts.`);
+    console.warn(
+      `[Security Guard] IP ${safeIp} locked out for 5 minutes due to ${record.count} failed login attempts.`
+    );
   }
 
   loginAttempts.set(safeIp, record);
@@ -70,34 +117,47 @@ function recordLoginAttempt(ip, success) {
  * @returns {string} Session token
  */
 function createSession(username, metadata = {}) {
+  ensureLoaded();
   const token = crypto.randomBytes(32).toString("hex");
   const now = Date.now();
+  const ttl = Number(metadata.ttlMs) > 0 ? Number(metadata.ttlMs) : SESSION_TTL_MS;
   const session = {
     token,
     username: String(username || "User"),
+    profileId: metadata.profileId ? String(metadata.profileId) : null,
     createdAt: now,
-    expiresAt: now + SESSION_TTL_MS,
+    expiresAt: now + ttl,
     ip: metadata.ip || "unknown",
     userAgent: metadata.userAgent || "unknown",
   };
 
   activeSessions.set(token, session);
+  persistSessions();
   return token;
 }
 
 /**
- * Validate an active session token.
+ * Validate an active session token and extend rolling TTL when close to expiry.
  * @param {string} token
  * @returns {object|null}
  */
 function validateSession(token) {
+  ensureLoaded();
   if (!token || typeof token !== "string") return null;
   const session = activeSessions.get(token);
   if (!session) return null;
 
-  if (Date.now() > session.expiresAt) {
+  const now = Date.now();
+  if (now > session.expiresAt) {
     activeSessions.delete(token);
+    persistSessions();
     return null;
+  }
+
+  // Rolling extension if < 3 days remaining
+  if (session.expiresAt - now < 3 * 24 * 60 * 60 * 1000) {
+    session.expiresAt = now + SESSION_TTL_MS;
+    persistSessions();
   }
 
   return session;
@@ -109,15 +169,20 @@ function validateSession(token) {
  * @returns {boolean}
  */
 function revokeSession(token) {
+  ensureLoaded();
   if (!token || typeof token !== "string") return false;
-  return activeSessions.delete(token);
+  const existed = activeSessions.delete(token);
+  if (existed) persistSessions();
+  return existed;
 }
 
 /**
- * Revoke all active sessions (e.g. on emergency security reset).
+ * Revoke all active sessions.
  */
 function revokeAllSessions() {
+  ensureLoaded();
   activeSessions.clear();
+  persistSessions();
 }
 
 /**

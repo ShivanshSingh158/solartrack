@@ -248,6 +248,48 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
+          {isMultiPlant && (
+            <div
+              className="hidden xl:inline-flex items-center gap-1 p-0.5 rounded-full bg-slate-100/85 border border-slate-200/80"
+              role="group"
+              aria-label="Switch Solar System"
+            >
+              <button
+                type="button"
+                onClick={() => onSelectContext('combined')}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
+                  activeContext === 'combined'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                All ({allPlants.length})
+              </button>
+              {allPlants.slice(0, 3).map((plant, idx) => {
+                const isSelected = !isCombined && activeContext === plant.stationID;
+                const shortName =
+                  plant.plantName && plant.plantName.length > 14
+                    ? `${plant.plantName.slice(0, 13)}…`
+                    : plant.plantName || `System ${idx + 1}`;
+                return (
+                  <button
+                    key={plant.stationID}
+                    type="button"
+                    onClick={() => onSelectContext(plant.stationID)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-white text-emerald-800 shadow-2xs font-bold'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                    title={plant.plantName}
+                  >
+                    {shortName}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <HeaderSyncPopover
             syncRef={syncRef}
             isSyncOpen={isSyncOpen}

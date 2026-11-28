@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const { ACCOUNTS_FILE, TOKEN_FILE } = require("../config/env");
 const { loadSettings } = require("../config/settingsStore");
+const { scheduleRemoteWrite } = require("../storage/upstashStore");
 
 /**
  * Load all registered Waaree accounts from disk.
@@ -26,6 +27,7 @@ function saveAccounts(accounts) {
   try {
     fs.mkdirSync(path.dirname(ACCOUNTS_FILE), { recursive: true });
     fs.writeFileSync(ACCOUNTS_FILE, JSON.stringify(accounts, null, 2));
+    scheduleRemoteWrite("accounts", accounts);
   } catch (e) {
     console.error("[Registry] Error writing accounts.json:", e.message);
   }

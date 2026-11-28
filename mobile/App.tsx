@@ -1,9 +1,17 @@
-import React, { useState, useEffect } from "react";
-import { StyleSheet, View, ActivityIndicator } from "react-native";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense } from "react";
+import { Animated, StyleSheet, View } from "react-native";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
+import * as SplashScreen from "expo-splash-screen";
+import * as SystemUI from "expo-system-ui";
 import { Sun, TrendingUp, Activity, IndianRupee, Settings } from "lucide-react-native";
+import "./src/services/backgroundSolarTask";
+import { registerDeferredOtaSync } from "./src/services/otaUpdateService";
+import { ensureSolarNotificationChannels } from "./src/services/solarNotifications";
+import { registerSolarBackgroundTask } from "./src/services/backgroundSolarTask";
 import { solarClient, UserProfile } from "./src/api/solarClient";
+import { LanguageProvider, useAppLanguage } from "./src/context/LanguageContext";
+import { SolarAppProvider, useSolarApp } from "./src/context/SolarAppContext";
 import { LoginScreen } from "./src/screens/LoginScreen";
 import { CockpitScreen } from "./src/screens/CockpitScreen";
 import { HistoryScreen } from "./src/screens/HistoryScreen";
@@ -11,121 +19,232 @@ import { DiagnosticsScreen } from "./src/screens/DiagnosticsScreen";
 import { SavingsScreen } from "./src/screens/SavingsScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { FloatingPillTabBar, TabId, TabItemDef } from "./src/components/FloatingPillTabBar";
+import { getAtmospherePalette } from "./src/theme/solarTheme";
 
-const TABS: TabItemDef[] = [
-  { id: "cockpit",     label: "Cockpit",     Icon: Sun },
-  { id: "history",    label: "History",     Icon: TrendingUp },
-  { id: "diagnostics",label: "Health",      Icon: Activity },
-  { id: "savings",    label: "Credits",     Icon: IndianRupee },
-  { id: "settings",   label: "Settings",    Icon: Settings },
+SplashScreen.preventAutoHideAsync().catch(() => {});
+SystemUI.setBackgroundColorAsync("#F6F6F3").catch(() => {});
+
+const ContextSwitcherModal = React.lazy(() =>
+  import("./src/components/ContextSwitcherModal").then((m) => ({ default: m.ContextSwitcherModal }))
+);
+const LinkAccountModal = React.lazy(() =>
+  import("./src/components/LinkAccountModal").then((m) => ({ default: m.LinkAccountModal }))
+);
+
+const TAB_ICONS: Array<{ id: TabId; Icon: TabItemDef["Icon"] }> = [
+  { id: "cockpit", Icon: Sun },
+  { id: "history", Icon: TrendingUp },
+  { id: "diagnostics", Icon: Activity },
+  { id: "savings", Icon: IndianRupee },
+  { id: "settings", Icon: Settings },
 ];
 
-function MainApp({
-  user,
-  onLogout,
-}: {
-  user: UserProfile;
-  onLogout: () => void;
-}) {
-  const [activeTab, setActiveTab] = useState<TabId>("cockpit");
+const TabSceneContainer: React.FC<{ active: boolean; children: React.ReactNode }> = React.memo(
+  ({ active, children }) => {
+    const fadeAnim = useRef(new Animated.Value(active ? 1 : 0)).current;
 
-  const renderScreen = () => {
-    switch (activeTab) {
-      case "cockpit":
-        return (
-          <CockpitScreen
-            user={user}
-            onLogout={onLogout}
-            onNavigateDiagnostics={() => setActiveTab("diagnostics")}
-            onNavigateHistory={() => setActiveTab("history")}
-          />
-        );
-      case "history":
-        return <HistoryScreen user={user} />;
-      case "diagnostics":
-        return <DiagnosticsScreen user={user} onBack={() => setActiveTab("cockpit")} />;
-      case "savings":
-        return <SavingsScreen user={user} />;
-      case "settings":
-        return <SettingsScreen user={user} onLogout={onLogout} />;
-    }
-  };
+    useEffect(() => {
+      if (!active) {
+        fadeAnim.setValue(0);
+        return;
+      }
+      fadeAnim.setValue(0.88);
+      Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 95,
+        useNativeDriver: true,
+      }).start();
+    }, [active, fadeAnim]);
+
+    return (
+      <Animated.View
+        style={[
+          styles.tabScreen,
+          active ? styles.tabScreenActive : styles.tabScreenInactive,
+          active ? { opacity: fadeAnim } : { opacity: 0 },
+        ]}
+        pointerEvents={active ? "auto" : "none"}
+      >
+        {children}
+      </Animated.View>
+    );
+  }
+);
+
+const MainShell: React.FC = React.memo(() => {
+  const { user, activeContext, setActiveContext, updateUserProfile, atmosphereMode } = useSolarApp();
+  const { copy } = useAppLanguage();
+  const [activeTab, setActiveTab] = useState<TabId>("cockpit");
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+
+  const tabs = useMemo<TabItemDef[]>(
+    () => TAB_ICONS.map((t) => ({ id: t.id, label: copy.tabs[t.id], Icon: t.Icon })),
+    [copy]
+  );
+
+  const handleSelectTab = useCallback((tab: TabId) => {
+    setActiveTab(tab);
+  }, []);
+
+  const palette = getAtmospherePalette(atmosphereMode);
 
   return (
-    <View style={styles.appContainer}>
-      <View style={styles.screenArea}>{renderScreen()}</View>
-      <FloatingPillTabBar activeTab={activeTab} onSelect={setActiveTab} tabs={TABS} />
+    <View style={[styles.root, { backgroundColor: palette.canvasGradient[0] }]}>
+      <ExpoStatusBar style="dark" />
+      <View style={styles.screenArea}>
+        {/* All 5 tab modules stay mounted & static edge-to-edge under status bar */}
+        <TabSceneContainer active={activeTab === "cockpit"}>
+          <CockpitScreen
+            onNavigateHistory={() => handleSelectTab("history")}
+            onOpenContextSwitcher={() => setSwitcherOpen(true)}
+            onOpenLinkAccount={() => setLinkOpen(true)}
+          />
+        </TabSceneContainer>
+
+        <TabSceneContainer active={activeTab === "history"}>
+          <HistoryScreen />
+        </TabSceneContainer>
+
+        <TabSceneContainer active={activeTab === "diagnostics"}>
+          <DiagnosticsScreen />
+        </TabSceneContainer>
+
+        <TabSceneContainer active={activeTab === "savings"}>
+          <SavingsScreen />
+        </TabSceneContainer>
+
+        <TabSceneContainer active={activeTab === "settings"}>
+          <SettingsScreen onOpenLinkAccount={() => setLinkOpen(true)} />
+        </TabSceneContainer>
+      </View>
+
+      <FloatingPillTabBar
+        activeTab={activeTab}
+        onSelect={handleSelectTab}
+        tabs={tabs}
+        isDark={palette.isDark}
+      />
+
+      {switcherOpen && (
+        <Suspense fallback={null}>
+          <ContextSwitcherModal
+            visible={switcherOpen}
+            plants={user.plants || []}
+            activeContext={activeContext}
+            onSelect={setActiveContext}
+            onAddAccount={() => setLinkOpen(true)}
+            onClose={() => setSwitcherOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {linkOpen && (
+        <Suspense fallback={null}>
+          <LinkAccountModal
+            visible={linkOpen}
+            onClose={() => setLinkOpen(false)}
+            onLinked={updateUserProfile}
+          />
+        </Suspense>
+      )}
     </View>
   );
-}
+});
 
 export default function App() {
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<UserProfile | null>(null);
 
   useEffect(() => {
+    const cleanupOta = registerDeferredOtaSync();
+    ensureSolarNotificationChannels().catch(() => {});
+    registerSolarBackgroundTask().catch(() => {});
+
     (async () => {
       await solarClient.init();
       const savedUser = await solarClient.getSavedUser();
-      if (savedUser) {
+      if (savedUser && solarClient.getToken()) {
+        await solarClient.preloadSwrCache();
+        setUser(savedUser);
+        setLoading(false);
+        SplashScreen.hideAsync().catch(() => {});
+
+        // Non-blocking background verification & auto-heal (never blanks screen when offline/slow)
         const status = await solarClient.getStatus();
         if (status.authenticated) {
-          setUser(status.user || savedUser);
-        } else {
-          await solarClient.logout();
+          if (status.user) setUser(status.user);
+        } else if (!status.networkError) {
+          const restored = await solarClient.trySilentQuickReauth();
+          if (restored) {
+            setUser(restored);
+          } else {
+            await solarClient.logout(false);
+            setUser(null);
+          }
         }
+        return;
       }
       setLoading(false);
+      SplashScreen.hideAsync().catch(() => {});
     })();
+
+    return cleanupOta;
   }, []);
 
-  const handleLoginSuccess = (loggedInUser: UserProfile) => {
+  const handleLoginSuccess = useCallback((loggedInUser: UserProfile) => {
     setUser(loggedInUser);
-  };
+  }, []);
 
-  const handleLogout = async () => {
-    await solarClient.logout();
+  const handleLogoutComplete = useCallback(async (forgetDevice: boolean) => {
+    await solarClient.logout(forgetDevice);
     setUser(null);
-  };
+  }, []);
 
   if (loading) {
     return (
-      <View style={styles.splash}>
-        <ActivityIndicator size="large" color="#f59e0b" />
-      </View>
+      <SafeAreaProvider>
+        <View style={[styles.bootScreen, { backgroundColor: "#F6F6F3" }]} />
+      </SafeAreaProvider>
     );
   }
 
   return (
     <SafeAreaProvider>
-      <ExpoStatusBar style="light" />
-      <SafeAreaView style={styles.root} edges={["top"]}>
+      <LanguageProvider>
         {!user ? (
-          <LoginScreen onLoginSuccess={handleLoginSuccess} />
+          <View style={[styles.root, { backgroundColor: "#F6F6F3" }]}>
+            <ExpoStatusBar style="dark" />
+            <LoginScreen onLoginSuccess={handleLoginSuccess} />
+          </View>
         ) : (
-          <MainApp user={user} onLogout={handleLogout} />
+          <SolarAppProvider initialUser={user} onLogoutComplete={handleLogoutComplete}>
+            <MainShell />
+          </SolarAppProvider>
         )}
-      </SafeAreaView>
+      </LanguageProvider>
     </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-  splash: {
-    flex: 1,
-    backgroundColor: "#090d0b",
-    justifyContent: "center",
-    alignItems: "center",
-  },
   root: {
     flex: 1,
-    backgroundColor: "#090d0b",
   },
-  appContainer: {
+  bootScreen: {
     flex: 1,
-    backgroundColor: "#090d0b",
   },
   screenArea: {
     flex: 1,
+    position: "relative",
+  },
+  tabScreen: {
+    ...StyleSheet.absoluteFill,
+  },
+  tabScreenActive: {
+    zIndex: 2,
+  },
+  tabScreenInactive: {
+    zIndex: 0,
   },
 });

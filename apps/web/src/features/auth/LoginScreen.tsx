@@ -19,20 +19,23 @@ interface LoginScreenProps {
 interface SavedProfile {
   username: string;
   password?: string;
+  quickSignInToken?: string;
   displayName?: string;
+  accountsCount?: number;
+  plantCount?: number;
   savedAt: number;
 }
 
 const SAVED_PROFILE_STORAGE_KEY = 'solartrack_saved_profile';
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
-  // Lazy initialize saved profile
+  // Lazy initialize saved profile (prefers tokenized 1-Click profile, migrates legacy profiles cleanly)
   const [savedProfile, setSavedProfile] = useState<SavedProfile | null>(() => {
     try {
       const raw = localStorage.getItem(SAVED_PROFILE_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.username && parsed.password) {
+        if (parsed && parsed.username && (parsed.quickSignInToken || parsed.password)) {
           return parsed;
         }
       }
@@ -44,7 +47,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
 
   const [isQuickMode, setIsQuickMode] = useState<boolean>(() => Boolean(savedProfile));
   const [username, setUsername] = useState<string>(() => savedProfile?.username || '');
-  const [password, setPassword] = useState<string>(() => savedProfile?.password || '');
+  const [password, setPassword] = useState<string>('');
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -131,6 +134,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     return { sunX: Math.round(x), sunY: Math.round(y), isSunUp: true };
   }, []);
 
+  const persistSavedTokenProfile = (userObj: any, fallbackUsername: string, quickToken?: string | null) => {
+    if (!quickToken) return;
+    try {
+      const profileToStore: SavedProfile = {
+        username: userObj?.username || fallbackUsername,
+        displayName: userObj?.displayName || userObj?.username || fallbackUsername,
+        quickSignInToken: quickToken,
+        accountsCount: userObj?.accountsCount || 1,
+        plantCount: userObj?.plantCount || 1,
+        savedAt: Date.now(),
+      };
+      localStorage.setItem(SAVED_PROFILE_STORAGE_KEY, JSON.stringify(profileToStore));
+      setSavedProfile(profileToStore);
+    } catch {
+      // Storage quota/private mode ignore
+    }
+  };
+
   const executeLogin = async (userToSubmit: string, passToSubmit: string) => {
     setErrorMessage(null);
     setIsLoading(true);
@@ -139,20 +160,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
       const res = await ApiService.login({
         username: userToSubmit.trim(),
         password: passToSubmit.trim(),
+        rememberMe,
       });
       if (res && res.authenticated) {
-        if (rememberMe) {
-          try {
-            const profileToStore: SavedProfile = {
-              username: userToSubmit.trim(),
-              password: passToSubmit.trim(),
-              displayName: res.user?.username || userToSubmit.trim(),
-              savedAt: Date.now(),
-            };
-            localStorage.setItem(SAVED_PROFILE_STORAGE_KEY, JSON.stringify(profileToStore));
-          } catch {
-            // Storage quota/private mode ignore
-          }
+        if (rememberMe && res.quickSignInToken) {
+          persistSavedTokenProfile(res.user, userToSubmit.trim(), res.quickSignInToken);
         }
         onLoginSuccess(res.user);
       } else {
@@ -173,17 +185,42 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
   };
 
   const handleQuickLogin = async () => {
-    if (!savedProfile || !savedProfile.password) return;
-    await executeLogin(savedProfile.username, savedProfile.password);
+    if (!savedProfile) return;
+    if (savedProfile.quickSignInToken) {
+      setErrorMessage(null);
+      setIsLoading(true);
+      try {
+        const res = await ApiService.quickSignIn(savedProfile.quickSignInToken);
+        if (res && res.authenticated) {
+          persistSavedTokenProfile(res.user, savedProfile.username, savedProfile.quickSignInToken);
+          onLoginSuccess(res.user);
+          return;
+        }
+        setErrorMessage(res?.error || 'Saved 1-Click session expired. Please sign in again.');
+        setIsQuickMode(false);
+      } catch (err: any) {
+        setErrorMessage(err?.message || 'Network error during 1-Click Sign-In.');
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+    if (savedProfile.password) {
+      await executeLogin(savedProfile.username, savedProfile.password);
+    }
   };
 
-  const handleRemoveSavedProfile = () => {
+  const handleRemoveSavedProfile = async () => {
+    const tokenToRevoke = savedProfile?.quickSignInToken;
     try {
       localStorage.removeItem(SAVED_PROFILE_STORAGE_KEY);
     } catch {}
     setSavedProfile(null);
     setIsQuickMode(false);
     setPassword('');
+    if (tokenToRevoke) {
+      await ApiService.logout({ forgetDevice: true, quickSignInToken: tokenToRevoke });
+    }
   };
 
   return (
@@ -394,11 +431,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="font-bold text-slate-900 text-sm truncate">
-                    {savedProfile.username}
+                    {savedProfile.displayName || savedProfile.username}
                   </div>
                   <div className="flex items-center gap-1 text-xs text-emerald-600 font-medium mt-0.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                    <span>Credentials Active</span>
+                    <span>
+                      {(savedProfile.plantCount || 1) > 1
+                        ? `All ${savedProfile.plantCount} Solar Systems Active`
+                        : '1-Click Encrypted Vault Active'}
+                    </span>
                   </div>
                 </div>
               </div>

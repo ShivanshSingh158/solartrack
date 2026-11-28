@@ -2,6 +2,9 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const { PUBLIC_DIR } = require("./config/env");
+const { loadAccounts } = require("./waaree/accountsStore");
+const { isUpstashEnabled } = require("./storage/upstashStore");
+const { getISTDateParts } = require("./time/istClock");
 const { handleAuthRoutes } = require("./routes/authRoutes");
 const { handlePlantRoutes } = require("./routes/plantRoutes");
 const { handleSettingsRoutes } = require("./routes/settingsRoutes");
@@ -104,6 +107,24 @@ function createRequestHandler() {
     }
 
     const reqUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    if (
+      (reqUrl.pathname === "/api/healthz" || reqUrl.pathname === "/healthz") &&
+      (req.method === "GET" || req.method === "HEAD")
+    ) {
+      const payload = JSON.stringify({
+        ok: true,
+        status: "ok",
+        uptimeSec: Math.round(process.uptime()),
+        upstash: isUpstashEnabled(),
+        accounts: loadAccounts().length,
+        istTime: getISTDateParts().clockLabel,
+      });
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(req.method === "HEAD" ? undefined : payload);
+      return;
+    }
+
     for (const handler of routeHandlers) {
       if (await handler(req, res, reqUrl)) {
         return;

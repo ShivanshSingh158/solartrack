@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const fs = require("fs");
 const {
   checkLoginRateLimit,
@@ -7,11 +8,21 @@ const {
   revokeSession,
   extractSessionToken,
 } = require("../auth/sessionStore");
+const {
+  createOrUpdateProfileForLogin,
+  linkAccountToProfile,
+  unlinkAccountFromProfile,
+  verifyQuickSignInToken,
+  revokeQuickSignInToken,
+  getProfileBySession,
+  resolveAccountsForProfile,
+  getVaultedCredentials,
+} = require("../auth/appProfileStore");
 const { getPrimaryStationAndToken } = require("../waaree/accountsStore");
 const path = require("path");
 const { TOKEN_FILE } = require("../config/env");
 const { loadAccounts, saveAccounts } = require("../waaree/accountsStore");
-const { md5, queuedForwardToWaaree, sleep } = require("../waaree/httpClient");
+const { md5, queuedForwardToWaaree, isTokenExpiredResponse, sleep } = require("../waaree/httpClient");
 const { sendJson, readJsonBody } = require("./httpUtils");
 
 /**
@@ -60,14 +71,14 @@ async function authenticateAndUpsertAccount({
     );
 
     accObj = {
-      id: existingIdx >= 0 ? accounts[existingIdx].id : `acc-${Date.now()}`,
+      id: existingIdx >= 0 ? accounts[existingIdx].id : `acc-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
       username,
       token,
       plants: plants.map((p) => ({
         stationID: p.stationID || p.id,
         plantName: p.plantName || "Solar Station",
         country: p.country || "India",
-        capacity: "3.00",
+        capacity: String(p.capacity || "3.00"),
         createdDate: p.createdDate || "",
       })),
       lastSync: new Date().toISOString(),
@@ -86,6 +97,41 @@ async function authenticateAndUpsertAccount({
 }
 
 /**
+ * Validate every linked Waaree account in an AppProfile and refresh expired tokens
+ * using AES-256-GCM vaulted credentials so 1-Click Sign-In restores all IDs at once.
+ */
+async function refreshLinkedAccountsForProfile(profile) {
+  const linkedAccounts = resolveAccountsForProfile(profile);
+  const accountsStatus = [];
+  for (let i = 0; i < linkedAccounts.length; i++) {
+    const acc = linkedAccounts[i];
+    if (i > 0) await sleep(200);
+    let status = "active";
+    try {
+      const ping = await queuedForwardToWaaree("GET", "/generic/v0/plant/droplist", null, acc.token || "");
+      if (isTokenExpiredResponse(ping.status, ping.data)) {
+        const creds = getVaultedCredentials(profile, acc.id);
+        if (creds) {
+          const refreshed = await authenticateAndUpsertAccount({
+            username: creds.username,
+            password: creds.password,
+            saveTokenFile: i === 0,
+            insertAtStart: false,
+          });
+          status = refreshed?.accObj ? "refreshed" : "needs_reauth";
+        } else {
+          status = "needs_reauth";
+        }
+      }
+    } catch {
+      status = "cached";
+    }
+    accountsStatus.push({ accountId: acc.id, username: acc.username, status });
+  }
+  return { linkedAccounts, accountsStatus };
+}
+
+/**
  * Handle `/api/auth/*` and `/api/accounts*` routes.
  * @returns {Promise<boolean>}
  */
@@ -97,14 +143,23 @@ async function handleAuthRoutes(req, res, reqUrl) {
     const primary = getPrimaryStationAndToken();
 
     if (session) {
+      const profile = getProfileBySession(session);
+      const profileAccounts = resolveAccountsForProfile(profile);
+      const allPlants = profileAccounts.flatMap((a) => a.plants || []);
       sendJson(res, 200, {
         errno: 0,
         authenticated: true,
         user: {
+          profileId: profile?.profileId || null,
           username: session.username,
-          plantName: primary?.plantName || "Rooftop Solar Plant",
+          displayName: profile?.displayName || session.username,
+          plantName:
+            allPlants.length > 1
+              ? `Combined Fleet (${allPlants.length})`
+              : primary?.plantName || "Rooftop Solar Plant",
           stationID: primary?.stationId || "",
-          accountsCount: accounts.length,
+          accountsCount: profileAccounts.length || accounts.length,
+          plantCount: allPlants.length,
         },
       });
       return true;
@@ -131,7 +186,9 @@ async function handleAuthRoutes(req, res, reqUrl) {
 
     try {
       const body = await readJsonBody(req);
-      const { username, password } = body || {};
+      const username = String(body?.username || "").trim();
+      const password = String(body?.password || "").trim();
+      const rememberMe = body?.rememberMe !== false;
 
       if (!username || !password) {
         sendJson(res, 400, { errno: -1, error: "Waaree username and password required" });
@@ -147,22 +204,42 @@ async function handleAuthRoutes(req, res, reqUrl) {
 
       if (accObj && result.data && result.data.errno === 0) {
         recordLoginAttempt(ip, true);
+        const { profile, quickSignInToken } = createOrUpdateProfileForLogin({
+          username: accObj.username,
+          password,
+          accountId: accObj.id,
+          displayName: accObj.plants?.[0]?.plantName?.trim() || accObj.username,
+          rememberMe,
+          deviceLabel: String(req.headers["user-agent"] || "SolarTrack Web").slice(0, 64),
+        });
+        const profileAccounts = resolveAccountsForProfile(profile);
+        const allPlants = profileAccounts.flatMap((a) => a.plants || []);
+
         const sessionToken = createSession(username, {
           ip,
           userAgent: req.headers["user-agent"],
+          profileId: profile.profileId,
         });
         res.setHeader(
           "Set-Cookie",
-          `solartrack_session=${sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400`
+          `solartrack_session=${sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800`
         );
         sendJson(res, 200, {
           errno: 0,
           authenticated: true,
           sessionToken,
+          quickSignInToken,
           user: {
+            profileId: profile.profileId,
             username: accObj.username,
-            plantName: accObj.plants?.[0]?.plantName || "Rooftop Solar Plant",
+            displayName: profile.displayName || accObj.username,
+            plantName:
+              allPlants.length > 1
+                ? `Combined Fleet (${allPlants.length})`
+                : accObj.plants?.[0]?.plantName || "Rooftop Solar Plant",
             stationID: accObj.plants?.[0]?.stationID || "",
+            accountsCount: profileAccounts.length,
+            plantCount: allPlants.length,
           },
         });
       } else {
@@ -179,11 +256,80 @@ async function handleAuthRoutes(req, res, reqUrl) {
     return true;
   }
 
+  if (reqUrl.pathname === "/api/auth/quick-signin" && req.method === "POST") {
+    const ip = req.headers["x-forwarded-for"] || req.socket.remoteAddress || "127.0.0.1";
+    try {
+      const body = await readJsonBody(req);
+      const quickSignInToken = String(body?.quickSignInToken || "").trim();
+      const verified = verifyQuickSignInToken(quickSignInToken);
+      if (!verified) {
+        sendJson(res, 401, {
+          errno: 401,
+          authenticated: false,
+          error: "Saved sign-in token expired or cleared. Please sign in with your password.",
+        });
+        return true;
+      }
+
+      const { profile } = verified;
+      const { linkedAccounts, accountsStatus } = await refreshLinkedAccountsForProfile(profile);
+      if (linkedAccounts.length === 0) {
+        sendJson(res, 401, {
+          errno: 401,
+          authenticated: false,
+          error: "No Waaree accounts linked to this saved profile.",
+        });
+        return true;
+      }
+
+      const sessionToken = createSession(profile.primaryUsername, {
+        ip,
+        userAgent: req.headers["user-agent"] || "SolarTrackWeb/2.0",
+        profileId: profile.profileId,
+      });
+      res.setHeader(
+        "Set-Cookie",
+        `solartrack_session=${sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800`
+      );
+
+      const allPlants = linkedAccounts.flatMap((a) => a.plants || []);
+      const primary = allPlants[0] || null;
+
+      sendJson(res, 200, {
+        errno: 0,
+        authenticated: true,
+        sessionToken,
+        user: {
+          profileId: profile.profileId,
+          username: profile.primaryUsername,
+          displayName: profile.displayName || profile.primaryUsername,
+          plantName:
+            allPlants.length > 1
+              ? `Combined Fleet (${allPlants.length})`
+              : primary?.plantName || "Rooftop Solar Plant",
+          stationID: primary?.stationID || "",
+          accountsCount: linkedAccounts.length,
+          plantCount: allPlants.length,
+        },
+        accountsStatus,
+      });
+    } catch (err) {
+      sendJson(res, 500, { errno: -1, error: err.message });
+    }
+    return true;
+  }
+
   if (reqUrl.pathname === "/api/auth/logout" && req.method === "POST") {
     const sessionToken = extractSessionToken(req);
     if (sessionToken) {
       revokeSession(sessionToken);
     }
+    try {
+      const body = await readJsonBody(req);
+      if (body?.forgetDevice && body?.quickSignInToken) {
+        revokeQuickSignInToken(String(body.quickSignInToken));
+      }
+    } catch {}
     res.setHeader(
       "Set-Cookie",
       `solartrack_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0`
@@ -280,10 +426,24 @@ async function handleAuthRoutes(req, res, reqUrl) {
         insertAtStart: false,
       });
       if (accObj) {
+        const session = validateSession(extractSessionToken(req));
+        const profile = getProfileBySession(session);
+        linkAccountToProfile({
+          profileId: profile?.profileId,
+          username: accObj.username,
+          password,
+          accountId: accObj.id,
+          rememberMe: true,
+        });
         sendJson(res, 200, {
           errno: 0,
           message: "Account connected successfully",
-          account: accObj,
+          account: {
+            id: accObj.id,
+            username: accObj.username,
+            plants: accObj.plants,
+            lastSync: accObj.lastSync,
+          },
         });
       } else {
         sendJson(res, 401, {
@@ -299,6 +459,9 @@ async function handleAuthRoutes(req, res, reqUrl) {
 
   if (reqUrl.pathname.startsWith("/api/accounts/") && req.method === "DELETE") {
     const accId = reqUrl.pathname.replace("/api/accounts/", "");
+    const session = validateSession(extractSessionToken(req));
+    const profile = getProfileBySession(session);
+    unlinkAccountFromProfile({ profileId: profile?.profileId, accountId: accId });
     const accounts = loadAccounts().filter((a) => a.id !== accId);
     saveAccounts(accounts);
     sendJson(res, 200, { errno: 0, message: "Account removed" });
@@ -311,4 +474,5 @@ async function handleAuthRoutes(req, res, reqUrl) {
 module.exports = {
   handleAuthRoutes,
   authenticateAndUpsertAccount,
+  refreshLinkedAccountsForProfile,
 };

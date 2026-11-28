@@ -333,7 +333,15 @@ export const ApiService = {
   async getAuthStatus(): Promise<{
     errno: number;
     authenticated: boolean;
-    user?: { username: string; plantName: string; stationID: string; accountsCount: number };
+    user?: {
+      profileId?: string | null;
+      username: string;
+      displayName?: string;
+      plantName: string;
+      stationID: string;
+      accountsCount: number;
+      plantCount?: number;
+    };
     hasConfiguredAccount?: boolean;
   }> {
     try {
@@ -344,11 +352,20 @@ export const ApiService = {
     }
   },
 
-  async login(payload: { username: string; password: string }): Promise<{
+  async login(payload: { username: string; password: string; rememberMe?: boolean }): Promise<{
     errno: number;
     authenticated: boolean;
     sessionToken?: string;
-    user?: { username: string; plantName: string; stationID: string };
+    quickSignInToken?: string | null;
+    user?: {
+      profileId?: string | null;
+      username: string;
+      displayName?: string;
+      plantName: string;
+      stationID: string;
+      accountsCount?: number;
+      plantCount?: number;
+    };
     error?: string;
   }> {
     try {
@@ -363,9 +380,43 @@ export const ApiService = {
     }
   },
 
-  async logout(): Promise<{ errno: number; authenticated: boolean; message?: string }> {
+  async quickSignIn(quickSignInToken: string): Promise<{
+    errno: number;
+    authenticated: boolean;
+    sessionToken?: string;
+    user?: {
+      profileId?: string | null;
+      username: string;
+      displayName?: string;
+      plantName: string;
+      stationID: string;
+      accountsCount?: number;
+      plantCount?: number;
+    };
+    error?: string;
+  }> {
     try {
-      const res = await fetch('/api/auth/logout', { method: 'POST' });
+      const res = await fetch('/api/auth/quick-signin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ quickSignInToken }),
+      });
+      return await res.json();
+    } catch (err: any) {
+      return { errno: -1, authenticated: false, error: err?.message || '1-Click Sign-In failed' };
+    }
+  },
+
+  async logout(options?: {
+    forgetDevice?: boolean;
+    quickSignInToken?: string;
+  }): Promise<{ errno: number; authenticated: boolean; message?: string }> {
+    try {
+      const res = await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(options || {}),
+      });
       return await res.json();
     } catch {
       return { errno: 0, authenticated: false };

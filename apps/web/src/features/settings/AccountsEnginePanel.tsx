@@ -39,6 +39,8 @@ interface AccountsEnginePanelProps extends BasePanelProps {
 
 export const AccountsEnginePanel: React.FC<AccountsEnginePanelProps> = ({
   accounts,
+  activeContext,
+  onSelectContext,
   onOpenAddAccount,
   onAccountsUpdated,
   onRefresh,
@@ -84,32 +86,73 @@ export const AccountsEnginePanel: React.FC<AccountsEnginePanelProps> = ({
   };
 
   const baseline = weatherData?.annualBaseline;
+  const allPlants = accounts.flatMap((a) =>
+    (a.plants || []).map((p) => ({ ...p, username: a.username }))
+  );
+  const isMultiPlant = allPlants.length >= 2;
 
   return (
     <div className="p-5 sm:p-6 space-y-6 max-w-3xl">
-      {/* 1. CONNECTED WAAREE CLOUD ACCOUNT */}
+      {/* 1. CONNECTED WAAREE CLOUD ACCOUNTS & VIEW SWITCHER */}
       <div>
-        <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center justify-between mb-3 gap-3">
           <div>
             <h4 className="text-[12px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
               <Users className="w-4 h-4 text-emerald-600" />
-              Connected Waaree Cloud Account
+              Connected Waaree Accounts ({accounts.length})
             </h4>
             <p className="text-[11.5px] text-slate-500 mt-0.5">
-              Live link to digital.waaree.com for automated rooftop telemetry sync.
+              Combine multiple Waaree IDs in one 1-Click login — synced with Mobile &amp; Website.
             </p>
           </div>
 
-          {accounts.length === 0 && (
-            <button
-              type="button"
-              onClick={onOpenAddAccount}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-[12px] font-bold hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer shadow-2xs"
-            >
-              <Plus className="w-3.5 h-3.5" /> Connect Account
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onOpenAddAccount}
+            className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-[12px] font-bold hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            {accounts.length === 0 ? 'Connect Account' : 'Add Another Waaree ID'}
+          </button>
         </div>
+
+        {isMultiPlant && (
+          <div className="mb-3 p-3 rounded-2xl bg-emerald-50/60 border border-emerald-200/70 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-emerald-950">
+              Active View Mode
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSelectContext('combined')}
+                className={`px-3 py-1 rounded-full text-[11.5px] font-bold border transition cursor-pointer ${
+                  activeContext === 'combined'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                All Systems Combined ({allPlants.length})
+              </button>
+              {allPlants.map((p) => {
+                const selected = activeContext === p.stationID;
+                return (
+                  <button
+                    key={p.stationID}
+                    type="button"
+                    onClick={() => onSelectContext(p.stationID)}
+                    className={`px-3 py-1 rounded-full text-[11.5px] font-semibold border transition cursor-pointer ${
+                      selected
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {p.plantName}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {accounts.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-[12.5px] text-slate-500 space-y-2">

@@ -25,7 +25,7 @@ const {
   getISTClockSnapshot,
   parseClockMins,
 } = require("../time/istClock");
-const { getPrimaryStationAndToken } = require("../waaree/accountsStore");
+const { getPrimaryStationAndToken, loadAccounts } = require("../waaree/accountsStore");
 const { sleep } = require("../waaree/httpClient");
 const {
   fetchWaareeFlowInternal,
@@ -811,9 +811,22 @@ async function runSimultaneousSync(
   }
 }
 
+function getAllFleetTargetStationIds() {
+  const ids = new Set(Array.from(sseSubscribers.keys()));
+  for (const acc of loadAccounts()) {
+    for (const p of Array.isArray(acc.plants) ? acc.plants : []) {
+      const sid = p?.stationID || p?.id;
+      if (sid) ids.add(sid);
+    }
+  }
+  const primary = getPrimaryStationAndToken();
+  if (primary.stationId) ids.add(primary.stationId);
+  return Array.from(ids);
+}
+
 /**
  * Start startup cache warm-up, 15s IST daily seal/rollover checkpoint watcher, and
- * adaptive 65s daytime / 180s nighttime SSE broadcast scheduler.
+ * adaptive 60s daytime fleet sync / night light-sleep scheduler.
  */
 function startSyncSchedulers() {
   let watcherLastYmd = getISTDateParts().ymd;
@@ -823,17 +836,17 @@ function startSyncSchedulers() {
   let watcherPostMidnightSealYmd = null;
 
   const startupTimer = setTimeout(() => {
-    const primary = getPrimaryStationAndToken();
-    if (primary.stationId && primary.token) {
-      runSimultaneousSync(primary.stationId, { force: false, trigger: "startup" }).catch(() => {});
-    }
+    const targets = getAllFleetTargetStationIds();
+    targets.forEach((sid, idx) => {
+      setTimeout(() => {
+        runSimultaneousSync(sid, { force: false, trigger: "startup" }).catch(() => {});
+      }, idx * 800);
+    });
   }, 1500);
 
   const rolloverInterval = setInterval(() => {
     const ist = getISTDateParts();
-    const targets = Array.from(
-      new Set([...Array.from(sseSubscribers.keys()), getPrimaryStationAndToken().stationId].filter(Boolean))
-    );
+    const targets = getAllFleetTargetStationIds();
 
     if (ist.ymd !== watcherLastYmd) {
       watcherLastYmd = ist.ymd;
@@ -899,12 +912,21 @@ function startSyncSchedulers() {
   const scheduleAdaptiveSync = () => {
     if (stopped) return;
     const ist = getISTDateParts();
-    const isDayWindow = ist.minutesSinceMidnight >= 270 && ist.minutesSinceMidnight <= 1140;
-    const delayMs = isDayWindow ? 65000 : 180000;
+    const weatherCache = getWeatherCache();
+    const sunriseMin = parseClockMins(weatherCache?.data?.todayForecast?.sunrise, 384);
+    const sunsetMin = parseClockMins(weatherCache?.data?.todayForecast?.sunset, 1040);
+    const isDayWindow =
+      ist.minutesSinceMidnight >= Math.max(270, sunriseMin - 30) &&
+      ist.minutesSinceMidnight <= Math.min(1260, sunsetMin + 25);
+    // Daytime active fleet sync every 60s; night light sleep skips polling unless browser SSE is attached
+    const delayMs = isDayWindow ? 60000 : 600000;
     adaptiveTimer = setTimeout(async () => {
       try {
-        if (sseSubscribers.size > 0) {
-          for (const sid of Array.from(sseSubscribers.keys())) {
+        if (isDayWindow || sseSubscribers.size > 0) {
+          const targets = isDayWindow
+            ? getAllFleetTargetStationIds()
+            : Array.from(sseSubscribers.keys());
+          for (const sid of targets) {
             await runSimultaneousSync(sid, { force: false, trigger: "scheduled" });
           }
         }
