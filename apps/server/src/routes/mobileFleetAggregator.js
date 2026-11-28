@@ -1,6 +1,12 @@
 const fs = require("fs");
 const solarTruth = require("@solar-track/core/physics");
-const { buildPhysicsModelForDate } = require("@solar-track/core/analytics");
+const {
+  buildPhysicsModelForDate,
+  buildSystemHealthReport,
+  simulateMonthlyPaybackHorizon,
+  computeDiscomCycleBreakdown,
+  reconcilePeriodCashPnl,
+} = require("@solar-track/core/analytics");
 const { buildCanonicalSolarSnapshot } = require("@solar-track/core/snapshot");
 const {
   DAY_RAW_CACHE_FILE,
@@ -1415,9 +1421,48 @@ async function buildV2HealthPayload({ profile, selectedStationId }) {
     : [];
   const healthSettings = loadSettings();
   const isSecondaryHealthPlant = isSecondaryFleetPlant(activePlant, fleetPlants);
-  const healthTodayKwh = resolvePlantEnergyTotals(activePlant, snap, healthSettings, null, {
+  const healthCanonical = computePlantCanonicalSummary(activePlant, snap, healthSettings, {
     usePlantCapacityOverride: isSecondaryHealthPlant,
-  }).todayKwh;
+  });
+  let webHealthReport = null;
+  if (healthCanonical) {
+    try {
+      webHealthReport = buildSystemHealthReport({
+        canonicalSnapshot: healthCanonical,
+        todayRaw: w.todayRaw || [],
+        yesterdayRaw: w.yesterdayRaw || [],
+        lastSyncedRaw: w.lastSyncedDay?.raw || null,
+        liveFlow: w.flow || null,
+        weatherData: snap?.weather || null,
+        intelligenceReport: snap?.intelligenceReport || null,
+        settings: healthSettings,
+      });
+    } catch {}
+  }
+  const resolvedEtaPct =
+    webHealthReport?.conversion?.weightedEtaPct ??
+    webHealthReport?.conversion?.liveEtaPct ??
+    etaPct;
+  const resolvedHeatLossWatts =
+    conversionLossWatts != null
+      ? Math.round(conversionLossWatts)
+      : webHealthReport?.conversion?.avgHeatLossWatts != null
+      ? Math.round(webHealthReport.conversion.avgHeatLossWatts)
+      : null;
+  const resolvedCellTempC =
+    webHealthReport?.thermalStress?.cellTempC ??
+    healthCanonical?.thermalAndElectrical?.cellTempC ??
+    null;
+  const resolvedAmbientTempC =
+    ambientTemp ?? snap?.weather?.current?.temperature ?? null;
+  const loggerDeliveryPct = webHealthReport?.logger?.rawDeliveryPct ?? null;
+  const healthTodayKwh = resolvePlantEnergyTotals(
+    activePlant,
+    snap,
+    healthSettings,
+    healthCanonical,
+    { usePlantCapacityOverride: isSecondaryHealthPlant }
+  ).todayKwh;
   const sync14Days = [];
   for (let offset = -13; offset <= 0; offset++) {
     const d = shiftISTYmd(offset);
@@ -1469,8 +1514,10 @@ async function buildV2HealthPayload({ profile, selectedStationId }) {
         : acKw && acKw > 0.05
         ? "Generating"
         : "Standby / Offline",
-      efficiencyPct: etaPct != null ? round1(etaPct) : null,
-      temperatureC: invTemp != null ? round1(invTemp) : null,
+      efficiencyPct: resolvedEtaPct != null ? round1(resolvedEtaPct) : null,
+      temperatureC: invTemp != null ? round1(invTemp) : resolvedCellTempC != null ? round1(resolvedCellTempC) : null,
+      cellTempC: resolvedCellTempC != null ? round1(resolvedCellTempC) : null,
+      loggerDeliveryPct: loggerDeliveryPct != null ? Math.round(loggerDeliveryPct) : null,
       lastPacketLabel: sum.lastUpdateDate || "Not synced",
     },
     mppt,
@@ -1483,9 +1530,10 @@ async function buildV2HealthPayload({ profile, selectedStationId }) {
       status: gridV != null && gridV > 160 ? "Synchronized" : isNight ? "Night Idle" : "Waiting",
     },
     thermalSafety: {
-      ambientTempC: ambientTemp != null ? round1(ambientTemp) : null,
+      ambientTempC: resolvedAmbientTempC != null ? round1(resolvedAmbientTempC) : null,
+      cellTempC: resolvedCellTempC != null ? round1(resolvedCellTempC) : null,
       boostTempC: boostTemp != null ? round1(boostTemp) : null,
-      conversionLossWatts: conversionLossWatts != null ? Math.round(conversionLossWatts) : null,
+      conversionLossWatts: resolvedHeatLossWatts,
       isoResistanceMohm: isoResistance != null ? round2(isoResistance) : null,
       isoStatus:
         isoResistance == null
@@ -1521,6 +1569,8 @@ async function buildV2SavingsPayload({ profile, contextParam }) {
   const tariff = Number(settings.tariffPerKwh) || 7.35;
   const systemCost = Number(settings.systemCost) || 185000;
   const govtSubsidyInr = Number(settings.govtSubsidyInr) || 0;
+  const panelWashCostInr = Number(settings.panelWashCostInr) || 0;
+  const tariffEscalationPct = Number(settings.tariffEscalationPct) || 0;
   const netInvestmentInr = Math.max(1000, systemCost - govtSubsidyInr);
   const billingCycleDay = Math.max(1, Math.min(28, Number(settings.billingCycleDay) || 1));
 
@@ -1531,29 +1581,37 @@ async function buildV2SavingsPayload({ profile, contextParam }) {
   let lifetimeInr = 0;
   let totalCap = 0;
 
+  const plantSummaries = [];
   for (const p of targetPlants) {
-    totalCap += p.capacityKwp || 3.0;
+    const isSecondary = isSecondaryFleetPlant(p, fleetPlants);
     const snap = snapshots.get(p.stationId);
-    const totals = resolvePlantEnergyTotals(p, snap, settings);
+    const totals = resolvePlantEnergyTotals(p, snap, settings, null, {
+      usePlantCapacityOverride: isSecondary,
+    });
+    const cap = totals.canonical?.config?.dcCapacityKwp ?? resolvePlantDcCapacityKwp(p, settings, fleetPlants);
+    totalCap += cap;
     todayKwh += totals.todayKwh;
     monthKwh += totals.monthKwh;
     lifetimeKwh += totals.lifetimeKwh;
     // Always compute strictly in INR using user's INR electricity tariff
     monthInr += Math.round(totals.monthKwh * tariff);
     lifetimeInr += Math.round(totals.lifetimeKwh * tariff);
+    plantSummaries.push({ plant: p, cap, snap, totals });
   }
 
   const todayInr = Math.round(todayKwh * tariff);
   const daysElapsedInMonth = Math.max(1, istClock.day);
   const avgDailyKwh = monthKwh > 0 ? monthKwh / daysElapsedInMonth : totalCap * 3.8;
-  const projectedAnnualInr = Math.round(avgDailyKwh * 365 * tariff);
-
-  const recoveredPct = round1(Math.min(100, (lifetimeInr / netInvestmentInr) * 100));
-  const remainingInr = Math.max(0, netInvestmentInr - lifetimeInr);
-  const estimatedYears =
+  let projectedAnnualInr = Math.round(avgDailyKwh * 365 * tariff);
+  let recoveredPct = round1(Math.min(100, (lifetimeInr / netInvestmentInr) * 100));
+  let remainingInr = Math.max(0, netInvestmentInr - lifetimeInr);
+  let estimatedYears =
     projectedAnnualInr > 0 ? round1(remainingInr / projectedAnnualInr) : null;
+  let lcoeInrPerKwh = null;
+  let netProfit10YrInr = null;
 
-  // DISCOM Billing Cycle calculation
+  // Canonical Website DISCOM Cycle + Seasonal Payback Horizon (exact Website parity)
+  const pad2 = (n) => String(n).padStart(2, "0");
   let cycleYear = istClock.year;
   let cycleMonth = istClock.month;
   if (istClock.day < billingCycleDay) {
@@ -1563,7 +1621,6 @@ async function buildV2SavingsPayload({ profile, contextParam }) {
       cycleYear -= 1;
     }
   }
-  const pad2 = (n) => String(n).padStart(2, "0");
   const cycleStartYmd = `${cycleYear}-${pad2(cycleMonth)}-${pad2(billingCycleDay)}`;
   let nextM = cycleMonth + 1;
   let nextY = cycleYear;
@@ -1573,32 +1630,108 @@ async function buildV2SavingsPayload({ profile, contextParam }) {
   }
   const cycleEndYmd = `${nextY}-${pad2(nextM)}-${pad2(billingCycleDay)}`;
 
-  // Approximate cycle kWh from monthly caches when cycle spans month boundary
-  let cycleKwh = 0;
-  for (const p of targetPlants) {
-    const curDays = await resolveMonthDaysForStation(p, istClock.year, istClock.month, istClock);
-    for (const d of curDays) {
-      const ymd = `${istClock.year}-${pad2(istClock.month)}-${pad2(d.index)}`;
-      if (ymd >= cycleStartYmd && ymd <= istClock.ymd) {
-        cycleKwh += Number(d.value) || 0;
+  let canonicalAnnualProjSum = 0;
+  let canonicalAnnualCount = 0;
+  let canonicalDiscomKwh = 0;
+  let canonicalDiscomPendingKwh = 0;
+  let canonicalDiscomConfirmedKwh = 0;
+  let canonicalDiscomUsed = false;
+  let canonicalCo2Kg = 0;
+  let canonicalCoalKg = 0;
+  let canonicalTrees = 0;
+  let canonicalEnvCount = 0;
+  let singlePlantPayback = null;
+
+  for (const { plant, cap, snap, totals } of plantSummaries) {
+    const can = totals.canonical;
+    if (!can) continue;
+    const capShare = totalCap > 0 ? cap / totalCap : 1 / plantSummaries.length;
+    const plantSysCost = Math.max(1000, Math.round(systemCost * capShare));
+    const plantSub = Math.round(govtSubsidyInr * capShare);
+
+    try {
+      const pb = simulateMonthlyPaybackHorizon({
+        canonicalSnapshot: can,
+        intelligenceReport: snap?.intelligenceReport || null,
+        annualBaseline: snap?.weather?.annualBaseline || null,
+        weatherData: snap?.weather || null,
+        tariffOverride: tariff,
+        systemCostOverride: plantSysCost,
+        subsidyInr: plantSub,
+        washCostInr: panelWashCostInr,
+        tariffEscalationPct,
+      });
+      if (pb && Number.isFinite(pb.year1ProjectedInr)) {
+        canonicalAnnualProjSum += pb.year1ProjectedInr;
+        canonicalAnnualCount += 1;
+        if (plantSummaries.length === 1) {
+          singlePlantPayback = pb;
+        }
       }
+    } catch {}
+
+    try {
+      const discom = computeDiscomCycleBreakdown(can, snap?.intelligenceReport || null, tariff);
+      if (discom) {
+        canonicalDiscomKwh += Number(discom.accruedPlusPendingKwh) || 0;
+        canonicalDiscomPendingKwh += Number(discom.pendingUnitsKwh) || 0;
+        canonicalDiscomConfirmedKwh += Number(discom.confirmedUnitsKwh) || 0;
+        canonicalDiscomUsed = true;
+      }
+    } catch {}
+
+    const env = can.environmental?.lifetimePhysical || can.environmental?.lifetime;
+    if (env && Number.isFinite(env.co2KgNum)) {
+      canonicalCo2Kg += env.co2KgNum;
+      canonicalCoalKg += Number(env.coalKgNum) || 0;
+      canonicalTrees += Number(env.trees) || 0;
+      canonicalEnvCount += 1;
     }
-    if (cycleMonth !== istClock.month) {
-      const prevDays = await resolveMonthDaysForStation(p, cycleYear, cycleMonth, istClock);
-      for (const d of prevDays) {
-        const ymd = `${cycleYear}-${pad2(cycleMonth)}-${pad2(d.index)}`;
+  }
+
+  if (canonicalAnnualCount > 0) {
+    projectedAnnualInr = Math.round(canonicalAnnualProjSum);
+  }
+  if (singlePlantPayback) {
+    const hasGap = singlePlantPayback.unloggedSavedInr > 0 || plantSummaries[0]?.totals?.canonical?.lifetime?.isEtotalAnchored;
+    recoveredPct = round1(hasGap ? singlePlantPayback.physicalPaidOffPct : singlePlantPayback.paidOffPct);
+    remainingInr = Math.max(0, netInvestmentInr - lifetimeInr);
+    estimatedYears = singlePlantPayback.breakevenYears ?? estimatedYears;
+    lcoeInrPerKwh = singlePlantPayback.lcoeAllInInrPerKwh ?? null;
+    netProfit10YrInr = singlePlantPayback.netProfit10YrInr ?? null;
+  } else if (projectedAnnualInr > 0) {
+    estimatedYears = round1(remainingInr / projectedAnnualInr);
+  }
+
+  let cycleKwh = canonicalDiscomUsed ? canonicalDiscomKwh : 0;
+  if (!canonicalDiscomUsed) {
+    for (const p of targetPlants) {
+      const curDays = await resolveMonthDaysForStation(p, istClock.year, istClock.month, istClock);
+      for (const d of curDays) {
+        const ymd = `${istClock.year}-${pad2(istClock.month)}-${pad2(d.index)}`;
         if (ymd >= cycleStartYmd && ymd <= istClock.ymd) {
           cycleKwh += Number(d.value) || 0;
         }
       }
+      if (cycleMonth !== istClock.month) {
+        const prevDays = await resolveMonthDaysForStation(p, cycleYear, cycleMonth, istClock);
+        for (const d of prevDays) {
+          const ymd = `${cycleYear}-${pad2(cycleMonth)}-${pad2(d.index)}`;
+          if (ymd >= cycleStartYmd && ymd <= istClock.ymd) {
+            cycleKwh += Number(d.value) || 0;
+          }
+        }
+      }
     }
-  }
-  if (cycleKwh === 0 && monthKwh > 0 && billingCycleDay === 1) {
-    cycleKwh = monthKwh;
+    if (cycleKwh === 0 && monthKwh > 0 && billingCycleDay === 1) {
+      cycleKwh = monthKwh;
+    }
   }
 
   const co2Factor = Number(settings.co2KgPerKwh) || 0.85;
-  const co2AvoidedKg = Math.round(lifetimeKwh * co2Factor);
+  const co2AvoidedKg = canonicalEnvCount > 0 ? Math.round(canonicalCo2Kg) : Math.round(lifetimeKwh * co2Factor);
+  const treesEquivalent = canonicalEnvCount > 0 ? canonicalTrees : Math.max(0, Math.floor(co2AvoidedKg / 22));
+  const coalSavedKg = canonicalEnvCount > 0 ? Math.round(canonicalCoalKg) : Math.round(lifetimeKwh * 0.4);
 
   // Month Cash P&L Attribution (Earned vs Weather Loss vs Dust Loss vs Pending Sync)
   let pnlIdealKwh = 0;
@@ -1684,22 +1817,28 @@ async function buildV2SavingsPayload({ profile, contextParam }) {
       systemCost,
       govtSubsidyInr,
       netInvestmentInr,
+      panelWashCostInr,
+      tariffEscalationPct,
       recoveredInr: lifetimeInr,
       recoveredPct,
       remainingInr,
       estimatedYears,
+      lcoeInrPerKwh,
+      netProfit10YrInr,
     },
     discomCycle: {
       billingCycleDay,
       cycleStartYmd,
       cycleEndYmd,
       cycleKwh: round1(cycleKwh),
+      confirmedUnitsKwh: canonicalDiscomUsed ? round1(canonicalDiscomConfirmedKwh) : round1(cycleKwh),
+      pendingUnitsKwh: canonicalDiscomUsed ? round1(canonicalDiscomPendingKwh) : 0,
       cycleSavingsInr: Math.round(cycleKwh * tariff),
     },
     environmental: {
       co2AvoidedKg,
-      treesEquivalent: Math.max(0, Math.round(co2AvoidedKg / 20)),
-      coalSavedKg: Math.round(lifetimeKwh * 0.4),
+      treesEquivalent,
+      coalSavedKg,
     },
   };
 }

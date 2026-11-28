@@ -294,6 +294,8 @@ export interface HealthPayload {
     status: string;
     efficiencyPct: number | null;
     temperatureC: number | null;
+    cellTempC?: number | null;
+    loggerDeliveryPct?: number | null;
     lastPacketLabel: string;
   } | null;
   mppt: Array<{
@@ -312,6 +314,7 @@ export interface HealthPayload {
   } | null;
   thermalSafety?: {
     ambientTempC: number | null;
+    cellTempC?: number | null;
     boostTempC: number | null;
     conversionLossWatts: number | null;
     isoResistanceMohm: number | null;
@@ -363,16 +366,22 @@ export interface SavingsPayload {
     systemCost: number;
     govtSubsidyInr: number;
     netInvestmentInr: number;
+    panelWashCostInr?: number;
+    tariffEscalationPct?: number;
     recoveredInr: number;
     recoveredPct: number;
     remainingInr: number;
     estimatedYears: number | null;
+    lcoeInrPerKwh?: number | null;
+    netProfit10YrInr?: number | null;
   };
   discomCycle: {
     billingCycleDay: number;
     cycleStartYmd: string;
     cycleEndYmd: string;
     cycleKwh: number;
+    confirmedUnitsKwh?: number;
+    pendingUnitsKwh?: number;
     cycleSavingsInr: number;
   };
   environmental: {
@@ -387,12 +396,21 @@ export interface AppSettingsPayload {
   plantLocation: { name: string; lat: number; lon: number };
   dcCapacityKwp: number;
   acInverterCapacityKw: number;
+  arrayTiltDeg?: number;
+  arrayAzimuthDeg?: number;
+  mountingType?: "open_rack" | "flush_rcc";
+  panelTechPreset?: "mono_perc" | "topcon" | "hjt" | "poly" | "custom";
   tariffPerKwh: number;
   billingCycleDay: number;
   systemCost: number;
   govtSubsidyInr: number;
+  panelWashCostInr?: number;
+  tariffEscalationPct?: number;
+  co2KgPerKwh?: number;
   washRecommendPct: number;
+  rainResetDailyMm?: number;
   offlineDelayMinutes: number;
+  underperformanceThresholdPct?: number;
   alertOfflineDelay: boolean;
   alertMorningYield: boolean;
   alertVoltageSpike: boolean;
