@@ -50,7 +50,7 @@ const TabSceneContainer: React.FC<{
   mounted: boolean;
   children: React.ReactNode;
 }> = React.memo(({ active, mounted, children }) => {
-  const fadeAnim = useRef(new Animated.Value(active ? 1 : 0)).current;
+  const fadeAnim = useRef(new Animated.Value(active ? 1 : 0.25)).current;
   const liftAnim = useRef(new Animated.Value(0)).current;
   const prevActiveRef = useRef<boolean>(active);
 
@@ -73,7 +73,7 @@ const TabSceneContainer: React.FC<{
         }),
       ]).start();
     } else if (!active && prevActiveRef.current) {
-      fadeAnim.setValue(0);
+      fadeAnim.setValue(0.25);
     }
     prevActiveRef.current = active;
   }, [active, fadeAnim, liftAnim]);
@@ -82,19 +82,26 @@ const TabSceneContainer: React.FC<{
 
   return (
     <TabActiveContext.Provider value={active}>
-      <Animated.View
+      <View
         collapsable={false}
         style={[
           styles.tabScreen,
-          active
-            ? [styles.tabScreenActive, { opacity: fadeAnim, transform: [{ translateY: liftAnim }] }]
-            : styles.tabScreenInactive,
+          active ? styles.tabScreenActive : styles.tabScreenInactive,
         ]}
         pointerEvents={active ? "auto" : "none"}
         importantForAccessibility={active ? "auto" : "no-hide-descendants"}
       >
-        {children}
-      </Animated.View>
+        <Animated.View
+          collapsable={false}
+          style={{
+            flex: 1,
+            opacity: fadeAnim,
+            transform: [{ translateY: liftAnim }],
+          }}
+        >
+          {children}
+        </Animated.View>
+      </View>
     </TabActiveContext.Provider>
   );
 });
@@ -356,14 +363,18 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   tabScreen: {
-    ...StyleSheet.absoluteFill,
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
   },
   tabScreenActive: {
-    opacity: 1,
-    transform: [{ translateX: 0 }],
+    display: "flex",
+    zIndex: 2,
   },
   tabScreenInactive: {
-    opacity: 0,
-    transform: [{ translateX: 10000 }],
+    display: "none",
+    zIndex: 0,
   },
 });
