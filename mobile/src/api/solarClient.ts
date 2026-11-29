@@ -931,7 +931,12 @@ class SolarApiClient {
     const isIdempotentGet = !options.method || options.method.toUpperCase() === "GET";
 
     try {
-      return await doFetch(currentOrigin, isLocal ? 2500 : timeoutMs);
+      const res = await doFetch(currentOrigin, isLocal ? 2500 : timeoutMs);
+      if (isIdempotentGet && !isLocal && (res.status === 502 || res.status === 503 || res.status === 504)) {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        return await doFetch(currentOrigin, timeoutMs);
+      }
+      return res;
     } catch (err) {
       const remoteOrigin = getOriginFromApiUrl(DEFAULT_REMOTE_URL);
       if (currentOrigin !== remoteOrigin) {

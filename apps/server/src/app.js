@@ -130,10 +130,20 @@ function createRequestHandler() {
       return;
     }
 
-    for (const handler of routeHandlers) {
-      if (await handler(req, res, reqUrl)) {
-        return;
+    try {
+      for (const handler of routeHandlers) {
+        if (await handler(req, res, reqUrl)) {
+          return;
+        }
       }
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ errno: -1, error: err?.message || "Internal server error" }));
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+      return;
     }
 
     serveStaticAsset(reqUrl.pathname, res);

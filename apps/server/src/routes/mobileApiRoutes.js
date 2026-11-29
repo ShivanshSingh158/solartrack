@@ -682,11 +682,12 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
     const auth = requireV2Session(req, res);
     if (!auth) return true;
     const context = reqUrl.searchParams.get("context") || "combined";
-    const { plants } = resolveContextPlants(auth.profile, context);
+    const { plants: fleetPlants } = resolveFleetPlants(auth.profile);
+    const { targetPlants } = resolveContextPlants(fleetPlants, context);
     const requestedStationId = reqUrl.searchParams.get("stationID");
     const stationIds = requestedStationId
       ? [requestedStationId]
-      : plants.map((p) => p.stationId).filter(Boolean);
+      : targetPlants.map((p) => p.stationId).filter(Boolean);
     handleSseStream(req, res, reqUrl, runSimultaneousSync, stationIds);
     return true;
   }
