@@ -44,6 +44,7 @@ const { runSimultaneousSync } = require("../sync/syncCoordinator");
 const { reverseGeocode, searchLocation } = require("../weather/geocoding");
 const {
   resolveFleetPlants,
+  resolveContextPlants,
   buildV2OverviewPayload,
   buildV2HistoryPayload,
   buildV2HealthPayload,
@@ -58,6 +59,7 @@ const {
   getAlertHistoryForProfile,
   loadAlertState,
   saveAlertState,
+  appendAlertHistory,
 } = require("../notifications/alertStateStore");
 const { dispatchAlertNotifications } = require("../notifications/expoPushClient");
 
@@ -677,7 +679,15 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
 
   // v2 SSE Live Stream: GET /api/app/v2/stream
   if (reqUrl.pathname === "/api/app/v2/stream" && req.method === "GET") {
-    handleSseStream(req, res, reqUrl, runSimultaneousSync);
+    const auth = requireV2Session(req, res);
+    if (!auth) return true;
+    const context = reqUrl.searchParams.get("context") || "combined";
+    const { plants } = resolveContextPlants(auth.profile, context);
+    const requestedStationId = reqUrl.searchParams.get("stationID");
+    const stationIds = requestedStationId
+      ? [requestedStationId]
+      : plants.map((p) => p.stationId).filter(Boolean);
+    handleSseStream(req, res, reqUrl, runSimultaneousSync, stationIds);
     return true;
   }
 
@@ -734,8 +744,21 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
       const profileId = auth.profile?.profileId || "default";
       const limit = Number(reqUrl.searchParams.get("limit")) || 30;
       const history = getAlertHistoryForProfile(profileId, limit);
-      const activeDevicesCount = getActiveDevicesForProfile(profileId).length;
-      sendJson(res, 200, { errno: 0, history, activeDevicesCount });
+      const activeDevices = getActiveDevicesForProfile(profileId);
+      const alertState = loadAlertState();
+      sendJson(res, 200, {
+        errno: 0,
+        history,
+        activeDevicesCount: activeDevices.length,
+        lastAutoTickIso: alertState.lastAutoTickIso || null,
+        lastPushError: alertState.lastPushError || null,
+        devices: activeDevices.map((d) => ({
+          deviceLabel: d.deviceLabel || "SolarTrack Mobile",
+          platform: d.platform || "android",
+          lang: d.lang || "en",
+          updatedAt: d.updatedAt || null,
+        })),
+      });
     } catch (err) {
       sendJson(res, 500, { errno: -1, error: err.message });
     }
@@ -765,36 +788,85 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
           context: body.context || "combined",
         });
       }
+      const delaySec = Math.max(0, Math.min(20, Math.round(Number(body?.delaySec) || 0)));
       const devices = getActiveDevicesForProfile(profileId);
-      const alertState = loadAlertState();
-      const ist = getISTDateParts();
-      const testAlert = {
-        type: "TEST_PUSH_ALERT",
-        severity: "info",
-        channelId: "solar-alerts",
-        priority: "high",
-        screen: "settings",
-        stationId: "test",
-        ymd: ist.ymd,
-        copyEn: {
-          title: "SolarTrack Server Push Verified",
-          body: `Background push notifications from server are ready (${ist.clockLabel} IST).`,
-        },
-        copyHi: {
-          title: "SolarTrack सर्वर अलर्ट सक्रिय है",
-          body: `सर्वर से बैकग्राउंड पुश नोटिफिकेशन सही से काम कर रहे हैं (${ist.clockLabel} IST)।`,
-        },
-      };
-      const outcome = await dispatchAlertNotifications({
-        alert: testAlert,
-        devices,
-        alertStateRef: alertState,
-      });
-      if (outcome.sentCount > 0) {
+
+      const dispatchTestNow = async () => {
+        const alertState = loadAlertState();
+        const ist = getISTDateParts();
+        const nowMs = Date.now();
+        const testAlert = {
+          type: "TEST_PUSH_ALERT",
+          severity: "info",
+          channelId: "solar-alerts",
+          priority: "high",
+          screen: "settings",
+          stationId: "test",
+          ymd: ist.ymd,
+          copyEn: {
+            title: "SolarTrack Server Push Verified",
+            body: `Server push delivery is working (${ist.clockLabel} IST).`,
+          },
+          copyHi: {
+            title: "SolarTrack सर्वर अलर्ट सक्रिय है",
+            body: `सर्वर से पुश नोटिफिकेशन सही से आ रहे हैं (${ist.clockLabel} IST)।`,
+          },
+        };
+        const outcome = await dispatchAlertNotifications({
+          alert: testAlert,
+          devices: getActiveDevicesForProfile(profileId),
+          alertStateRef: alertState,
+        });
+        appendAlertHistory(alertState, {
+          type: testAlert.type,
+          severity: testAlert.severity,
+          profileId,
+          stationId: "test",
+          title: testAlert.copyEn.title,
+          body: testAlert.copyEn.body,
+          ymd: ist.ymd,
+          createdAtMs: nowMs,
+          createdAtIso: new Date(nowMs).toISOString(),
+          deliveredDevices: outcome.sentCount,
+          deliveryStatus:
+            outcome.sentCount > 0 || outcome.telegramSent
+              ? "sent"
+              : devices.length === 0
+              ? "no_devices"
+              : "failed",
+          receiptStatus:
+            outcome.sentCount > 0 ? "pending" : devices.length === 0 ? "no_devices" : "failed",
+          ticketIds: outcome.ticketIds || [],
+          errorMessage: outcome.errors?.[0]?.message || null,
+        });
         saveAlertState(alertState);
+        return outcome;
+      };
+
+      if (delaySec > 0) {
+        const t = setTimeout(() => {
+          dispatchTestNow().catch((err) => {
+            console.warn("[TestPush] Delayed send failed:", err.message);
+          });
+        }, delaySec * 1000);
+        if (typeof t.unref === "function") t.unref();
+        sendJson(res, 200, {
+          errno: 0,
+          scheduled: true,
+          delaySec,
+          targetedDevices: devices.length,
+          sentCount: 0,
+          errorCount: 0,
+          activeDevicesCount: devices.length,
+        });
+        return true;
       }
+
+      const outcome = await dispatchTestNow();
       sendJson(res, 200, {
         errno: 0,
+        scheduled: false,
+        delaySec: 0,
         ...outcome,
         activeDevicesCount: devices.length,
       });

@@ -18,7 +18,30 @@ export type OtaManualStatus = "idle" | "checking" | "downloading" | "ready";
 
 let _activeOtaPromise: Promise<boolean> | null = null;
 let _lastCheckTimestamp = 0;
+let _pendingUpdateDownloaded = false;
+const _pendingListeners = new Set<() => void>();
 const CHECK_COOLDOWN_MS = 15 * 60 * 1000;
+
+export function isPendingOtaUpdateReady(): boolean {
+  return _pendingUpdateDownloaded;
+}
+
+export function subscribePendingOtaUpdate(listener: () => void): () => void {
+  _pendingListeners.add(listener);
+  return () => {
+    _pendingListeners.delete(listener);
+  };
+}
+
+function markPendingUpdateReady(): void {
+  if (_pendingUpdateDownloaded) return;
+  _pendingUpdateDownloaded = true;
+  _pendingListeners.forEach((cb) => {
+    try {
+      cb();
+    } catch {}
+  });
+}
 
 export function getOTAUpdateInfo(): OtaUpdateInfo {
   const appVersion = Application.nativeApplicationVersion || "1.0.0";
@@ -64,7 +87,9 @@ export async function syncOtaUpdateInBackground(silent = true): Promise<boolean>
       const check = await Updates.checkForUpdateAsync();
       if (check.isAvailable || check.isRollBackToEmbedded) {
         const fetchResult = await Updates.fetchUpdateAsync();
-        return Boolean(fetchResult?.isNew || check.isRollBackToEmbedded);
+        const ready = Boolean(fetchResult?.isNew || check.isRollBackToEmbedded);
+        if (ready) markPendingUpdateReady();
+        return ready;
       }
       return false;
     } catch (err: any) {

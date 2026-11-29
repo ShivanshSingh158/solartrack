@@ -6,7 +6,12 @@ const {
   simulateMonthlyPaybackHorizon,
   computeDiscomCycleBreakdown,
   reconcilePeriodCashPnl,
+  parseRawTelemetry,
 } = require("@solar-track/core/analytics");
+const {
+  reconstructConfirmedGapCurve,
+  lookupBridgedGapAtMinute,
+} = require("@solar-track/core/intelligence");
 const { buildCanonicalSolarSnapshot } = require("@solar-track/core/snapshot");
 const {
   DAY_RAW_CACHE_FILE,
@@ -921,6 +926,10 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
   let expectedSoFarKwh = 0;
   let isTodayDaylight = false;
   let actualDayKwh = 0;
+  let cloudDayKwh = 0;
+  let bufferDayKwh = 0;
+  let hasEstimatedBuffer = false;
+  let dayDataStatus = "real";
   let prevDayKwh = 0;
   let peakKw = 0;
   let peakTime = "--";
@@ -929,6 +938,7 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
   let hasDcCurve = false;
   let hasPrevDayCurve = false;
   let dayGaps = [];
+  let outageZones = [];
   let daySunriseMin = 360;
   let daySunsetMin = 1080;
 
@@ -954,7 +964,15 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
 
         // Exact match with Website PerformanceTab: reuse canonical.todayPhysics.model for Today when available
         if (selectedYmd === istClock.ymd && canonical?.todayPhysics?.model) {
-          return { plant: p, canonical, model: canonical.todayPhysics.model };
+          return {
+            plant: p,
+            canonical,
+            model: canonical.todayPhysics.model,
+            effectiveCap,
+            acCapacityKw: Number(overrides?.acInverterCapacityKw ?? effectiveCap),
+            surfaceLossPct,
+            ledgerRow,
+          };
         }
 
         const tiltKey = Number(overrides.arrayTiltDeg ?? 26.5).toFixed(1);
@@ -1012,9 +1030,25 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
             histWeather: dayWeather,
             surfaceLossPct,
           });
-          return { plant: p, canonical, model };
+          return {
+            plant: p,
+            canonical,
+            model,
+            effectiveCap,
+            acCapacityKw: Number(overrides?.acInverterCapacityKw ?? effectiveCap),
+            surfaceLossPct,
+            ledgerRow,
+          };
         } catch {
-          return { plant: p, canonical, model: null };
+          return {
+            plant: p,
+            canonical,
+            model: null,
+            effectiveCap,
+            acCapacityKw: Number(overrides?.acInverterCapacityKw ?? effectiveCap),
+            surfaceLossPct,
+            ledgerRow,
+          };
         }
       })
     );
@@ -1048,7 +1082,10 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
       }
     }
 
-    const [plantRawList, prevRawList] = await Promise.all([
+    const [sy, sm, sd] = selectedYmd.split("-").map((n) => parseInt(n, 10));
+    const [py, pm, pd] = prevDayYmd.split("-").map((n) => parseInt(n, 10));
+    const isSelectedToday = selectedYmd === istClock.ymd;
+    const [plantRawList, prevRawList, selectedDaysArr, prevDaysArr] = await Promise.all([
       Promise.all(
         targetPlants.map(async (p) => ({
           plant: p,
@@ -1061,6 +1098,12 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
           raw: await resolveRawDayForStation(p, prevDayYmd, istClock),
         }))
       ),
+      isSelectedToday
+        ? Promise.resolve([])
+        : Promise.all(targetPlants.map((p) => resolveMonthDaysForStation(p, sy, sm, istClock))),
+      isSelectedToday
+        ? Promise.resolve([])
+        : Promise.all(targetPlants.map((p) => resolveMonthDaysForStation(p, py, pm, istClock))),
     ]);
 
     const startMin = Math.max(300, Math.floor((daySunriseMin - 10) / 5) * 5);
@@ -1077,6 +1120,8 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
           minute: slot,
           time: formatHm(slot),
           actualKw: null,
+          estimatedKw: null,
+          source: "offline",
           dcKw: null,
           prevDayKw: null,
           expectedKw,
@@ -1091,8 +1136,10 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
     }
 
     const activeSampleMinutes = new Set();
+    const rawByStation = new Map();
 
     for (const { plant, raw } of plantRawList) {
+      rawByStation.set(plant.stationId, raw);
       const genSeries = Array.isArray(raw)
         ? raw.find((s) => s.variable === "generationPower") || raw.find((s) => s.variable === "pvPower")
         : null;
@@ -1138,28 +1185,246 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
       }
     }
 
+    // Reconstruct confirmed outage buffer & bridged curve identically to Website SolarComparisonChart
+    const gapModels = [];
+    const manualGridOffDatesSetting = Array.isArray(settings.manualGridOffDates) ? settings.manualGridOffDates : [];
+    let allManualGridOff = targetPlants.length > 0;
+
+    for (let idx = 0; idx < targetPlants.length; idx++) {
+      const p = targetPlants[idx];
+      const item = plantModels[idx];
+      const canonical = item?.canonical || canonicalByStation.get(p.stationId) || null;
+      const model = item?.model || null;
+      const raw = rawByStation.get(p.stationId) || [];
+      const manualList = Array.isArray(canonical?.manualGridOffDates)
+        ? canonical.manualGridOffDates
+        : manualGridOffDatesSetting;
+      const isManualGridOff = manualList.includes(selectedYmd) || Boolean(item?.ledgerRow?.isManualGridOff);
+      if (!isManualGridOff) allManualGridOff = false;
+
+      let plantCloudKwh = 0;
+      const isTodayConfirmed = isSelectedToday ? Boolean(canonical?.today?.isConfirmed) : true;
+      if (isSelectedToday) {
+        if (canonical?.today && typeof canonical.today.cloudKwh === "number") {
+          plantCloudKwh = isTodayConfirmed ? canonical.today.cloudKwh : 0;
+        } else {
+          plantCloudKwh = Number(canonical?.today?.displayKwh || 0);
+        }
+      } else {
+        const dayRows = selectedDaysArr[idx] || [];
+        const fromMonth = Number(dayRows.find((d) => d.index === sd)?.value) || 0;
+        const fromCanonicalYest =
+          selectedYmd === istClock.yesterdayYmd && canonical?.yesterday?.isConfirmed
+            ? Number(canonical.yesterday.displayKwh || 0)
+            : 0;
+        const fromSnapYest =
+          selectedYmd === istClock.yesterdayYmd
+            ? Number(snapshots.get(p.stationId)?.waaree?.summary?.generationYesterday || 0)
+            : 0;
+        const fromLedger =
+          item?.ledgerRow?.isConfirmed && Number(item?.ledgerRow?.realKwh || 0) > 0
+            ? Number(item.ledgerRow.realKwh)
+            : 0;
+        plantCloudKwh = Math.max(fromMonth, fromCanonicalYest, fromSnapYest, fromLedger);
+      }
+
+      const reconciledMap = canonical?.reconciledBufferByYmd || {};
+      const hasExplicitReconciled = Object.prototype.hasOwnProperty.call(reconciledMap, selectedYmd);
+      const targetBufferOverrideKwh = isManualGridOff
+        ? 0
+        : hasExplicitReconciled
+        ? Number(reconciledMap[selectedYmd]) || 0
+        : isSelectedToday
+        ? Number(canonical?.today?.bufferKwh ?? 0)
+        : null;
+      const isWifiOfflineFullDay = Boolean(
+        isSelectedToday &&
+          !isTodayConfirmed &&
+          plantCloudKwh <= 0.05 &&
+          !isManualGridOff &&
+          (Boolean(canonical?.today?.isEstimated) ||
+            isTodayDaylight ||
+            (targetBufferOverrideKwh || 0) > 0.05)
+      );
+
+      let gapRecovery = null;
+      if (model && (!isSelectedToday || isTodayDaylight || plantCloudKwh > 0.05 || (targetBufferOverrideKwh || 0) > 0.05 || istClock.minutesSinceMidnight > daySunriseMin)) {
+        const parsed = parseRawTelemetry(
+          Array.isArray(raw) ? raw : [],
+          model.sunriseMin ?? daySunriseMin,
+          model.sunsetMin ?? daySunsetMin
+        );
+        try {
+          gapRecovery = reconstructConfirmedGapCurve({
+            parsed,
+            physicsModel: model,
+            eepromKwh: plantCloudKwh,
+            acCapacityKw: item?.acCapacityKw || p.capacityKwp || 3.0,
+            surfaceLossPct: item?.surfaceLossPct || 0,
+            ymd: selectedYmd,
+            todayYmd: istClock.ymd,
+            commissioningYmd: p.createdDate || "2026-10-28",
+            nowMinutesIst: istClock.minutesSinceMidnight,
+            isManualGridOff,
+            isWifiOfflineFullDay,
+            targetBufferOverrideKwh,
+          });
+        } catch {
+          gapRecovery = null;
+        }
+      }
+
+      const plantBufferKwh = isManualGridOff
+        ? 0
+        : isSelectedToday
+        ? Number(canonical?.today?.bufferKwh ?? gapRecovery?.bufferedKwh ?? 0)
+        : Math.max(
+            0,
+            hasExplicitReconciled
+              ? Number(reconciledMap[selectedYmd]) || 0
+              : Number(gapRecovery?.bufferedKwh ?? 0)
+          );
+
+      cloudDayKwh += plantCloudKwh;
+      bufferDayKwh += plantBufferKwh;
+      gapModels.push({
+        stationId: p.stationId,
+        gapRecovery,
+        isManualGridOff,
+        plantBufferKwh,
+      });
+    }
+
+    cloudDayKwh = round2(cloudDayKwh);
+    bufferDayKwh = round2(bufferDayKwh);
+    hasEstimatedBuffer = bufferDayKwh > 0.05;
+
     hourlyCurve = Array.from(bucketMap.values()).sort((a, b) => a.minute - b.minute);
 
-    // Mask future points when viewing today
-    if (selectedYmd === istClock.ymd) {
-      for (const pt of hourlyCurve) {
-        if (pt.minute > istClock.minutesSinceMidnight + 5) {
-          pt.actualKw = null;
-          pt.dcKw = null;
+    // Mask future points when viewing today & tag Real / Estimated / Future
+    const cutoffMin = isSelectedToday ? istClock.minutesSinceMidnight + 5 : 24 * 60 + 60;
+    const isTodayFullOfflineEst =
+      isSelectedToday &&
+      isTodayDaylight &&
+      !allManualGridOff &&
+      cloudDayKwh <= 0.05 &&
+      (hasEstimatedBuffer || gapModels.some((gm) => gm.gapRecovery?.hasBridgedGaps));
+    const avgGapScale = (() => {
+      const kVals = gapModels
+        .map((gm) => gm.gapRecovery?.bridgedSegments?.[0]?.kGapApplied)
+        .filter((v) => typeof v === "number" && Number.isFinite(v) && v > 0);
+      if (kVals.length === 0) return 1.0;
+      return kVals.reduce((s, v) => s + v, 0) / kVals.length;
+    })();
+
+    for (const pt of hourlyCurve) {
+      if (isSelectedToday && pt.minute > cutoffMin) {
+        pt.actualKw = null;
+        pt.dcKw = null;
+        pt.estimatedKw = null;
+        pt.source = "future";
+        continue;
+      }
+
+      let bridgedSum = 0;
+      let hasBridgedAtSlot = false;
+      let hasEepromBridge = false;
+      for (const gm of gapModels) {
+        if (!gm.gapRecovery?.hasBridgedGaps) continue;
+        const hit = lookupBridgedGapAtMinute(gm.gapRecovery, pt.minute);
+        if (hit) {
+          hasBridgedAtSlot = true;
+          if (hit.kind === "EEPROM_CONFIRMED") hasEepromBridge = true;
+          const plantReal = pt.perPlant?.[gm.stationId];
+          bridgedSum += typeof plantReal === "number" ? plantReal : hit.kw;
+        } else if (typeof pt.perPlant?.[gm.stationId] === "number") {
+          bridgedSum += pt.perPlant[gm.stationId];
         }
+      }
+
+      if (pt.actualKw !== null) {
+        pt.source = "real";
+        // Seamless junction on boundary timestamps where estimated segment meets real dot
+        pt.estimatedKw = hasBridgedAtSlot ? round2(pt.actualKw) : null;
+      } else if (hasBridgedAtSlot) {
+        pt.estimatedKw = round2(bridgedSum);
+        pt.source = hasEepromBridge ? "eeprom_bridge" : "estimated";
+      } else if (isTodayFullOfflineEst && pt.minute >= daySunriseMin && pt.minute <= istClock.minutesSinceMidnight + 2) {
+        // Bridge the final <=10 min seam up to `now` so the dashed curve meets the live Sun beacon seamlessly
+        pt.estimatedKw = round2(Math.max(0, pt.expectedKw * avgGapScale));
+        pt.source = "estimated";
+      } else if (allManualGridOff) {
+        pt.estimatedKw = null;
+        pt.source = "grid_off";
+      } else {
+        pt.estimatedKw = null;
+        pt.source = "offline";
       }
     }
 
-    // Detect daytime telemetry gaps > 16 minutes
-    const sortedSamples = Array.from(activeSampleMinutes).sort((a, b) => a - b);
-    const sunriseCut = daySunriseMin + 15;
-    const sunsetCut = daySunsetMin - 15;
-    for (let i = 1; i < sortedSamples.length; i++) {
-      const prevM = sortedSamples[i - 1];
-      const currM = sortedSamples[i];
-      const diff = currM - prevM;
-      if (diff > 16 && currM > sunriseCut && prevM < sunsetCut) {
-        dayGaps.push({ startMin: prevM, endMin: currM, durationMin: diff });
+    // Build Website-matched outage buffer zones (morning pre-connect, midday dropouts, evening tail)
+    const rawZones = [];
+    for (const gm of gapModels) {
+      const segs = gm.gapRecovery?.bridgedSegments || [];
+      for (const seg of segs) {
+        if (seg.endMin <= seg.startMin + 5) continue;
+        rawZones.push({
+          startMin: Math.round(seg.startMin),
+          endMin: Math.round(seg.endMin),
+          kwh: round2(seg.recoveredKwh),
+          kind: seg.kind === "EEPROM_CONFIRMED" ? "eeprom_bridge" : "estimated",
+          isMorningPreConnect: Boolean(seg.isMorningPreConnect),
+        });
+      }
+    }
+    rawZones.sort((a, b) => a.startMin - b.startMin);
+    for (const z of rawZones) {
+      const prevZ = outageZones[outageZones.length - 1];
+      if (prevZ && z.startMin <= prevZ.endMin + 5 && z.kind === prevZ.kind) {
+        prevZ.endMin = Math.max(prevZ.endMin, z.endMin);
+        prevZ.kwh = round2(prevZ.kwh + z.kwh);
+      } else {
+        outageZones.push({ ...z });
+      }
+    }
+    if (isTodayFullOfflineEst && istClock.minutesSinceMidnight > daySunriseMin + 5) {
+      const visualEnd = Math.min(daySunsetMin, istClock.minutesSinceMidnight);
+      if (outageZones.length > 0) {
+        const lastZ = outageZones[outageZones.length - 1];
+        if (lastZ.kind === "estimated" && lastZ.endMin < visualEnd) {
+          lastZ.endMin = visualEnd;
+        }
+      } else {
+        outageZones.push({
+          startMin: Math.round(daySunriseMin),
+          endMin: Math.round(visualEnd),
+          kwh: round2(bufferDayKwh > 0.05 ? bufferDayKwh : actualDayKwh),
+          kind: "estimated",
+          isMorningPreConnect: true,
+        });
+      }
+    }
+
+    // Preserve `dayGaps` (outage zones if present, else interior raw sample gaps)
+    if (outageZones.length > 0) {
+      dayGaps = outageZones.map((z) => ({
+        startMin: z.startMin,
+        endMin: z.endMin,
+        durationMin: z.endMin - z.startMin,
+        kwh: z.kwh,
+        kind: z.kind,
+      }));
+    } else {
+      const sortedSamples = Array.from(activeSampleMinutes).sort((a, b) => a - b);
+      const sunriseCut = daySunriseMin + 15;
+      const sunsetCut = daySunsetMin - 15;
+      for (let i = 1; i < sortedSamples.length; i++) {
+        const prevM = sortedSamples[i - 1];
+        const currM = sortedSamples[i];
+        const diff = currM - prevM;
+        if (diff > 16 && currM > sunriseCut && prevM < sunsetCut) {
+          dayGaps.push({ startMin: prevM, endMin: currM, durationMin: diff });
+        }
       }
     }
 
@@ -1169,25 +1434,117 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
         peakTime = formatMinute12h(pt.minute);
       }
     }
+    if (peakKw <= 0.01 && hasEstimatedBuffer) {
+      for (const pt of hourlyCurve) {
+        if (pt.estimatedKw !== null && pt.estimatedKw > peakKw) {
+          peakKw = pt.estimatedKw;
+          peakTime = `${formatMinute12h(pt.minute)} (Est)`;
+        }
+      }
+    }
 
-    if (selectedYmd === istClock.ymd) {
-      actualDayKwh = round2(summaryTodayKwh);
+    if (isSelectedToday) {
+      actualDayKwh = round2(Math.max(summaryTodayKwh, cloudDayKwh + bufferDayKwh));
+      if (cloudDayKwh <= 0.05 && actualDayKwh > 0.05 && !allManualGridOff && bufferDayKwh <= 0.05) {
+        bufferDayKwh = actualDayKwh;
+        hasEstimatedBuffer = true;
+      }
       prevDayKwh = round1(summaryYesterdayKwh);
     } else {
-      const [sy, sm, sd] = selectedYmd.split("-").map((n) => parseInt(n, 10));
-      const [py, pm, pd] = prevDayYmd.split("-").map((n) => parseInt(n, 10));
-      const [daysArr, prevDaysArr] = await Promise.all([
-        Promise.all(targetPlants.map((p) => resolveMonthDaysForStation(p, sy, sm, istClock))),
-        Promise.all(targetPlants.map((p) => resolveMonthDaysForStation(p, py, pm, istClock))),
-      ]);
-      actualDayKwh = round2(
-        daysArr.reduce((acc, list) => acc + (Number(list.find((d) => d.index === sd)?.value) || 0), 0)
-      );
+      actualDayKwh = round2(cloudDayKwh + bufferDayKwh);
       prevDayKwh = round1(
         prevDaysArr.reduce((acc, list) => acc + (Number(list.find((d) => d.index === pd)?.value) || 0), 0)
       );
     }
+
+    if (allManualGridOff && cloudDayKwh <= 0.05) {
+      dayDataStatus = "grid_off";
+    } else if (hasEstimatedBuffer && cloudDayKwh > 0.05) {
+      dayDataStatus = "mixed";
+    } else if (hasEstimatedBuffer) {
+      dayDataStatus = "estimated";
+    } else {
+      dayDataStatus = "real";
+    }
   }
+
+  // Shared per-day reconciled breakdown helper (reused by both Week and Month views without mutating Month raw cloud `kwh`)
+  const manualGridOffSetting = Array.isArray(settings.manualGridOffDates) ? settings.manualGridOffDates : [];
+  const computeDayReconciledBreakdown = (ymd, dayNum, plantLists) => {
+    let realKwh = 0;
+    let bufferKwh = 0;
+    let expectedKwh = 0;
+    let anyManualGridOff = targetPlants.length > 0;
+
+    for (let idx = 0; idx < targetPlants.length; idx++) {
+      const p = targetPlants[idx];
+      const canonical = canonicalByStation.get(p.stationId) || null;
+      const snap = snapshots.get(p.stationId) || null;
+      const ledger = Array.isArray(snap?.intelligenceReport?.dailyLedger)
+        ? snap.intelligenceReport.dailyLedger
+        : [];
+      const entry = ledger.find((row) => row.ymd === ymd) || null;
+      const manualList = Array.isArray(canonical?.manualGridOffDates)
+        ? canonical.manualGridOffDates
+        : manualGridOffSetting;
+      const isManualGridOff = manualList.includes(ymd) || Boolean(entry?.isManualGridOff);
+      if (!isManualGridOff) anyManualGridOff = false;
+
+      let pReal = 0;
+      if (ymd === istClock.ymd) {
+        pReal = Number(canonical?.today?.cloudKwh ?? 0);
+        if (pReal <= 0 && summaryTodayKwh > 0 && targetPlants.length === 1) {
+          pReal = Math.max(0, summaryTodayKwh - Number(canonical?.today?.bufferKwh ?? 0));
+        }
+      } else {
+        const list = plantLists[idx] || [];
+        pReal = Number(list.find((x) => x.index === dayNum)?.value) || 0;
+      }
+
+      const pBuf =
+        isManualGridOff || ymd > istClock.ymd
+          ? 0
+          : Math.max(
+              0,
+              Number(
+                canonical?.reconciledBufferByYmd?.[ymd] ??
+                  (ymd === istClock.ymd ? canonical?.today?.bufferKwh : 0)
+              ) || 0
+            );
+
+      const pExp =
+        ymd === istClock.ymd
+          ? Number(canonical?.today?.fullDayTargetKwh ?? entry?.modeledAfterSoilingKwh ?? 0)
+          : Number(entry?.modeledAfterSoilingKwh ?? 0);
+
+      realKwh += pReal;
+      bufferKwh += pBuf;
+      expectedKwh += pExp;
+    }
+
+    const rReal = round1(realKwh);
+    const rBuf = round1(bufferKwh);
+    const totalKwh =
+      ymd === istClock.ymd && summaryTodayKwh > realKwh + bufferKwh
+        ? round1(summaryTodayKwh)
+        : round1(realKwh + bufferKwh);
+    const dataStatus =
+      anyManualGridOff && rReal <= 0.05
+        ? "grid_off"
+        : rBuf > 0.05 && rReal > 0.05
+        ? "mixed"
+        : rBuf > 0.05
+        ? "estimated"
+        : "real";
+
+    return {
+      realKwh: rReal,
+      bufferKwh: rBuf,
+      totalKwh,
+      expectedKwh: round1(expectedKwh),
+      dataStatus,
+    };
+  };
 
   // 2. WEEK MODE: Real 7 IST days ending on selected date (`dateParam` or today)
   const past7Days = [];
@@ -1221,21 +1578,18 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
     for (const d of dates7) {
       const dt = new Date(Date.UTC(d.year, d.month - 1, d.day, 12, 0, 0));
       const dayLabel = d.ymd === istClock.ymd ? "Today" : dayNames[dt.getUTCDay()];
-      let kwh = 0;
-      if (d.ymd === istClock.ymd && summaryTodayKwh > 0) {
-        kwh = summaryTodayKwh;
-      } else {
-        const plantLists = monthLookup.get(`${d.year}-${d.month}`) || [];
-        kwh = plantLists.reduce(
-          (acc, list) => acc + (Number(list.find((x) => x.index === d.day)?.value) || 0),
-          0
-        );
-      }
+      const plantLists = monthLookup.get(`${d.year}-${d.month}`) || [];
+      const breakdown = computeDayReconciledBreakdown(d.ymd, d.day, plantLists);
+
       past7Days.push({
         ymd: d.ymd,
         day: dayLabel,
         date: d.shortLabel,
-        kwh: round1(kwh),
+        kwh: breakdown.totalKwh,
+        realKwh: breakdown.realKwh,
+        bufferKwh: breakdown.bufferKwh,
+        expectedKwh: breakdown.expectedKwh,
+        dataStatus: breakdown.dataStatus,
       });
     }
   }
@@ -1259,11 +1613,17 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
       if (ymd === istClock.ymd && summaryTodayKwh > val) {
         val = summaryTodayKwh;
       }
+      const breakdown = computeDayReconciledBreakdown(ymd, dNum, perPlantMonth);
       monthDays.push({
         day: dNum,
         ymd,
         label: `${IST_MONTH_SHORT[mm - 1]} ${dNum}`,
         kwh: round1(val),
+        realKwh: breakdown.realKwh,
+        bufferKwh: breakdown.bufferKwh,
+        totalWithBufferKwh: breakdown.totalKwh,
+        expectedKwh: breakdown.expectedKwh,
+        dataStatus: breakdown.dataStatus,
       });
     }
   }
@@ -1337,6 +1697,10 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
     lifetimeKwh: round1(summaryLifetimeKwh),
     daySummary: {
       actualKwh: actualDayKwh,
+      cloudKwh: cloudDayKwh,
+      bufferKwh: bufferDayKwh,
+      hasEstimatedBuffer,
+      dataStatus: dayDataStatus,
       expectedKwh: expectedDayKwh,
       expectedSoFarKwh,
       isTodayDaylight,
@@ -1350,6 +1714,7 @@ async function buildV2HistoryPayload({ profile, contextParam, mode = "day", date
       hasDcCurve,
       hasPrevDayCurve,
       dayGaps,
+      outageZones,
     },
     attribution,
     hourlyCurve,

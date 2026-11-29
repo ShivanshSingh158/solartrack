@@ -30,10 +30,19 @@ function broadcastSettingsUpdated(settings, extra = {}) {
  * Handle `GET /api/live/stream` Server-Sent Events connection lifecycle,
  * immediately emitting the latest cached snapshot (or triggering an async sync).
  */
-function handleSseStream(req, res, reqUrl, onConnectSync) {
-  const requestedStationId = reqUrl.searchParams.get("stationID");
-  const { stationId } = getPrimaryStationAndToken(requestedStationId);
-  if (!stationId) {
+function handleSseStream(req, res, reqUrl, onConnectSync, stationIdsOverride = null) {
+  const overrideIds = Array.isArray(stationIdsOverride)
+    ? [...new Set(stationIdsOverride.map((s) => String(s || "").trim()).filter(Boolean))]
+    : [];
+
+  let targetStationIds = overrideIds;
+  if (targetStationIds.length === 0) {
+    const requestedStationId = reqUrl.searchParams.get("stationID");
+    const { stationId } = getPrimaryStationAndToken(requestedStationId);
+    if (stationId) targetStationIds = [stationId];
+  }
+
+  if (targetStationIds.length === 0) {
     res.writeHead(400, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ errno: -1, error: "stationID not found" }));
     return;
@@ -47,16 +56,18 @@ function handleSseStream(req, res, reqUrl, onConnectSync) {
   });
   res.write(`retry: 5000\n\n`);
 
-  if (!sseSubscribers.has(stationId)) {
-    sseSubscribers.set(stationId, new Set());
-  }
-  sseSubscribers.get(stationId).add(res);
+  for (const sid of targetStationIds) {
+    if (!sseSubscribers.has(sid)) {
+      sseSubscribers.set(sid, new Set());
+    }
+    sseSubscribers.get(sid).add(res);
 
-  const existing = stationSyncState.get(stationId)?.lastSnapshot;
-  if (existing) {
-    res.write(`event: sync_snapshot\ndata: ${JSON.stringify(existing)}\n\n`);
-  } else if (typeof onConnectSync === "function") {
-    onConnectSync(stationId, { force: false, trigger: "sse_connect" }).catch(() => {});
+    const existing = stationSyncState.get(sid)?.lastSnapshot;
+    if (existing) {
+      res.write(`event: sync_snapshot\ndata: ${JSON.stringify(existing)}\n\n`);
+    } else if (typeof onConnectSync === "function") {
+      onConnectSync(sid, { force: false, trigger: "sse_connect" }).catch(() => {});
+    }
   }
 
   const heartbeat = setInterval(() => {
@@ -69,10 +80,12 @@ function handleSseStream(req, res, reqUrl, onConnectSync) {
 
   req.on("close", () => {
     clearInterval(heartbeat);
-    const set = sseSubscribers.get(stationId);
-    if (set) {
-      set.delete(res);
-      if (set.size === 0) sseSubscribers.delete(stationId);
+    for (const sid of targetStationIds) {
+      const set = sseSubscribers.get(sid);
+      if (set) {
+        set.delete(res);
+        if (set.size === 0) sseSubscribers.delete(sid);
+      }
     }
   });
 }

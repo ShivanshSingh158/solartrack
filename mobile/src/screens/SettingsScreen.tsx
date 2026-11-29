@@ -1,8 +1,21 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { View, Text, StyleSheet, ScrollView, Alert, TextInput } from "react-native";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { ActivityIndicator, View, StyleSheet, ScrollView, Alert, TextInput, Platform } from "react-native";
+import { Text } from "../components/SolarText";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
-import { Check, Lock, MapPin, Pencil, Search, Trash2, X } from "lucide-react-native";
+import {
+  Bell,
+  Check,
+  ChevronDown,
+  Lock,
+  MapPin,
+  Pencil,
+  Search,
+  Sliders,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react-native";
 import {
   solarClient,
   AlertHistoryEntry,
@@ -12,40 +25,37 @@ import {
 } from "../api/solarClient";
 import { secureVault, triggerHaptic } from "../api/secureVault";
 import { useSolarApp } from "../context/SolarAppContext";
-import { useIsTabActive } from "../context/TabActiveContext";
+import { TabBackInterceptorGate, TabFocusObserver } from "../context/TabActiveContext";
 import { OtaManualStatus, checkAndApplyOTAUpdate, getOTAUpdateInfo } from "../services/otaUpdateService";
 import {
   disableSolarNotifications,
+  getNotificationDiagnostics,
   getNotificationsPreference,
   requestAndRegisterNotifications,
   sendTestSolarNotification,
   syncPushDeviceWithServer,
 } from "../services/solarNotifications";
-import { shareSolarSummaryCsv } from "../services/solarShareService";
+import { exportSolarPdfWithPrompt, SolarReportPeriod } from "../services/solarPdfService";
 import { useAppLanguage } from "../context/LanguageContext";
 import {
   AppleSwitch,
+  afterTabTransition,
   configureNextEase,
   SpringPressable,
 } from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { ShimmerHost, SkeletonBox } from "../components/SkeletonBox";
-import { SKY_LABELS_BY_LANG, localizeCleanLabel } from "../i18n/solarCopy";
-import {
-  EffectiveAtmosphereMode,
-  SKY_STAGE_THEMES,
-  getAtmospherePalette,
-  TABULAR_NUMS,
-} from "../theme/solarTheme";
-import { formatDateIN, getTodayIstParts, shiftYmdStr } from "../utils/indianFormat";
-
-const SKY_SCENE_KEYS = Object.keys(SKY_STAGE_THEMES) as EffectiveAtmosphereMode[];
+import { AtmospherePalette, fontRole, getAtmospherePalette, TABULAR_NUMS } from "../theme/solarTheme";
+import { formatDateTimeIST, getTodayIstParts } from "../utils/indianFormat";
 
 type EditableSectionKey = "location" | "plant" | "savings" | "wash" | null;
+type SettingsGroupKey = "system" | "alerts" | "accounts" | "app";
 
 interface SettingsScreenProps {
   onOpenLinkAccount: () => void;
 }
+
+type SettingsStyles = ReturnType<typeof makeSettingsStyles>;
 
 interface SectionLockBarProps {
   title: string;
@@ -54,7 +64,8 @@ interface SectionLockBarProps {
   editLabel: string;
   cancelLabel: string;
   savedLabel: string;
-  accentColor: string;
+  palette: AtmospherePalette;
+  styles: SettingsStyles;
   onEdit: () => void;
   onCancel: () => void;
 }
@@ -66,7 +77,8 @@ const SectionLockBar: React.FC<SectionLockBarProps> = ({
   editLabel,
   cancelLabel,
   savedLabel,
-  accentColor,
+  palette,
+  styles,
   onEdit,
   onCancel,
 }) => (
@@ -77,7 +89,7 @@ const SectionLockBar: React.FC<SectionLockBarProps> = ({
       </Text>
       {justSaved && !isEditing ? (
         <View style={styles.savedChip}>
-          <Check size={11} color="#059669" />
+          <Check size={11} color={palette.positiveColor} />
           <Text style={styles.savedChipText}>{savedLabel}</Text>
         </View>
       ) : null}
@@ -88,14 +100,14 @@ const SectionLockBar: React.FC<SectionLockBarProps> = ({
     >
       {isEditing ? (
         <>
-          <X size={12} color="#64748B" />
+          <X size={12} color={palette.textMuted} />
           <Text style={styles.lockCancelText}>{cancelLabel}</Text>
         </>
       ) : (
         <>
-          <Lock size={11} color={accentColor} />
-          <Pencil size={11} color={accentColor} />
-          <Text style={[styles.editActionText, { color: accentColor }]}>{editLabel}</Text>
+          <Lock size={11} color={palette.accentColor} />
+          <Pencil size={11} color={palette.accentColor} />
+          <Text style={[styles.editActionText, { color: palette.accentColor }]}>{editLabel}</Text>
         </>
       )}
     </SpringPressable>
@@ -108,20 +120,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     activeContext,
     overview,
     atmosphereMode,
-    atmosphereOverride,
     dataVersion,
     isForeground,
-    setAtmosphereOverride,
     updateUserProfile,
     invalidateAndSyncAll,
     onLogout,
     registerBackInterceptor,
   } = useSolarApp();
   const { lang, copy } = useAppLanguage();
-  const isTabActive = useIsTabActive();
   const isHi = lang === "hi";
   const sc = copy.settings;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
+  const styles = useMemo(() => makeSettingsStyles(palette, lang), [palette, lang]);
   const insets = useSafeAreaInsets();
 
   const [settings, setSettings] = useState<AppSettingsPayload | null>(() =>
@@ -157,13 +167,23 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   const [alertsEnabled, setAlertsEnabled] = useState(false);
   const [alertHistory, setAlertHistory] = useState<AlertHistoryEntry[]>([]);
   const [serverDevicesCount, setServerDevicesCount] = useState(0);
+  const [lastAutoTickIso, setLastAutoTickIso] = useState<string | null>(null);
+  const [lastPushError, setLastPushError] = useState<{ atIso: string; error: string; message: string } | null>(null);
+  const [notifDiag, setNotifDiag] = useState<{
+    permissionGranted: boolean;
+    isExpoGo: boolean;
+    hasSavedToken: boolean;
+  } | null>(null);
   const [sendingTestPush, setSendingTestPush] = useState(false);
+  const [delayCountdownSec, setDelayCountdownSec] = useState<number | null>(null);
+  const [openGroup, setOpenGroup] = useState<SettingsGroupKey | null>(null);
+  const lastMetaFetchRef = useRef<number>(0);
   const [otaStatus, setOtaStatus] = useState<OtaManualStatus>("idle");
   const [otaMsg, setOtaMsg] = useState<string | null>(null);
   const otaInfo = useMemo(() => getOTAUpdateInfo(), []);
   const [testingConn, setTestingConn] = useState(false);
   const [connResult, setConnResult] = useState<string | null>(null);
-  const [cleaningLoading, setCleaningLoading] = useState(false);
+  const [exportingPdfPeriod, setExportingPdfPeriod] = useState<SolarReportPeriod | null>(null);
 
   const syncDraftsFromSettings = useCallback((s: AppSettingsPayload) => {
     setPlantNameDraft(s.plantDisplayName || "");
@@ -185,12 +205,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     setOfflineDelayDraft(Number(s.offlineDelayMinutes ?? 30));
   }, []);
 
-  useEffect(() => {
-    solarClient.readSwrCache<AppSettingsPayload>("settings").then((cached) => {
-      if (cached) {
-        setSettings((prev) => prev || cached);
-      }
-    });
+  const refreshSettingsMeta = useCallback(() => {
+    lastMetaFetchRef.current = Date.now();
     solarClient.getSettings().then((s) => {
       if (s) setSettings(s);
     });
@@ -198,17 +214,39 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
       secureVault.canUseBiometrics(),
       secureVault.isBiometricsEnabled(),
       getNotificationsPreference(),
-      solarClient.getNotificationHistory(8),
-    ]).then(([avail, enabled, notifPref, histRes]) => {
+      getNotificationDiagnostics(),
+      solarClient.getNotificationHistory(12),
+    ]).then(([avail, enabled, notifPref, diag, histRes]) => {
       setBiometricsAvailable(avail);
       setBiometricsEnabled(enabled);
       setAlertsEnabled(notifPref);
+      setNotifDiag(diag);
       if (histRes) {
         setAlertHistory(histRes.history);
         setServerDevicesCount(histRes.activeDevicesCount);
+        setLastAutoTickIso(histRes.lastAutoTickIso || null);
+        setLastPushError(histRes.lastPushError || null);
       }
     });
-  }, [dataVersion, isTabActive]);
+  }, []);
+
+  useEffect(() => {
+    const task = afterTabTransition(() => {
+      solarClient.readSwrCache<AppSettingsPayload>("settings").then((cached) => {
+        if (cached) {
+          setSettings((prev) => prev || cached);
+        }
+      });
+      refreshSettingsMeta();
+    }, 60);
+    return () => task.cancel();
+  }, [dataVersion, refreshSettingsMeta]);
+
+  const handleTabFocus = useCallback(() => {
+    if (Date.now() - lastMetaFetchRef.current > 35000) {
+      refreshSettingsMeta();
+    }
+  }, [refreshSettingsMeta]);
 
   const markSectionSaved = useCallback((sec: EditableSectionKey) => {
     configureNextEase("snappy");
@@ -240,13 +278,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     setEditingSection(null);
   }, [settings, syncDraftsFromSettings]);
 
-  useEffect(() => {
-    if (!isTabActive || editingSection === null) return;
-    return registerBackInterceptor(() => {
-      cancelEditSection();
-      return true;
-    });
-  }, [isTabActive, editingSection, registerBackInterceptor, cancelEditSection]);
 
   const commitPartialSettings = useCallback(
     async (sec: Exclude<EditableSectionKey, null>, partial: Partial<AppSettingsPayload>) => {
@@ -404,10 +435,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           context: activeContext,
           forcePrompt: true,
         });
-        solarClient.getNotificationHistory(8).then((histRes) => {
+        getNotificationDiagnostics().then(setNotifDiag).catch(() => {});
+        solarClient.getNotificationHistory(12).then((histRes) => {
           if (histRes) {
             setAlertHistory(histRes.history);
             setServerDevicesCount(histRes.activeDevicesCount);
+            setLastAutoTickIso(histRes.lastAutoTickIso || null);
+            setLastPushError(histRes.lastPushError || null);
           }
         });
         if (!syncRes.synced && res.isExpoGo) {
@@ -423,6 +457,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
         setAlertsEnabled(false);
         await disableSolarNotifications();
         setServerDevicesCount(0);
+        getNotificationDiagnostics().then(setNotifDiag).catch(() => {});
         triggerHaptic("light");
       }
     },
@@ -451,58 +486,133 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     [settings]
   );
 
-  const handleTestNotification = useCallback(async () => {
-    if (sendingTestPush) return;
+  const handleTestNotification = useCallback(async (delaySec = 0) => {
+    if (sendingTestPush || delayCountdownSec !== null) return;
     setSendingTestPush(true);
     try {
-      const outcome = await sendTestSolarNotification({ lang, context: activeContext });
-      const histRes = await solarClient.getNotificationHistory(8);
+      const outcome = await sendTestSolarNotification({ lang, context: activeContext, delaySec });
+      const diag = await getNotificationDiagnostics();
+      setNotifDiag(diag);
+
+      if (outcome.ok && outcome.scheduled && delaySec > 0) {
+        triggerHaptic("success");
+        setSendingTestPush(false);
+        setDelayCountdownSec(delaySec);
+        return;
+      }
+
+      const histRes = await solarClient.getNotificationHistory(12);
       if (histRes) {
         setAlertHistory(histRes.history);
         setServerDevicesCount(histRes.activeDevicesCount);
+        setLastAutoTickIso(histRes.lastAutoTickIso || null);
+        setLastPushError(histRes.lastPushError || null);
       }
       if (outcome.ok) {
         triggerHaptic("success");
         Alert.alert(
-          isHi ? "सर्वर टेस्ट अलर्ट भेजा गया" : "Server Test Push Sent",
+          isHi ? "टेस्ट अलर्ट भेजा गया" : "Test Notification Sent",
           isHi
-            ? "बैकग्राउंड पुश पाइपलाइन चालू है। ऐप बैकग्राउंड होने पर OS नोटिफिकेशन दिखेगा।"
-            : "Your server push pipeline is active. Background OS banners arrive whenever SolarTrack is closed or in the background."
+            ? "सर्वर ने आपके फोन पर नोटिफिकेशन भेज दिया है।"
+            : "Server sent a test notification to your phone."
         );
       } else if (outcome.isExpoGo) {
         Alert.alert(
           isHi ? "Expo Go सीमा" : "Expo Go Limitation",
           isHi
-            ? "Android Expo Go में रिमोट FCM पुश ब्लॉक होता है। EAS Preview APK इंस्टॉल करके टेस्ट करें।"
-            : "Expo Go on Android blocks remote FCM tokens. Install your EAS Preview/Release APK to test background push."
+            ? "Android Expo Go में रिमोट पुश ब्लॉक होता है। EAS APK बिल्ड इंस्टॉल करके टेस्ट करें।"
+            : "Expo Go on Android blocks remote FCM push. Install your EAS APK build to receive background notifications."
         );
       } else {
         Alert.alert(
-          isHi ? "पुश डिवाइस रजिस्टर नहीं है" : "Push Not Yet Active",
+          isHi ? "नोटिफिकेशन चालू नहीं है" : "Notification Check Failed",
           outcome.error ||
             (isHi
-              ? "पहले नोटिफिकेशन अनुमति दें और Firebase EAS APK बिल्ड का उपयोग करें।"
-              : "Allow notifications and install a Firebase-configured EAS build first.")
+              ? "फोन सेटिंग में नोटिफिकेशन की अनुमति दें और फिर जांचें।"
+              : "Allow notifications in Phone Settings and try again.")
         );
       }
     } finally {
       setSendingTestPush(false);
     }
-  }, [sendingTestPush, lang, activeContext, isHi]);
+  }, [sendingTestPush, delayCountdownSec, lang, activeContext, isHi]);
 
-  const handleShareCsv = useCallback(async () => {
-    const [history, savings] = await Promise.all([
-      solarClient.readSwrCache<HistoryPayload>(`history_${activeContext}_week_cur`),
-      solarClient.readSwrCache<SavingsPayload>(`savings_${activeContext}`),
-    ]);
-    const ok = await shareSolarSummaryCsv({ overview, history, savings });
-    if (!ok) {
-      Alert.alert(
-        isHi ? "शेयर नहीं खुला" : "Share Not Available",
-        isHi ? "इस फोन पर फाइल शेयर नहीं हो सकी।" : "Could not open file share on this phone."
-      );
+  useEffect(() => {
+    if (delayCountdownSec === null) return;
+    if (delayCountdownSec <= 0) {
+      setDelayCountdownSec(null);
+      solarClient.getNotificationHistory(12).then((histRes) => {
+        if (histRes) {
+          setAlertHistory(histRes.history);
+          setServerDevicesCount(histRes.activeDevicesCount);
+          setLastAutoTickIso(histRes.lastAutoTickIso || null);
+          setLastPushError(histRes.lastPushError || null);
+        }
+      });
+      return;
     }
-  }, [activeContext, overview, isHi]);
+    const timer = setTimeout(() => {
+      setDelayCountdownSec((s) => (s !== null ? s - 1 : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [delayCountdownSec]);
+
+  const handleExportPdf = useCallback(
+    async (period: SolarReportPeriod) => {
+      if (exportingPdfPeriod) return;
+      setExportingPdfPeriod(period);
+      try {
+        const todayYmd = getTodayIstParts().ymd;
+        const currentYm = todayYmd.slice(0, 7);
+
+        const fetchPeriodHistory = async (): Promise<HistoryPayload | null> => {
+          const subKey = period === "month" ? currentYm : todayYmd;
+          const cacheKey = `history_${activeContext}_${period}_${subKey}`;
+          const mem = solarClient.readMemCache<HistoryPayload>(cacheKey);
+          if (mem) return mem;
+          const swr = await solarClient.readSwrCache<HistoryPayload>(cacheKey);
+          if (swr) return swr;
+          return solarClient.getHistory(activeContext, {
+            mode: period,
+            date: period === "month" ? undefined : todayYmd,
+            ym: period === "month" ? currentYm : undefined,
+          });
+        };
+
+        const fetchSavingsIfNeeded = async (): Promise<SavingsPayload | null> => {
+          if (period !== "month") return null;
+          const mem = solarClient.readMemCache<SavingsPayload>(`savings_${activeContext}`);
+          if (mem) return mem;
+          const swr = await solarClient.readSwrCache<SavingsPayload>(`savings_${activeContext}`);
+          if (swr) return swr;
+          return solarClient.getSavings(activeContext);
+        };
+
+        const [historyPayload, savingsPayload] = await Promise.all([
+          fetchPeriodHistory(),
+          fetchSavingsIfNeeded(),
+        ]);
+
+        await exportSolarPdfWithPrompt(
+          {
+            period,
+            lang,
+            overview,
+            history: historyPayload,
+            savings: savingsPayload,
+          },
+          {
+            onStart: () => setExportingPdfPeriod(period),
+            onFinish: () => setExportingPdfPeriod(null),
+            onSuccessHaptic: () => triggerHaptic("success"),
+          }
+        );
+      } finally {
+        setExportingPdfPeriod(null);
+      }
+    },
+    [activeContext, exportingPdfPeriod, lang, overview]
+  );
 
   const handleCheckUpdates = useCallback(async () => {
     setOtaMsg(null);
@@ -586,64 +696,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     [updateUserProfile, isHi, copy.common.cancel]
   );
 
-  const handleLogWash = useCallback(
-    async (dateYmd?: string, note?: string) => {
-      setCleaningLoading(true);
-      const ok = await solarClient.cleanPanels(
-        dateYmd,
-        note || (isHi ? "पैनल धुलाई" : "Washed panels"),
-        "add"
-      );
-      if (ok) {
-        const freshSettings = await solarClient.getSettings();
-        if (freshSettings) setSettings(freshSettings);
-        triggerHaptic("success");
-        invalidateAndSyncAll(false).catch(() => {});
-      } else {
-        Alert.alert(
-          isHi ? "ध्यान दें" : "Notice",
-          isHi ? "धुलाई सेव नहीं हो सकी। दोबारा कोशिश करें।" : "Could not save wash entry. Try again."
-        );
-      }
-      setCleaningLoading(false);
-    },
-    [invalidateAndSyncAll, isHi]
-  );
-
-  const handleDeleteWash = useCallback(
-    (ymd: string) => {
-      Alert.alert(
-        isHi ? "धुलाई एंट्री हटाएं" : "Remove Wash Entry",
-        isHi
-          ? `${formatDateIN(ymd)} की धुलाई हटा दें?`
-          : `Delete wash entry from ${formatDateIN(ymd)}?`,
-        [
-          { text: copy.common.cancel, style: "cancel" },
-          {
-            text: isHi ? "हटाएं" : "Delete",
-            style: "destructive",
-            onPress: async () => {
-              setCleaningLoading(true);
-              const ok = await solarClient.cleanPanels(ymd, undefined, "remove");
-              if (ok) {
-                const freshSettings = await solarClient.getSettings();
-                if (freshSettings) setSettings(freshSettings);
-                triggerHaptic("success");
-                invalidateAndSyncAll(false).catch(() => {});
-              } else {
-                Alert.alert(
-                  isHi ? "ध्यान दें" : "Notice",
-                  isHi ? "धुलाई एंट्री नहीं हट सकी।" : "Could not remove wash entry."
-                );
-              }
-              setCleaningLoading(false);
-            },
-          },
-        ]
-      );
-    },
-    [invalidateAndSyncAll, isHi, copy.common.cancel]
-  );
+  const toggleGroup = useCallback((group: SettingsGroupKey) => {
+    triggerHaptic("light");
+    configureNextEase("spring");
+    setOpenGroup((prev) => (prev === group ? null : group));
+  }, []);
 
   const handleSoftSignOut = useCallback(() => {
     Alert.alert(
@@ -676,12 +733,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   }, [onLogout, isHi, copy.common.cancel]);
 
   const accounts = user.accounts || [];
-  const washEvents = useMemo(
-    () => [...(settings?.cleaningEvents || [])].sort((a, b) => b.ymd.localeCompare(a.ymd)),
-    [settings?.cleaningEvents]
-  );
-  const todayIst = useMemo(() => getTodayIstParts().ymd, []);
-  const yesterdayIst = useMemo(() => shiftYmdStr(todayIst, -1), [todayIst]);
 
   const savedNetCapex = settings
     ? Math.max(0, Math.round((settings.systemCost || 185000) - (settings.govtSubsidyInr || 0)))
@@ -698,6 +749,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
       showsVerticalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
     >
+      <TabFocusObserver onFocus={handleTabFocus} />
+      <TabBackInterceptorGate
+        enabled={editingSection !== null}
+        register={registerBackInterceptor}
+        onBack={() => {
+          cancelEditSection();
+          return true;
+        }}
+      />
       {/* Clean Aligned Header */}
       <View style={styles.headerRow}>
         <View style={styles.headerTitleWrap}>
@@ -708,10 +768,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
             {sc.subtitlePrefix} @{user.username}
           </Text>
         </View>
-        <LanguageSwitchPill compact />
+        <LanguageSwitchPill compact isDark={palette.isDark} />
       </View>
 
-      <ShimmerHost isDark={false} active={!settings && isTabActive && isForeground}>
+      <ShimmerHost isDark={palette.isDark} active={!settings && isForeground}>
           {/* Unified Top Summary Hero Card (mirrors live saved values immediately) */}
           <View style={styles.heroCard}>
             <View style={styles.heroTopRow}>
@@ -772,7 +832,45 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
             </View>
           </View>
 
-          {/* 1. SAVING & BILLING OPTIONS (LOCKED SUMMARY <-> EDIT <-> SAVE & LOCK) */}
+          {/* GROUP 1: SYSTEM & BILLING (Accordion) */}
+          <View style={styles.groupCard}>
+            <SpringPressable
+              onPress={() => toggleGroup("system")}
+              accessibilityLabel={sc.secSystemCap}
+              accessibilityState={{ expanded: openGroup === "system" }}
+              style={styles.groupHeaderRow}
+            >
+              <View
+                style={[
+                  styles.groupIconWrap,
+                  {
+                    backgroundColor: palette.isDark
+                      ? "rgba(52, 211, 153, 0.16)"
+                      : "#ECFDF5",
+                  },
+                ]}
+              >
+                <Sliders size={16} color={palette.positiveColor} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.groupTitle} numberOfLines={1}>
+                  {sc.secSystemCap}
+                </Text>
+                <Text style={styles.groupSub} numberOfLines={1}>
+                  {settings
+                    ? `₹${settings.tariffPerKwh.toFixed(2)}/kWh · ${settings.dcCapacityKwp.toFixed(2)} kWp · ${
+                        settings.plantLocation?.name || "India"
+                      }`
+                    : sc.secSystemSub}
+                </Text>
+              </View>
+              <View style={{ transform: [{ rotate: openGroup === "system" ? "180deg" : "0deg" }] }}>
+                <ChevronDown size={18} color={palette.textMuted} />
+              </View>
+            </SpringPressable>
+
+            {openGroup === "system" ? (
+              <View style={[styles.groupBody, { borderTopColor: palette.hairline }]}>
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
             <SectionLockBar
               title={sc.savingOptsCap}
@@ -781,7 +879,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
               editLabel={sc.editBtn}
               cancelLabel={sc.lockCancelBtn}
               savedLabel={sc.savedInline}
-              accentColor={palette.accentColor}
+              palette={palette}
+              styles={styles}
               onEdit={() => beginEditSection("savings")}
               onCancel={cancelEditSection}
             />
@@ -989,7 +1088,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
               editLabel={sc.editBtn}
               cancelLabel={sc.lockCancelBtn}
               savedLabel={sc.savedInline}
-              accentColor={palette.accentColor}
+              palette={palette}
+              styles={styles}
               onEdit={() => beginEditSection("plant")}
               onCancel={cancelEditSection}
             />
@@ -1003,7 +1103,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                   <TextInput
                     style={styles.input}
                     placeholder={sc.plantNamePh}
-                    placeholderTextColor="#9CA3AF"
+                    placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
                     value={plantNameDraft}
                     onChangeText={setPlantNameDraft}
                   />
@@ -1073,7 +1173,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                             active && { backgroundColor: palette.accentColor, borderColor: palette.accentColor },
                           ]}
                         >
-                          <Text style={[styles.mountChipText, active && { color: "#FFFFFF" }]}>
+                          <Text style={[styles.mountChipText, active && { color: palette.pillText }]}>
                             {mk === "open_rack" ? sc.mountOpen : sc.mountRoof}
                           </Text>
                         </SpringPressable>
@@ -1147,7 +1247,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
               editLabel={sc.editBtn}
               cancelLabel={sc.lockCancelBtn}
               savedLabel={sc.savedInline}
-              accentColor={palette.accentColor}
+              palette={palette}
+              styles={styles}
               onEdit={() => beginEditSection("location")}
               onCancel={cancelEditSection}
             />
@@ -1158,11 +1259,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
               <View style={styles.editPanel}>
                 <View style={styles.locSearchRow}>
                   <View style={styles.locInputWrap}>
-                    <Search size={15} color="#64748B" style={{ marginRight: 7 }} />
+                    <Search size={15} color={palette.textMuted} style={{ marginRight: 7 }} />
                     <TextInput
                       style={styles.locInput}
                       placeholder={sc.locPh}
-                      placeholderTextColor="#9CA3AF"
+                      placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
                       value={locQuery}
                       onChangeText={setLocQuery}
                       returnKeyType="search"
@@ -1180,7 +1281,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                   </SpringPressable>
                 </View>
                 {locStatus ? (
-                  <Text style={[styles.subCaption, { color: "#059669" }]}>{locStatus}</Text>
+                  <Text style={[styles.subCaption, { color: palette.positiveColor }]}>{locStatus}</Text>
                 ) : null}
               </View>
             ) : (
@@ -1206,7 +1307,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
               editLabel={sc.editBtn}
               cancelLabel={sc.lockCancelBtn}
               savedLabel={sc.savedInline}
-              accentColor={palette.accentColor}
+              palette={palette}
+              styles={styles}
               onEdit={() => beginEditSection("wash")}
               onCancel={cancelEditSection}
             />
@@ -1284,601 +1386,921 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                 </View>
               </View>
             ) : null}
-
-            <View style={styles.rowBetween}>
-              <View style={{ flex: 1, minWidth: 0, marginRight: 10 }}>
-                <Text style={styles.rowTitle}>{sc.washLatest}</Text>
-                <Text style={[styles.subCaption, TABULAR_NUMS]} numberOfLines={1}>
-                  {settings?.lastCleanedDate ? formatDateIN(settings.lastCleanedDate) : sc.washEmpty}
-                </Text>
-              </View>
-              <View style={styles.washQuickRow}>
-                <SpringPressable
-                  onPress={() => handleLogWash(yesterdayIst, "Washed panels yesterday")}
-                  disabled={cleaningLoading}
-                  style={styles.washChipBtn}
-                >
-                  <Text style={styles.washChipText}>{sc.yesterdayBtn}</Text>
-                </SpringPressable>
-                <SpringPressable
-                  onPress={() => handleLogWash(todayIst, "Washed panels today")}
-                  disabled={cleaningLoading}
-                  style={[
-                    styles.washChipBtn,
-                    { borderColor: palette.accentColor, backgroundColor: palette.accentColor },
-                  ]}
-                >
-                  <Text style={[styles.washChipText, { color: "#FFFFFF" }]}>
-                    {cleaningLoading ? "..." : sc.todayBtn}
-                  </Text>
-                </SpringPressable>
-              </View>
             </View>
-
-            {washEvents.length > 0 ? (
-              <View style={styles.washList}>
-                {washEvents.slice(0, 5).map((ev) => (
-                  <View
-                    key={ev.ymd}
-                    style={[styles.washEventRow, { borderTopColor: palette.hairline }]}
-                  >
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={[styles.washDateText, TABULAR_NUMS]}>
-                        {formatDateIN(ev.ymd)}
-                      </Text>
-                      <Text style={styles.washNoteText} numberOfLines={1}>
-                        {ev.note ? localizeCleanLabel(ev.note, lang) : sc.washDefaultNote}
-                      </Text>
-                    </View>
-                    <SpringPressable
-                      onPress={() => handleDeleteWash(ev.ymd)}
-                      disabled={cleaningLoading}
-                      style={styles.deleteWashBtn}
-                    >
-                      <Trash2 size={15} color={palette.dangerColor} />
-                    </SpringPressable>
-                  </View>
-                ))}
               </View>
             ) : null}
           </View>
         </ShimmerHost>
 
-        {/* 5. LINKED WAAREE ACCOUNTS */}
-        <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-          <View style={styles.rowBetween}>
-            <Text style={[styles.eyebrow, { marginBottom: 0 }]}>
-              {sc.linkedCap} ({accounts.length || 1})
-            </Text>
-            <SpringPressable onPress={handleTestConnections} disabled={testingConn}>
-              <Text style={[styles.actionLink, { color: palette.accentColor }]}>
-                {testingConn ? sc.testing : sc.testConn}
-              </Text>
-            </SpringPressable>
-          </View>
-
-          <View style={{ marginTop: 8 }}>
-            {accounts.length > 0 ? (
-              accounts.map((acc) => (
-                <View
-                  key={acc.id}
-                  style={[styles.accountRow, { borderBottomColor: palette.hairline }]}
-                >
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.accUser} numberOfLines={1}>
-                      @{acc.username}
-                    </Text>
-                    <Text style={[styles.accPlants, TABULAR_NUMS]} numberOfLines={2}>
-                      {acc.plants.map((p) => `${p.plantName} (${p.capacityKwp} kWp)`).join(" · ")}
-                    </Text>
-                  </View>
-                  {accounts.length > 1 && (
-                    <SpringPressable onPress={() => handleUnlink(acc.id, acc.username)}>
-                      <Text style={styles.unlinkText}>{sc.unlink}</Text>
-                    </SpringPressable>
-                  )}
-                </View>
-              ))
-            ) : (
-              <Text style={styles.accUser}>
-                @{user.username} · {user.plantName}
-              </Text>
-            )}
-          </View>
-
-          {connResult ? (
-            <Text style={[styles.connResultText, { color: palette.positiveColor }]}>
-              {connResult}
-            </Text>
-          ) : null}
-
-          <SpringPressable onPress={onOpenLinkAccount} haptic="medium" style={styles.addAccountWrap}>
-            <LinearGradient
-              colors={palette.accentGradient}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.addAccountBtn}
-            >
-              <Text style={styles.addAccountText}>{sc.linkAnother}</Text>
-            </LinearGradient>
-          </SpringPressable>
-        </View>
-
-        {/* 6. ONE-CLICK SIGN-IN & ALERTS */}
-        <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-          <Text style={styles.eyebrow}>{sc.signInSecCap}</Text>
-          <View style={styles.rowBetween}>
-            <View style={{ flex: 1, minWidth: 0, marginRight: 12 }}>
-              <Text style={styles.rowTitle}>{sc.bioTitle}</Text>
-              <Text style={styles.subCaption}>
-                {biometricsAvailable ? sc.bioSubAvail : sc.bioSubNone}
-              </Text>
-            </View>
-            <AppleSwitch
-              value={biometricsEnabled}
-              onValueChange={handleToggleBiometrics}
-              disabled={!biometricsAvailable}
-              activeTrackColor={palette.accentColor}
-            />
-          </View>
-        </View>
-
-        <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-          <Text style={styles.eyebrow}>{sc.alertsCap}</Text>
-          <View style={styles.rowBetween}>
-            <View style={{ flex: 1, minWidth: 0, marginRight: 12 }}>
-              <Text style={styles.rowTitle}>{sc.pushTitle}</Text>
-              <Text style={styles.subCaption}>{sc.pushSub}</Text>
-            </View>
-            <AppleSwitch
-              value={alertsEnabled}
-              onValueChange={handleToggleAlerts}
-              activeTrackColor={palette.accentColor}
-            />
-          </View>
-
-          {settings ? (
-            <View style={styles.serverFlagsList}>
-              <View style={styles.flagRow}>
-                <Text style={styles.flagLabel}>{sc.flagSunset}</Text>
-                <AppleSwitch
-                  value={settings.alertSunsetSummary !== false}
-                  onValueChange={(v) => handleToggleServerAlertFlag("alertSunsetSummary", v)}
-                  activeTrackColor={palette.accentColor}
-                />
-              </View>
-              <View style={styles.flagRow}>
-                <Text style={styles.flagLabel}>{sc.flagOffline}</Text>
-                <AppleSwitch
-                  value={settings.alertOfflineDelay}
-                  onValueChange={(v) => handleToggleServerAlertFlag("alertOfflineDelay", v)}
-                  activeTrackColor={palette.accentColor}
-                />
-              </View>
-              <View style={styles.flagRow}>
-                <Text style={styles.flagLabel}>{sc.flagPreMidnight}</Text>
-                <AppleSwitch
-                  value={settings.alertPreMidnightWifi !== false}
-                  onValueChange={(v) => handleToggleServerAlertFlag("alertPreMidnightWifi", v)}
-                  activeTrackColor={palette.accentColor}
-                />
-              </View>
-              <View style={styles.flagRow}>
-                <Text style={styles.flagLabel}>{sc.flagMorning}</Text>
-                <AppleSwitch
-                  value={settings.alertMorningYield}
-                  onValueChange={(v) => handleToggleServerAlertFlag("alertMorningYield", v)}
-                  activeTrackColor={palette.accentColor}
-                />
-              </View>
-              <View style={styles.flagRow}>
-                <Text style={styles.flagLabel}>{sc.flagVoltage}</Text>
-                <AppleSwitch
-                  value={settings.alertVoltageSpike}
-                  onValueChange={(v) => handleToggleServerAlertFlag("alertVoltageSpike", v)}
-                  activeTrackColor={palette.accentColor}
-                />
-              </View>
-              <View style={styles.flagRow}>
-                <Text style={styles.flagLabel}>{sc.flagUnderperf}</Text>
-                <AppleSwitch
-                  value={Boolean(settings.alertUnderperformance)}
-                  onValueChange={(v) => handleToggleServerAlertFlag("alertUnderperformance", v)}
-                  activeTrackColor={palette.accentColor}
-                />
-              </View>
-            </View>
-          ) : null}
-
-          {alertsEnabled ? (
-            <SpringPressable
-              onPress={handleTestNotification}
-              disabled={sendingTestPush}
-              style={styles.inlineLinkRow}
-            >
-              <Text style={[styles.actionLink, { color: palette.accentColor }]}>
-                {sendingTestPush ? sc.sendingTest : sc.testNotif}
-                {serverDevicesCount > 0 ? ` (${serverDevicesCount})` : ""}
-              </Text>
-            </SpringPressable>
-          ) : null}
-
-          <View style={styles.alertHistoryBox}>
-            <Text style={styles.alertHistoryTitle}>{sc.alertHistoryCap}</Text>
-            {alertHistory.length === 0 ? (
-              <Text style={styles.subCaption}>{sc.noAlertsYet}</Text>
-            ) : (
-              alertHistory.slice(0, 4).map((item) => (
-                <View
-                  key={item.id}
-                  style={[styles.alertHistoryRow, { borderTopColor: palette.hairline }]}
-                >
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.alertItemTitle} numberOfLines={1}>
-                      {item.title}
-                    </Text>
-                    <Text style={styles.alertItemBody} numberOfLines={2}>
-                      {item.body}
-                    </Text>
-                  </View>
-                  <Text style={styles.alertItemTime}>
-                    {item.ymd || item.createdAtIso.slice(0, 10)}
-                  </Text>
-                </View>
-              ))
-            )}
-          </View>
-        </View>
-
-        {/* 7. SKY THEME & UPDATES / EXPORT */}
-        <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-          <Text style={styles.eyebrow}>
-            {sc.skyStageCap} ({SKY_LABELS_BY_LANG[lang][atmosphereMode].label})
-          </Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.skyStrip}
+        {/* GROUP 2: ALERTS & NOTIFICATIONS (Accordion) */}
+        <View style={styles.groupCard}>
+          <SpringPressable
+            onPress={() => toggleGroup("alerts")}
+            accessibilityLabel={sc.secAlertsCap}
+            accessibilityState={{ expanded: openGroup === "alerts" }}
+            style={styles.groupHeaderRow}
           >
-            <SpringPressable
-              onPress={() => setAtmosphereOverride(null)}
+            <View
               style={[
-                styles.skyChip,
-                atmosphereOverride === null && {
-                  backgroundColor: palette.accentColor,
-                  borderColor: palette.accentColor,
+                styles.groupIconWrap,
+                {
+                  backgroundColor: palette.isDark
+                    ? "rgba(56, 189, 248, 0.16)"
+                    : "#EFF6FF",
+                },
+              ]}
+            >
+              <Bell size={16} color={palette.isDark ? "#38BDF8" : "#0284C7"} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.groupTitle} numberOfLines={1}>
+                {sc.secAlertsCap}
+              </Text>
+              <Text style={styles.groupSub} numberOfLines={1}>
+                {alertsEnabled
+                  ? serverDevicesCount > 0
+                    ? `${sc.diagReady} · ${alertHistory.length} logs`
+                    : notifDiag?.isExpoGo
+                    ? "Expo Go (Install APK for push)"
+                    : sc.secAlertsSub
+                  : sc.secAlertsSub}
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.statusDotPill,
+                {
+                  backgroundColor:
+                    alertsEnabled && notifDiag?.permissionGranted && serverDevicesCount > 0
+                      ? palette.isDark
+                        ? "rgba(52, 211, 153, 0.16)"
+                        : "#ECFDF5"
+                      : palette.isDark
+                      ? "rgba(251, 191, 36, 0.16)"
+                      : "#FFFBEB",
                 },
               ]}
             >
               <Text
-                style={[styles.skyChipText, atmosphereOverride === null && { color: "#FFFFFF" }]}
+                style={[
+                  styles.statusDotText,
+                  {
+                    color:
+                      alertsEnabled && notifDiag?.permissionGranted && serverDevicesCount > 0
+                        ? palette.positiveColor
+                        : palette.isDark
+                        ? "#FCD34D"
+                        : "#B45309",
+                  },
+                ]}
               >
-                {sc.liveAuto}
-              </Text>
-            </SpringPressable>
-
-            {SKY_SCENE_KEYS.map((key) => {
-              const selected = atmosphereOverride === key;
-              return (
-                <SpringPressable
-                  key={key}
-                  onPress={() => setAtmosphereOverride(key)}
-                  style={[
-                    styles.skyChip,
-                    selected && { backgroundColor: palette.accentColor, borderColor: palette.accentColor },
-                  ]}
-                >
-                  <Text style={[styles.skyChipText, selected && { color: "#FFFFFF" }]}>
-                    {SKY_LABELS_BY_LANG[lang][key].label}
-                  </Text>
-                </SpringPressable>
-              );
-            })}
-          </ScrollView>
-          <Text style={[styles.subCaption, { marginTop: 8 }]}>{sc.skyStageSub}</Text>
-        </View>
-
-        <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-          <View style={styles.rowBetween}>
-            <View style={{ flex: 1, minWidth: 0, marginRight: 10 }}>
-              <Text style={styles.rowTitle}>{sc.updatesCap}</Text>
-              <Text style={[styles.subCaption, TABULAR_NUMS]} numberOfLines={1}>
-                v{otaInfo.appVersion} ({otaInfo.nativeBuildVersion}) · {otaInfo.channel || "dev"}
-                {otaInfo.updateId ? ` · #${otaInfo.updateId.slice(0, 6)}` : ""}
+                {alertsEnabled && notifDiag?.permissionGranted && serverDevicesCount > 0 ? "ON" : "CHECK"}
               </Text>
             </View>
-            <SpringPressable
-              onPress={handleCheckUpdates}
-              disabled={otaStatus === "checking" || otaStatus === "downloading"}
-            >
-              <Text style={[styles.actionLink, { color: palette.accentColor }]}>
-                {otaStatus === "checking" || otaStatus === "downloading"
-                  ? "..."
-                  : otaStatus === "ready"
-                  ? "OK"
-                  : sc.checkUpdates}
-              </Text>
-            </SpringPressable>
-          </View>
-          {otaMsg ? (
-            <Text style={[styles.subCaption, { color: palette.positiveColor, marginTop: 6 }]}>
-              {otaMsg}
-            </Text>
-          ) : null}
-          <SpringPressable onPress={handleShareCsv} style={styles.inlineLinkRow}>
-            <Text style={[styles.actionLink, { color: palette.accentColor }]}>{sc.exportCsv}</Text>
+            <View style={{ transform: [{ rotate: openGroup === "alerts" ? "180deg" : "0deg" }] }}>
+              <ChevronDown size={18} color={palette.textMuted} />
+            </View>
           </SpringPressable>
+
+          {openGroup === "alerts" ? (
+            <View style={[styles.groupBody, { borderTopColor: palette.hairline }]}>
+              {/* Push Health & Background Cron Diagnostics */}
+              <View style={styles.notifDiagBox}>
+                <View style={styles.diagRow}>
+                  <Text style={styles.diagText}>
+                    {notifDiag?.permissionGranted ? `✓ ${sc.diagReady}` : `⚠ ${sc.diagNeedPerm}`}
+                    {serverDevicesCount > 0 ? ` (${serverDevicesCount} device)` : ""}
+                  </Text>
+                </View>
+                <Text style={[styles.diagSub, TABULAR_NUMS]}>
+                  {sc.diagLastCheck}:{" "}
+                  {lastAutoTickIso
+                    ? formatDateTimeIST(lastAutoTickIso)
+                    : isHi
+                    ? "इंतज़ार में"
+                    : "Waiting for cron"}
+                </Text>
+                {lastPushError ? (
+                  <Text style={styles.diagErrorText}>
+                    Push error: {lastPushError.message}
+                  </Text>
+                ) : null}
+                {notifDiag?.isExpoGo ? (
+                  <Text style={styles.diagWarnText}>
+                    {isHi
+                      ? "Expo Go में बैकग्राउंड पुश नहीं आता — EAS APK इस्तेमाल करें।"
+                      : "Expo Go cannot receive remote FCM push — test on EAS APK build."}
+                  </Text>
+                ) : null}
+              </View>
+
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1, minWidth: 0, marginRight: 12 }}>
+                  <Text style={styles.rowTitle}>{sc.pushTitle}</Text>
+                  <Text style={styles.subCaption}>{sc.pushSub}</Text>
+                </View>
+                <AppleSwitch
+                  value={alertsEnabled}
+                  onValueChange={handleToggleAlerts}
+                  activeTrackColor={palette.accentColor}
+                  accessibilityLabel={sc.pushTitle}
+                />
+              </View>
+
+              {settings ? (
+                <View style={styles.serverFlagsList}>
+                  <View style={styles.flagRow}>
+                    <Text style={styles.flagLabel}>{sc.flagSunset}</Text>
+                    <AppleSwitch
+                      value={settings.alertSunsetSummary !== false}
+                      onValueChange={(v) => handleToggleServerAlertFlag("alertSunsetSummary", v)}
+                      activeTrackColor={palette.accentColor}
+                      accessibilityLabel={sc.flagSunset}
+                    />
+                  </View>
+                  <View style={styles.flagRow}>
+                    <Text style={styles.flagLabel}>{sc.flagOffline}</Text>
+                    <AppleSwitch
+                      value={settings.alertOfflineDelay}
+                      onValueChange={(v) => handleToggleServerAlertFlag("alertOfflineDelay", v)}
+                      activeTrackColor={palette.accentColor}
+                      accessibilityLabel={sc.flagOffline}
+                    />
+                  </View>
+                  <View style={styles.flagRow}>
+                    <Text style={styles.flagLabel}>{sc.flagPreMidnight}</Text>
+                    <AppleSwitch
+                      value={settings.alertPreMidnightWifi !== false}
+                      onValueChange={(v) => handleToggleServerAlertFlag("alertPreMidnightWifi", v)}
+                      activeTrackColor={palette.accentColor}
+                      accessibilityLabel={sc.flagPreMidnight}
+                    />
+                  </View>
+                  <View style={styles.flagRow}>
+                    <Text style={styles.flagLabel}>{sc.flagMorning}</Text>
+                    <AppleSwitch
+                      value={settings.alertMorningYield}
+                      onValueChange={(v) => handleToggleServerAlertFlag("alertMorningYield", v)}
+                      activeTrackColor={palette.accentColor}
+                      accessibilityLabel={sc.flagMorning}
+                    />
+                  </View>
+                  <View style={styles.flagRow}>
+                    <Text style={styles.flagLabel}>{sc.flagVoltage}</Text>
+                    <AppleSwitch
+                      value={settings.alertVoltageSpike}
+                      onValueChange={(v) => handleToggleServerAlertFlag("alertVoltageSpike", v)}
+                      activeTrackColor={palette.accentColor}
+                      accessibilityLabel={sc.flagVoltage}
+                    />
+                  </View>
+                  <View style={styles.flagRow}>
+                    <Text style={styles.flagLabel}>{sc.flagUnderperf}</Text>
+                    <AppleSwitch
+                      value={Boolean(settings.alertUnderperformance)}
+                      onValueChange={(v) => handleToggleServerAlertFlag("alertUnderperformance", v)}
+                      activeTrackColor={palette.accentColor}
+                      accessibilityLabel={sc.flagUnderperf}
+                    />
+                  </View>
+                </View>
+              ) : null}
+
+              <View style={styles.testPushRow}>
+                <SpringPressable
+                  onPress={() => handleTestNotification(0)}
+                  disabled={sendingTestPush || delayCountdownSec !== null}
+                  style={[styles.testBtnPrimary, { backgroundColor: palette.accentColor }]}
+                >
+                  <Text style={styles.testBtnPrimaryText} numberOfLines={1}>
+                    {sendingTestPush ? sc.sendingTest : sc.testNotif}
+                  </Text>
+                </SpringPressable>
+
+                <SpringPressable
+                  onPress={() => handleTestNotification(5)}
+                  disabled={sendingTestPush || delayCountdownSec !== null}
+                  style={styles.testBtnSecondary}
+                >
+                  <Text style={styles.testBtnSecondaryText} numberOfLines={1}>
+                    {delayCountdownSec !== null
+                      ? `${delayCountdownSec}s — Lock/Home`
+                      : sc.testDelayedBtn}
+                  </Text>
+                </SpringPressable>
+              </View>
+
+              {delayCountdownSec !== null ? (
+                <Text
+                  style={[
+                    styles.subCaption,
+                    { color: palette.positiveColor, fontWeight: "700", marginTop: 6 },
+                  ]}
+                >
+                  {sc.sendingDelayed}
+                </Text>
+              ) : null}
+
+              <View style={styles.alertHistoryBox}>
+                <Text style={styles.alertHistoryTitle}>{sc.alertHistoryCap}</Text>
+                {alertHistory.length === 0 ? (
+                  <Text style={styles.subCaption}>{sc.noAlertsYet}</Text>
+                ) : (
+                  alertHistory.slice(0, 6).map((item) => {
+                    const isDelivered = item.receiptStatus === "delivered";
+                    const isFailed =
+                      item.receiptStatus === "failed" || item.deliveryStatus === "failed";
+                    const statusLabel = isDelivered
+                      ? isHi
+                        ? "पहुँचा"
+                        : "Delivered"
+                      : isFailed
+                      ? isHi
+                        ? "फेल"
+                        : "Failed"
+                      : item.deliveryStatus === "no_devices"
+                      ? isHi
+                        ? "डिवाइस नहीं"
+                        : "No device"
+                      : isHi
+                      ? "भेजा गया"
+                      : "Sent";
+                    const statusColor = isDelivered
+                      ? palette.positiveColor
+                      : isFailed
+                      ? palette.dangerColor
+                      : palette.textMuted;
+                    return (
+                      <View
+                        key={item.id}
+                        style={[styles.alertHistoryRow, { borderTopColor: palette.hairline }]}
+                      >
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.alertItemTitle} numberOfLines={1}>
+                            {item.title}
+                          </Text>
+                          <Text style={styles.alertItemBody} numberOfLines={2}>
+                            {item.body}
+                          </Text>
+                          <Text style={[styles.alertItemTime, TABULAR_NUMS, { marginTop: 3 }]}>
+                            {formatDateTimeIST(item.createdAtMs || item.createdAtIso || item.ymd)}
+                          </Text>
+                        </View>
+                        <View style={styles.alertStatusCol}>
+                          <Text style={[styles.alertStatusTag, { color: statusColor }]}>
+                            {statusLabel}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            </View>
+          ) : null}
         </View>
 
-        {/* Sign Out */}
-        <View style={styles.logoutSection}>
-          <SpringPressable onPress={handleSoftSignOut} style={styles.softLogoutBtn}>
-            <Text style={styles.softLogoutText}>{sc.signOutKeep}</Text>
+        {/* GROUP 3: LINKED WAAREE IDS (Accordion) */}
+        <View style={styles.groupCard}>
+          <SpringPressable
+            onPress={() => toggleGroup("accounts")}
+            accessibilityLabel={sc.secAccountsCap}
+            accessibilityState={{ expanded: openGroup === "accounts" }}
+            style={styles.groupHeaderRow}
+          >
+            <View
+              style={[
+                styles.groupIconWrap,
+                {
+                  backgroundColor: palette.isDark
+                    ? "rgba(129, 140, 248, 0.18)"
+                    : "#F5F3FF",
+                },
+              ]}
+            >
+              <Users size={16} color={palette.isDark ? "#A5B4FC" : "#6366F1"} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.groupTitle} numberOfLines={1}>
+                {sc.secAccountsCap} ({accounts.length || 1})
+              </Text>
+              <Text style={styles.groupSub} numberOfLines={1}>
+                {accounts.length > 0
+                  ? accounts.map((a) => `@${a.username}`).join(" · ")
+                  : sc.secAccountsSub}
+              </Text>
+            </View>
+            <View style={{ transform: [{ rotate: openGroup === "accounts" ? "180deg" : "0deg" }] }}>
+              <ChevronDown size={18} color={palette.textMuted} />
+            </View>
           </SpringPressable>
-          <SpringPressable onPress={handleForgetSignOut} style={styles.forgetBtn}>
-            <Text style={[styles.forgetText, { color: palette.dangerColor }]}>{sc.forgetDevice}</Text>
+
+          {openGroup === "accounts" ? (
+            <View style={[styles.groupBody, { borderTopColor: palette.hairline }]}>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.eyebrow, { marginBottom: 0 }]}>
+                  {sc.linkedCap} ({accounts.length || 1})
+                </Text>
+                <SpringPressable onPress={handleTestConnections} disabled={testingConn}>
+                  <Text style={[styles.actionLink, { color: palette.accentColor }]}>
+                    {testingConn ? sc.testing : sc.testConn}
+                  </Text>
+                </SpringPressable>
+              </View>
+
+              <View style={{ marginTop: 8 }}>
+                {accounts.length > 0 ? (
+                  accounts.map((acc) => (
+                    <View
+                      key={acc.id}
+                      style={[styles.accountRow, { borderBottomColor: palette.hairline }]}
+                    >
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.accUser} numberOfLines={1}>
+                          @{acc.username}
+                        </Text>
+                        <Text style={[styles.accPlants, TABULAR_NUMS]} numberOfLines={2}>
+                          {acc.plants.map((p) => `${p.plantName} (${p.capacityKwp} kWp)`).join(" · ")}
+                        </Text>
+                      </View>
+                      {accounts.length > 1 && (
+                        <SpringPressable onPress={() => handleUnlink(acc.id, acc.username)}>
+                          <Text style={styles.unlinkText}>{sc.unlink}</Text>
+                        </SpringPressable>
+                      )}
+                    </View>
+                  ))
+                ) : (
+                  <Text style={styles.accUser}>
+                    @{user.username} · {user.plantName}
+                  </Text>
+                )}
+              </View>
+
+              {connResult ? (
+                <Text style={[styles.connResultText, { color: palette.positiveColor }]}>
+                  {connResult}
+                </Text>
+              ) : null}
+
+              <SpringPressable onPress={onOpenLinkAccount} haptic="medium" style={styles.addAccountWrap}>
+                <LinearGradient
+                  colors={palette.accentGradient}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.addAccountBtn}
+                >
+                  <Text style={styles.addAccountText}>{sc.linkAnother}</Text>
+                </LinearGradient>
+              </SpringPressable>
+            </View>
+          ) : null}
+        </View>
+
+        {/* GROUP 4: APP & ACCOUNT (Version, Export, Biometric Lock on Sign-In, Sign Out) */}
+        <View style={styles.groupCard}>
+          <SpringPressable
+            onPress={() => toggleGroup("app")}
+            accessibilityLabel={sc.secAppCap}
+            accessibilityState={{ expanded: openGroup === "app" }}
+            style={styles.groupHeaderRow}
+          >
+            <View
+              style={[
+                styles.groupIconWrap,
+                {
+                  backgroundColor: palette.isDark
+                    ? "rgba(148, 163, 184, 0.16)"
+                    : "#F1F5F9",
+                },
+              ]}
+            >
+              <UserCheck size={16} color={palette.textPrimary} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.groupTitle} numberOfLines={1}>
+                {sc.secAppCap}
+              </Text>
+              <Text style={styles.groupSub} numberOfLines={1}>
+                {sc.versionLabel} {otaInfo.appVersion} · {sc.exportPdf}
+              </Text>
+            </View>
+            <View style={{ transform: [{ rotate: openGroup === "app" ? "180deg" : "0deg" }] }}>
+              <ChevronDown size={18} color={palette.textMuted} />
+            </View>
           </SpringPressable>
+
+          {openGroup === "app" ? (
+            <View style={[styles.groupBody, { borderTopColor: palette.hairline }]}>
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1, minWidth: 0, marginRight: 10 }}>
+                  <Text style={styles.rowTitle}>{sc.updatesCap}</Text>
+                  <Text style={[styles.subCaption, TABULAR_NUMS]} numberOfLines={1}>
+                    {sc.versionLabel} {otaInfo.appVersion}
+                  </Text>
+                </View>
+                <SpringPressable
+                  onPress={handleCheckUpdates}
+                  disabled={otaStatus === "checking" || otaStatus === "downloading"}
+                >
+                  <Text style={[styles.actionLink, { color: palette.accentColor }]}>
+                    {otaStatus === "checking" || otaStatus === "downloading"
+                      ? "..."
+                      : otaStatus === "ready"
+                      ? "OK"
+                      : sc.checkUpdates}
+                  </Text>
+                </SpringPressable>
+              </View>
+              {otaMsg ? (
+                <Text style={[styles.subCaption, { color: palette.positiveColor, marginTop: 6 }]}>
+                  {otaMsg}
+                </Text>
+              ) : null}
+
+              <View
+                style={[
+                  styles.bioInlineBlock,
+                  { borderTopColor: palette.hairline, marginTop: 14, paddingTop: 14 },
+                ]}
+              >
+                <Text style={styles.rowTitle}>{sc.exportPdf}</Text>
+                <Text style={styles.subCaption}>{sc.exportPdfSub}</Text>
+                <View style={styles.pdfBtnRow}>
+                  {(
+                    [
+                      { period: "day", label: sc.exportPdfDaily },
+                      { period: "week", label: sc.exportPdfWeekly },
+                      { period: "month", label: sc.exportPdfMonthly },
+                    ] as Array<{ period: SolarReportPeriod; label: string }>
+                  ).map((item) => {
+                    const busy = exportingPdfPeriod === item.period;
+                    return (
+                      <SpringPressable
+                        key={item.period}
+                        onPress={() => handleExportPdf(item.period)}
+                        disabled={Boolean(exportingPdfPeriod)}
+                        accessibilityRole="button"
+                        accessibilityLabel={item.label}
+                        style={[
+                          styles.pdfPillBtn,
+                          {
+                            borderColor: palette.cardBorder,
+                            backgroundColor: palette.inputBg,
+                            opacity: exportingPdfPeriod && !busy ? 0.55 : 1,
+                          },
+                        ]}
+                      >
+                        {busy ? (
+                          <ActivityIndicator size="small" color={palette.accentColor} />
+                        ) : (
+                          <Text style={[styles.pdfPillText, { color: palette.accentColor }]}>
+                            {item.label}
+                          </Text>
+                        )}
+                      </SpringPressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={[styles.rowBetween, styles.bioInlineBlock, { borderTopColor: palette.hairline }]}>
+                <View style={{ flex: 1, minWidth: 0, marginRight: 12 }}>
+                  <Text style={styles.rowTitle}>{sc.bioTitle}</Text>
+                  <Text style={styles.subCaption}>
+                    {biometricsAvailable ? sc.bioSubAvail : sc.bioSubNone}
+                  </Text>
+                </View>
+                <AppleSwitch
+                  value={biometricsEnabled}
+                  onValueChange={handleToggleBiometrics}
+                  disabled={!biometricsAvailable}
+                  activeTrackColor={palette.accentColor}
+                  accessibilityLabel={sc.bioTitle}
+                />
+              </View>
+
+              <View style={styles.logoutSection}>
+                <SpringPressable onPress={handleSoftSignOut} style={styles.softLogoutBtn}>
+                  <Text style={styles.softLogoutText}>{sc.signOutKeep}</Text>
+                </SpringPressable>
+                <SpringPressable onPress={handleForgetSignOut} style={styles.forgetBtn}>
+                  <Text style={[styles.forgetText, { color: palette.dangerColor }]}>{sc.forgetDevice}</Text>
+                </SpringPressable>
+              </View>
+            </View>
+          ) : null}
         </View>
       </ScrollView>
     );
 });
 
-const styles = StyleSheet.create({
-  container: { flex: 1 },
-  content: { paddingHorizontal: 18, paddingBottom: 118 },
-  headerRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    marginBottom: 14,
-  },
-  headerTitleWrap: { flex: 1, minWidth: 0, marginRight: 10 },
-  title: { fontSize: 24, fontWeight: "800", letterSpacing: -0.6 },
-  subtitle: { fontSize: 12.5, marginTop: 2, fontWeight: "500" },
-  heroCard: {
-    borderRadius: 22,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.06)",
-    backgroundColor: "#FFFFFF",
-    padding: 18,
-    marginBottom: 4,
-    shadowColor: "#0F172A",
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.04,
-    shadowRadius: 10,
-    elevation: 2,
-  },
-  heroTopRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-    marginBottom: 12,
-  },
-  heroPlantName: { fontSize: 16, fontWeight: "800", color: "#0F172A", flex: 1, minWidth: 0 },
-  heroLocBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 99,
-    backgroundColor: "rgba(15, 23, 42, 0.04)",
-    maxWidth: "46%",
-  },
-  heroLocText: { fontSize: 11, fontWeight: "600", color: "#475569", flexShrink: 1 },
-  heroColsRow: {
-    flexDirection: "row",
-    alignItems: "stretch",
-    paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "rgba(15, 23, 42, 0.08)",
-  },
-  heroCol: { flex: 1, minWidth: 0, paddingHorizontal: 4, gap: 2 },
-  heroColLabel: { fontSize: 9.5, fontWeight: "700", letterSpacing: 0.4, color: "#64748B" },
-  heroColVal: { fontSize: 16.5, fontWeight: "800", color: "#0F172A" },
-  colDivider: { width: StyleSheet.hairlineWidth, backgroundColor: "#E2E8F0", marginVertical: 2 },
-  sectionBlock: { paddingVertical: 18, borderBottomWidth: StyleSheet.hairlineWidth },
-  sectionHeaderRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 12,
-    gap: 8,
-  },
-  sectionHeaderLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    flex: 1,
-    minWidth: 0,
-  },
-  eyebrow: { fontSize: 10.5, fontWeight: "800", letterSpacing: 0.7, color: "#64748B" },
-  savedChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 99,
-    backgroundColor: "rgba(5, 150, 105, 0.12)",
-  },
-  savedChipText: { fontSize: 10.5, fontWeight: "700", color: "#059669" },
-  lockActionPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 99,
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.08)",
-  },
-  lockActionPillCancel: { backgroundColor: "rgba(15, 23, 42, 0.04)" },
-  editActionText: { fontSize: 11.5, fontWeight: "700" },
-  lockCancelText: { fontSize: 11.5, fontWeight: "700", color: "#64748B" },
-  quadGrid: { flexDirection: "row", flexWrap: "wrap", rowGap: 14 },
-  quadCell: { width: "50%", paddingRight: 10 },
-  kvLabel: { fontSize: 11, fontWeight: "600", color: "#64748B", marginBottom: 2 },
-  kvVal: { fontSize: 15, fontWeight: "700", color: "#0F172A" },
-  editPanel: { gap: 12 },
-  inputRow: { flexDirection: "row", gap: 10 },
-  inputCol: { flex: 1, minWidth: 0 },
-  inputLabel: { fontSize: 11.5, fontWeight: "600", color: "#64748B", marginBottom: 5 },
-  input: {
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.1)",
-    backgroundColor: "#FFFFFF",
-    color: "#0F172A",
-    borderRadius: 12,
-    height: 44,
-    paddingHorizontal: 12,
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  readonlyBox: {
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.07)",
-    backgroundColor: "rgba(15, 23, 42, 0.03)",
-    borderRadius: 12,
-    height: 44,
-    paddingHorizontal: 12,
-  },
-  readonlyBoxText: { fontSize: 14.5, fontWeight: "700", color: "#475569" },
-  stepperBox: {
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.1)",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 12,
-    height: 44,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 6,
-  },
-  stepMiniBtn: { width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center" },
-  stepMiniChar: { fontSize: 18, fontWeight: "600", color: "#0F172A" },
-  stepMiniVal: { fontSize: 13.5, fontWeight: "700", color: "#0F172A" },
-  mountRow: { flexDirection: "row", gap: 8 },
-  mountChip: {
-    flex: 1,
-    height: 40,
-    borderRadius: 11,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.1)",
-    backgroundColor: "#FFFFFF",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  mountChipText: { fontSize: 12.5, fontWeight: "700", color: "#0F172A" },
-  savePrimaryBtn: {
-    marginTop: 4,
-    height: 44,
-    borderRadius: 13,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  savePrimaryText: { color: "#FFFFFF", fontSize: 13.5, fontWeight: "700" },
-  locLockedRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
-  locCurrentName: { fontSize: 14.5, fontWeight: "700", color: "#0F172A", flexShrink: 1 },
-  locCoords: { fontSize: 12, fontWeight: "500", color: "#64748B" },
-  locSearchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  locInputWrap: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.1)",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 12,
-    height: 44,
-    paddingHorizontal: 11,
-  },
-  locInput: { flex: 1, fontSize: 13.5, fontWeight: "600", color: "#0F172A" },
-  locLookupBtn: {
-    height: 44,
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  locLookupBtnText: { color: "#FFFFFF", fontSize: 12.5, fontWeight: "700" },
-  rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
-  rowTitle: { fontSize: 15, fontWeight: "700", color: "#0F172A" },
-  subCaption: { fontSize: 12, color: "#64748B", marginTop: 2, lineHeight: 17 },
-  actionLink: { fontSize: 13, fontWeight: "700" },
-  washQuickRow: { flexDirection: "row", gap: 6 },
-  washChipBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.1)",
-    backgroundColor: "#FFFFFF",
-  },
-  washChipText: { fontSize: 11.5, fontWeight: "700", color: "#0F172A" },
-  washList: { marginTop: 12 },
-  washEventRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 9,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  washDateText: { fontSize: 13.5, fontWeight: "700", color: "#0F172A" },
-  washNoteText: { fontSize: 11.5, color: "#64748B", marginTop: 1 },
-  deleteWashBtn: { padding: 6 },
-  accountRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  accUser: { fontSize: 14.5, fontWeight: "700", color: "#0F172A" },
-  accPlants: { fontSize: 12, color: "#64748B", marginTop: 2 },
-  unlinkText: { fontSize: 12.5, fontWeight: "600", color: "#DC2626", marginLeft: 10 },
-  connResultText: { fontSize: 12, fontWeight: "600", marginTop: 8 },
-  addAccountWrap: { marginTop: 14, borderRadius: 14, overflow: "hidden" },
-  addAccountBtn: { height: 46, alignItems: "center", justifyContent: "center" },
-  addAccountText: { color: "#FFFFFF", fontSize: 13.5, fontWeight: "700" },
-  serverFlagsList: { marginTop: 14, gap: 12 },
-  flagRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
-  flagLabel: { fontSize: 13, fontWeight: "600", color: "#475569", flex: 1, minWidth: 0 },
-  inlineLinkRow: { marginTop: 12, alignSelf: "flex-start" },
-  alertHistoryBox: { marginTop: 16, gap: 6 },
-  alertHistoryTitle: { fontSize: 12, fontWeight: "700", color: "#475569", marginBottom: 2 },
-  alertHistoryRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    justifyContent: "space-between",
-    gap: 10,
-    paddingTop: 8,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  alertItemTitle: { fontSize: 12.5, fontWeight: "700", color: "#0F172A" },
-  alertItemBody: { fontSize: 11.5, color: "#64748B", marginTop: 2, lineHeight: 16 },
-  alertItemTime: { fontSize: 10.5, fontWeight: "600", color: "#94A3B8" },
-  skyStrip: { flexDirection: "row", gap: 8, paddingVertical: 2 },
-  skyChip: {
-    paddingHorizontal: 13,
-    paddingVertical: 8,
-    borderRadius: 99,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.1)",
-    backgroundColor: "#FFFFFF",
-  },
-  skyChipText: { fontSize: 12, fontWeight: "600", color: "#0F172A" },
-  logoutSection: { paddingTop: 24, gap: 12 },
-  softLogoutBtn: {
-    height: 48,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.08)",
-    backgroundColor: "#FFFFFF",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  softLogoutText: { fontSize: 14, fontWeight: "700", color: "#0F172A" },
-  forgetBtn: { height: 44, alignItems: "center", justifyContent: "center" },
-  forgetText: { fontSize: 13.5, fontWeight: "600" },
-});
+const makeSettingsStyles = (palette: AtmospherePalette, lang: "en" | "hi") =>
+  StyleSheet.create({
+    container: { flex: 1 },
+    content: { paddingHorizontal: 18, paddingBottom: 118 },
+    headerRow: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      justifyContent: "space-between",
+      marginBottom: 14,
+    },
+    headerTitleWrap: { flex: 1, minWidth: 0, marginRight: 10 },
+    title: { fontSize: 24, fontWeight: "800", letterSpacing: -0.6 },
+    subtitle: { fontSize: 12.5, marginTop: 2, fontWeight: "500" },
+    heroCard: {
+      borderRadius: 22,
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.cardBg,
+      padding: 18,
+      marginBottom: 12,
+      shadowColor: palette.shadowColor,
+      shadowOffset: { width: 0, height: 3 },
+      shadowOpacity: palette.isDark ? 0.2 : 0.04,
+      shadowRadius: 10,
+      elevation: 2,
+    },
+    groupCard: {
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.cardBg,
+      marginBottom: 10,
+      overflow: "hidden",
+      shadowColor: palette.shadowColor,
+      shadowOffset: { width: 0, height: 2 },
+      shadowOpacity: palette.isDark ? 0.16 : 0.03,
+      shadowRadius: 8,
+      elevation: 1,
+    },
+    groupHeaderRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      paddingHorizontal: 15,
+      paddingVertical: 14,
+      gap: 11,
+    },
+    groupIconWrap: {
+      width: 34,
+      height: 34,
+      borderRadius: 11,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    groupTitle: {
+      fontSize: 15,
+      fontWeight: "700",
+      color: palette.textPrimary,
+      letterSpacing: -0.2,
+    },
+    groupSub: {
+      fontSize: 11.5,
+      fontWeight: "500",
+      color: palette.textMuted,
+      marginTop: 1.5,
+    },
+    groupBody: {
+      paddingHorizontal: 15,
+      paddingBottom: 16,
+      paddingTop: 4,
+      borderTopWidth: StyleSheet.hairlineWidth,
+    },
+    statusDotPill: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 99,
+    },
+    statusDotText: {
+      fontSize: 10,
+      fontWeight: "800",
+      letterSpacing: 0.3,
+    },
+    notifDiagBox: {
+      marginTop: 10,
+      marginBottom: 14,
+      padding: 11,
+      borderRadius: 12,
+      backgroundColor: palette.subSurfaceBg,
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      gap: 3,
+    },
+    diagRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+    },
+    diagText: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: palette.textPrimary,
+    },
+    diagSub: {
+      fontSize: 11,
+      fontWeight: "500",
+      color: palette.textMuted,
+    },
+    diagErrorText: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: palette.dangerColor,
+      marginTop: 2,
+    },
+    diagWarnText: {
+      fontSize: 11,
+      fontWeight: "600",
+      color: palette.isDark ? "#FCD34D" : "#B45309",
+      marginTop: 2,
+    },
+    testPushRow: {
+      flexDirection: "row",
+      gap: 8,
+      marginTop: 14,
+    },
+    testBtnPrimary: {
+      flex: 1,
+      height: 40,
+      borderRadius: 11,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: 10,
+    },
+    testBtnPrimaryText: {
+      color: palette.pillText,
+      fontSize: 12.5,
+      fontWeight: "700",
+    },
+    testBtnSecondary: {
+      flex: 1.15,
+      height: 40,
+      borderRadius: 11,
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.inputBg,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: 8,
+    },
+    testBtnSecondaryText: {
+      color: palette.textPrimary,
+      fontSize: 12,
+      fontWeight: "700",
+    },
+    alertStatusCol: {
+      alignItems: "flex-end",
+      justifyContent: "center",
+    },
+    alertStatusTag: {
+      fontSize: 10.5,
+      fontWeight: "700",
+    },
+    bioInlineBlock: {
+      marginTop: 16,
+      paddingTop: 14,
+      borderTopWidth: StyleSheet.hairlineWidth,
+    },
+    heroTopRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+      marginBottom: 12,
+    },
+    heroPlantName: { fontSize: 16, fontWeight: "800", color: palette.textPrimary, flex: 1, minWidth: 0 },
+    heroLocBadge: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 99,
+      backgroundColor: palette.subSurfaceBg,
+      maxWidth: "46%",
+    },
+    heroLocText: { fontSize: 11, fontWeight: "600", color: palette.textSecondary, flexShrink: 1 },
+    heroColsRow: {
+      flexDirection: "row",
+      alignItems: "stretch",
+      paddingTop: 12,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: palette.hairline,
+    },
+    heroCol: { flex: 1, minWidth: 0, paddingHorizontal: 4, gap: 2 },
+    heroColLabel: { fontSize: 9.5, fontWeight: "700", letterSpacing: 0.4, color: palette.textMuted },
+    heroColVal: { fontSize: 16.5, fontWeight: "800", color: palette.textPrimary },
+    colDivider: { width: StyleSheet.hairlineWidth, backgroundColor: palette.hairline, marginVertical: 2 },
+    sectionBlock: { paddingVertical: 18, borderBottomWidth: StyleSheet.hairlineWidth },
+    sectionHeaderRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 12,
+      gap: 8,
+    },
+    sectionHeaderLeft: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      flex: 1,
+      minWidth: 0,
+    },
+    eyebrow: { fontSize: 10.5, fontWeight: "800", letterSpacing: 0.7, color: palette.textMuted },
+    savedChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 3,
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: 99,
+      backgroundColor: palette.isDark ? "rgba(52, 211, 153, 0.16)" : "rgba(5, 150, 105, 0.12)",
+    },
+    savedChipText: { fontSize: 10.5, fontWeight: "700", color: palette.positiveColor },
+    lockActionPill: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 99,
+      backgroundColor: palette.inputBg,
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+    },
+    lockActionPillCancel: { backgroundColor: palette.subSurfaceBg },
+    editActionText: { fontSize: 11.5, fontWeight: "700" },
+    lockCancelText: { fontSize: 11.5, fontWeight: "700", color: palette.textMuted },
+    quadGrid: { flexDirection: "row", flexWrap: "wrap", rowGap: 14 },
+    quadCell: { width: "50%", paddingRight: 10 },
+    kvLabel: { fontSize: 11, fontWeight: "600", color: palette.textMuted, marginBottom: 2 },
+    kvVal: { fontSize: 15, fontWeight: "700", color: palette.textPrimary },
+    editPanel: { gap: 12 },
+    inputRow: { flexDirection: "row", gap: 10 },
+    inputCol: { flex: 1, minWidth: 0 },
+    inputLabel: { fontSize: 11.5, fontWeight: "600", color: palette.textMuted, marginBottom: 5 },
+    input: {
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.inputBg,
+      color: palette.textPrimary,
+      borderRadius: 12,
+      height: 44,
+      paddingHorizontal: 12,
+      fontSize: 15,
+      ...fontRole(lang, "bold"),
+    },
+    readonlyBox: {
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.subSurfaceBg,
+      borderRadius: 12,
+      height: 44,
+      paddingHorizontal: 12,
+    },
+    readonlyBoxText: { fontSize: 14.5, fontWeight: "700", color: palette.textSecondary },
+    stepperBox: {
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.inputBg,
+      borderRadius: 12,
+      height: 44,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingHorizontal: 6,
+    },
+    stepMiniBtn: { width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center" },
+    stepMiniChar: { fontSize: 18, fontWeight: "600", color: palette.textPrimary },
+    stepMiniVal: { fontSize: 13.5, fontWeight: "700", color: palette.textPrimary },
+    mountRow: { flexDirection: "row", gap: 8 },
+    mountChip: {
+      flex: 1,
+      height: 40,
+      borderRadius: 11,
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.inputBg,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    mountChipText: { fontSize: 12.5, fontWeight: "700", color: palette.textPrimary },
+    savePrimaryBtn: {
+      marginTop: 4,
+      height: 44,
+      borderRadius: 13,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    savePrimaryText: { color: palette.pillText, fontSize: 13.5, fontWeight: "700" },
+    locLockedRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
+    locCurrentName: { fontSize: 14.5, fontWeight: "700", color: palette.textPrimary, flexShrink: 1 },
+    locCoords: { fontSize: 12, fontWeight: "500", color: palette.textMuted },
+    locSearchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+    locInputWrap: {
+      flex: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.inputBg,
+      borderRadius: 12,
+      height: 44,
+      paddingHorizontal: 11,
+    },
+    locInput: { flex: 1, fontSize: 13.5, color: palette.textPrimary, ...fontRole(lang, "semibold") },
+    locLookupBtn: {
+      height: 44,
+      paddingHorizontal: 14,
+      borderRadius: 12,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    locLookupBtnText: { color: palette.pillText, fontSize: 12.5, fontWeight: "700" },
+    rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
+    rowTitle: { fontSize: 15, fontWeight: "700", color: palette.textPrimary },
+    subCaption: { fontSize: 12, color: palette.textMuted, marginTop: 2, lineHeight: 17 },
+    actionLink: { fontSize: 13, fontWeight: "700" },
+    washQuickRow: { flexDirection: "row", gap: 6 },
+    washChipBtn: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.inputBg,
+    },
+    washChipText: { fontSize: 11.5, fontWeight: "700", color: palette.textPrimary },
+    washList: { marginTop: 12 },
+    washEventRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      paddingVertical: 9,
+      borderTopWidth: StyleSheet.hairlineWidth,
+    },
+    washDateText: { fontSize: 13.5, fontWeight: "700", color: palette.textPrimary },
+    washNoteText: { fontSize: 11.5, color: palette.textMuted, marginTop: 1 },
+    deleteWashBtn: { padding: 6 },
+    accountRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      paddingVertical: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+    },
+    accUser: { fontSize: 14.5, fontWeight: "700", color: palette.textPrimary },
+    accPlants: { fontSize: 12, color: palette.textMuted, marginTop: 2 },
+    unlinkText: { fontSize: 12.5, fontWeight: "600", color: palette.dangerColor, marginLeft: 10 },
+    connResultText: { fontSize: 12, fontWeight: "600", marginTop: 8 },
+    addAccountWrap: { marginTop: 14, borderRadius: 14, overflow: "hidden" },
+    addAccountBtn: { height: 46, alignItems: "center", justifyContent: "center" },
+    addAccountText: { color: palette.pillText, fontSize: 13.5, fontWeight: "700" },
+    serverFlagsList: { marginTop: 14, gap: 12 },
+    flagRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
+    flagLabel: { fontSize: 13, fontWeight: "600", color: palette.textSecondary, flex: 1, minWidth: 0 },
+    pdfBtnRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10 },
+    pdfPillBtn: {
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 11,
+      borderWidth: 1,
+      minHeight: 36,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    pdfPillText: { fontSize: 12.5, fontWeight: "700" },
+    alertHistoryBox: { marginTop: 16, gap: 6 },
+    alertHistoryTitle: { fontSize: 12, fontWeight: "700", color: palette.textSecondary, marginBottom: 2 },
+    alertHistoryRow: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      justifyContent: "space-between",
+      gap: 10,
+      paddingTop: 8,
+      borderTopWidth: StyleSheet.hairlineWidth,
+    },
+    alertItemTitle: { fontSize: 12.5, fontWeight: "700", color: palette.textPrimary },
+    alertItemBody: { fontSize: 11.5, color: palette.textMuted, marginTop: 2, lineHeight: 16 },
+    alertItemTime: { fontSize: 10.5, fontWeight: "600", color: palette.textMuted },
+    skyStrip: { flexDirection: "row", gap: 8, paddingVertical: 2 },
+    skyChip: {
+      paddingHorizontal: 13,
+      paddingVertical: 8,
+      borderRadius: 99,
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.inputBg,
+    },
+    skyChipText: { fontSize: 12, fontWeight: "600", color: palette.textPrimary },
+    logoutSection: { paddingTop: 24, gap: 12 },
+    softLogoutBtn: {
+      height: 48,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.inputBg,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    softLogoutText: { fontSize: 14, fontWeight: "700", color: palette.textPrimary },
+    forgetBtn: { height: 44, alignItems: "center", justifyContent: "center" },
+    forgetText: { fontSize: 13.5, fontWeight: "600" },
+  });

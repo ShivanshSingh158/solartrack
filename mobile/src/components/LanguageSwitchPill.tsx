@@ -1,18 +1,20 @@
 import React, { useEffect, useRef, useCallback } from "react";
-import { Animated, Pressable, StyleSheet, Text, View } from "react-native";
+import { Animated, Pressable, StyleSheet, View } from "react-native";
+import { Text } from "./SolarText";
 import { Globe } from "lucide-react-native";
 import { useAppLanguage } from "../context/LanguageContext";
 import { runCapsuleSlide } from "./AppleMotion";
 
 interface LanguageSwitchPillProps {
   compact?: boolean;
+  isDark?: boolean;
 }
 
 /**
  * Apple iOS animated sliding-capsule language switcher (EN <-> हिंदी).
  * Slides immediately on click with deterministic segment selection.
  */
-export const LanguageSwitchPill: React.FC<LanguageSwitchPillProps> = React.memo(({ compact = false }) => {
+export const LanguageSwitchPill: React.FC<LanguageSwitchPillProps> = React.memo(({ compact = false, isDark = false }) => {
   const { lang, setLang } = useAppLanguage();
   const isHindi = lang === "hi";
   const segWidth = compact ? 42 : 49;
@@ -47,10 +49,19 @@ export const LanguageSwitchPill: React.FC<LanguageSwitchPillProps> = React.memo(
   );
 
   return (
-    <View style={[styles.outerShell, compact && styles.outerShellCompact]}>
+    <View
+      style={[
+        styles.outerShell,
+        compact && styles.outerShellCompact,
+        isDark && {
+          backgroundColor: "rgba(17, 27, 46, 0.92)",
+          borderColor: "rgba(255, 255, 255, 0.14)",
+        },
+      ]}
+    >
       {!compact && (
         <View style={styles.globeWrap}>
-          <Globe size={13.5} color="#059669" />
+          <Globe size={13.5} color={isDark ? "#34D399" : "#059669"} />
         </View>
       )}
 
@@ -61,6 +72,7 @@ export const LanguageSwitchPill: React.FC<LanguageSwitchPillProps> = React.memo(
             padding: trackPadding,
             height: compact ? 30 : 34,
           },
+          isDark && { backgroundColor: "rgba(255, 255, 255, 0.08)" },
         ]}
       >
         <Animated.View
@@ -74,21 +86,29 @@ export const LanguageSwitchPill: React.FC<LanguageSwitchPillProps> = React.memo(
               left: trackPadding,
               transform: [{ translateX: slideAnim }],
             },
+            isDark && {
+              backgroundColor: "rgba(255, 255, 255, 0.16)",
+              borderColor: "rgba(255, 255, 255, 0.18)",
+            },
           ]}
         />
 
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Switch language to English"
+          accessibilityState={{ selected: !isHindi }}
           onPress={() => handleSelect("en")}
           style={[styles.segmentBtn, { width: segWidth }]}
-          hitSlop={6}
+          hitSlop={{ top: 8, bottom: 8, left: 4, right: 2 }}
         >
           <Text
+            maxFontSizeMultiplier={1.15}
             style={[
               styles.label,
               compact && styles.labelCompact,
-              !isHindi ? styles.labelActive : styles.labelInactive,
+              !isHindi
+                ? [styles.labelActive, isDark && { color: "#F8FAFC" }]
+                : [styles.labelInactive, isDark && { color: "#94A3B8" }],
             ]}
             numberOfLines={1}
           >
@@ -99,15 +119,19 @@ export const LanguageSwitchPill: React.FC<LanguageSwitchPillProps> = React.memo(
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Switch language to Hindi"
+          accessibilityState={{ selected: isHindi }}
           onPress={() => handleSelect("hi")}
           style={[styles.segmentBtn, { width: segWidth }]}
-          hitSlop={6}
+          hitSlop={{ top: 8, bottom: 8, left: 2, right: 4 }}
         >
           <Text
+            maxFontSizeMultiplier={1.15}
             style={[
               styles.label,
               compact && styles.labelCompact,
-              isHindi ? styles.labelActive : styles.labelInactive,
+              isHindi
+                ? [styles.labelActive, isDark && { color: "#F8FAFC" }]
+                : [styles.labelInactive, isDark && { color: "#94A3B8" }],
             ]}
             numberOfLines={1}
           >

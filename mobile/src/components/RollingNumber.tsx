@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useMemo } from "react";
-import { View, Text, Animated, StyleSheet, TextStyle, StyleProp } from "react-native";
+import { View, Animated, StyleSheet, TextStyle, StyleProp } from "react-native";
+import { Text } from "./SolarText";
+import { FONT_FAMILY } from "../theme/solarTheme";
 
 const DIGITS_3X = [
   "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
@@ -152,6 +154,8 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
     const suffixTopAdjust = isEqualSizeSuffix
       ? 0
       : Math.max(1, Math.round((fontSize - suffixFontSize) * 0.24));
+    const trimmedSuffix = suffix.trimStart();
+    const skipSuffixGap = trimmedSuffix.startsWith("%");
 
     const renderedSuffix = suffix ? (
       isEqualSizeSuffix ? (
@@ -159,7 +163,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
           style={[
             flatSuffixStyle,
             styles.cleanGlyph,
-            styles.suffixSpacing,
+            !skipSuffixGap && styles.suffixSpacing,
             {
               height: digitHeight,
               lineHeight: digitHeight,
@@ -167,7 +171,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
             },
           ]}
         >
-          {suffix.trimStart()}
+          {trimmedSuffix}
         </Text>
       ) : (
         <View style={[styles.suffixWrap, { height: digitHeight, paddingTop: suffixTopAdjust }]}>
@@ -175,11 +179,11 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
             style={[
               flatSuffixStyle,
               styles.cleanGlyph,
-              styles.suffixSpacing,
+              !skipSuffixGap && styles.suffixSpacing,
               { lineHeight: Math.ceil(suffixFontSize * 1.15), fontVariant: ["tabular-nums"] },
             ]}
           >
-            {suffix.trimStart()}
+            {trimmedSuffix}
           </Text>
         </View>
       )
@@ -204,40 +208,54 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
     }
 
     return (
-      <View style={[styles.row, { height: digitHeight }]}>
-        {chars.map((ch, idx) => {
-          const isDigit = ch >= "0" && ch <= "9";
-          const posKey = chars.length - idx;
-          if (!isDigit) {
+      <View
+        accessible
+        accessibilityRole="text"
+        accessibilityLabel={`${fullStr}${suffix ? ` ${suffix.trim()}` : ""}`}
+        importantForAccessibility="yes"
+        style={[styles.row, { height: digitHeight }]}
+      >
+        <View
+          importantForAccessibility="no-hide-descendants"
+          accessibilityElementsHidden
+          style={{ flexDirection: "row", alignItems: "center" }}
+        >
+          {chars.map((ch, idx) => {
+            const isDigit = ch >= "0" && ch <= "9";
+            const posKey = chars.length - idx;
+            if (!isDigit) {
+              return (
+                <Text
+                  key={`sep_${posKey}_${ch}`}
+                  numeric
+                  style={[
+                    flatStyle,
+                    styles.cleanGlyph,
+                    {
+                      fontFamily: FONT_FAMILY.en.bold,
+                      height: digitHeight,
+                      lineHeight: digitHeight,
+                      fontVariant: ["tabular-nums"],
+                    },
+                  ]}
+                >
+                  {ch}
+                </Text>
+              );
+            }
             return (
-              <Text
-                key={`sep_${posKey}_${ch}`}
-                style={[
-                  flatStyle,
-                  styles.cleanGlyph,
-                  {
-                    height: digitHeight,
-                    lineHeight: digitHeight,
-                    fontVariant: ["tabular-nums"],
-                  },
-                ]}
-              >
-                {ch}
-              </Text>
+              <DigitWheel
+                key={`num_${posKey}`}
+                digit={parseInt(ch, 10)}
+                digitHeight={digitHeight}
+                textStyle={flatStyle}
+                delayMs={Math.min(idx, 3) * staggerStep}
+                trendDir={trendDir}
+              />
             );
-          }
-          return (
-            <DigitWheel
-              key={`num_${posKey}`}
-              digit={parseInt(ch, 10)}
-              digitHeight={digitHeight}
-              textStyle={flatStyle}
-              delayMs={Math.min(idx, 3) * staggerStep}
-              trendDir={trendDir}
-            />
-          );
-        })}
-        {renderedSuffix}
+          })}
+          {renderedSuffix}
+        </View>
       </View>
     );
   }

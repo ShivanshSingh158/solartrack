@@ -1,5 +1,5 @@
 /**
- * Indian Standard date, time, and currency formatters (`DD-MM-YYYY`, `Asia/Kolkata`).
+ * Indian Standard date, time, and currency formatters (`DD/MM/YYYY`, `Asia/Kolkata`).
  */
 
 function toCleanYmd(input: string | null | undefined): string {
@@ -9,28 +9,61 @@ function toCleanYmd(input: string | null | undefined): string {
 }
 
 /**
- * Formats ISO/YYYY-MM-DD as Indian numeric DD-MM-YYYY (e.g. `11-08-2026`).
+ * Formats ISO/YYYY-MM-DD as Indian numeric DD/MM/YYYY (e.g. `29/11/2026`).
  */
 export function formatDateIN(input: string | null | undefined, fallback = "--"): string {
   const ymd = toCleanYmd(input);
   if (!ymd) return input ? String(input) : fallback;
   const [y, m, d] = ymd.split("-");
-  return `${d}-${m}-${y}`;
+  return `${d}/${m}/${y}`;
 }
 
 /**
- * Formats YYYY-MM-DD as short Indian DD-MM (e.g. `11-08`).
+ * Formats YYYY-MM-DD as short Indian DD/MM (e.g. `29/11`).
  */
 export function formatShortDateIN(input: string | null | undefined, fallback = "--"): string {
   const ymd = toCleanYmd(input);
   if (!ymd) return input ? String(input) : fallback;
   const [, m, d] = ymd.split("-");
-  return `${d}-${m}`;
+  return `${d}/${m}`;
+}
+
+/**
+ * Formats an ISO string or epoch ms into `DD/MM/YYYY · h:mm AM/PM` in IST (`Asia/Kolkata`).
+ */
+export function formatDateTimeIST(input: string | number | null | undefined, fallback = "--"): string {
+  if (input == null || input === "") return fallback;
+  const dt = new Date(input);
+  if (Number.isNaN(dt.getTime())) {
+    return typeof input === "string" ? formatDateIN(input, fallback) : fallback;
+  }
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    }).formatToParts(dt);
+    const pick = (t: string) => parts.find((p) => p.type === t)?.value || "";
+    const d = pick("day");
+    const m = pick("month");
+    const y = pick("year");
+    const hr = pick("hour");
+    const min = pick("minute");
+    const dayPeriod = (pick("dayPeriod") || "").toUpperCase();
+    if (d && m && y && hr && min) {
+      return `${d}/${m}/${y} · ${hr}:${min} ${dayPeriod}`.trim();
+    }
+  } catch {}
+  return formatDateIN(dt.toISOString(), fallback);
 }
 
 /**
  * Returns current date in Asia/Kolkata as `YYYY-MM-DD` (internal API key)
- * and `DD-MM-YYYY` (Indian display format).
+ * and `DD/MM/YYYY` (Indian display format).
  */
 export function getTodayIstParts(): {
   ymd: string;
@@ -57,7 +90,7 @@ export function getTodayIstParts(): {
     const min = parseInt(pick("minute"), 10) % 60;
     return {
       ymd: `${y}-${m}-${d}`,
-      displayIN: `${d}-${m}-${y}`,
+      displayIN: `${d}/${m}/${y}`,
       hour: hr,
       minuteOfDay: hr * 60 + min,
     };
@@ -68,7 +101,7 @@ export function getTodayIstParts(): {
     const d = String(now.getDate()).padStart(2, "0");
     return {
       ymd: `${y}-${m}-${d}`,
-      displayIN: `${d}-${m}-${y}`,
+      displayIN: `${d}/${m}/${y}`,
       hour: now.getHours(),
       minuteOfDay: now.getHours() * 60 + now.getMinutes(),
     };

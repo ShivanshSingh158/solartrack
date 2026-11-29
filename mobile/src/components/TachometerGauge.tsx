@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { View, Text, StyleSheet, Animated, Easing, LayoutChangeEvent, Platform } from "react-native";
+import {
+  View,
+  StyleSheet,
+  Animated,
+  Easing,
+  LayoutChangeEvent,
+  Platform,
+  useWindowDimensions,
+} from "react-native";
+import { Text } from "./SolarText";
 import { LinearGradient } from "expo-linear-gradient";
 import { BlurView } from "expo-blur";
 import Svg, {
@@ -35,6 +44,7 @@ import {
 import { RollingNumber } from "./RollingNumber";
 import { SkeletonBox } from "./SkeletonBox";
 import { useAppLanguage } from "../context/LanguageContext";
+import { useIsTabActive } from "../context/TabActiveContext";
 import { SKY_LABELS_BY_LANG, localizeWeatherCondition } from "../i18n/solarCopy";
 
 interface TachometerGaugeProps {
@@ -115,6 +125,200 @@ const DUST_MOTES = [
   { x: "86%", y: "40%", s: 2.2, p: 1 },
 ];
 
+const TachometerLoopController: React.FC<{
+  active: boolean;
+  isNightStage: boolean;
+  isRainMode: boolean;
+  isSnowMode: boolean;
+  mode: EffectiveAtmosphereMode;
+  rotateAnim: Animated.Value;
+  driftAnim: Animated.Value;
+  dotPulse: Animated.Value;
+  twinkleA: Animated.Value;
+  twinkleB: Animated.Value;
+  shootAnim: Animated.Value;
+  fallA: Animated.Value;
+  fallB: Animated.Value;
+  lightningAnim: Animated.Value;
+}> = React.memo(
+  ({
+    active,
+    isNightStage,
+    isRainMode,
+    isSnowMode,
+    mode,
+    rotateAnim,
+    driftAnim,
+    dotPulse,
+    twinkleA,
+    twinkleB,
+    shootAnim,
+    fallA,
+    fallB,
+    lightningAnim,
+  }) => {
+    const isTabActive = useIsTabActive();
+    const loopsActive = active && isTabActive;
+
+    useEffect(() => {
+      if (!loopsActive) {
+        return;
+      }
+
+      rotateAnim.setValue(0);
+      const spin = Animated.loop(
+        Animated.timing(rotateAnim, {
+          toValue: 1,
+          duration: 24000,
+          easing: Easing.linear,
+          useNativeDriver: true,
+        })
+      );
+      spin.start();
+
+      const drift = Animated.loop(
+        Animated.sequence([
+          Animated.timing(driftAnim, {
+            toValue: 1,
+            duration: 6000,
+            easing: Easing.inOut(Easing.sin),
+            useNativeDriver: true,
+          }),
+          Animated.timing(driftAnim, {
+            toValue: 0,
+            duration: 6000,
+            easing: Easing.inOut(Easing.sin),
+            useNativeDriver: true,
+          }),
+        ])
+      );
+      drift.start();
+
+      const pulse = Animated.loop(
+        Animated.sequence([
+          Animated.timing(dotPulse, {
+            toValue: 0.4,
+            duration: 1200,
+            useNativeDriver: true,
+          }),
+          Animated.timing(dotPulse, {
+            toValue: 1,
+            duration: 1200,
+            useNativeDriver: true,
+          }),
+        ])
+      );
+      pulse.start();
+
+      let twA: Animated.CompositeAnimation | null = null;
+      let twB: Animated.CompositeAnimation | null = null;
+      let shoot: Animated.CompositeAnimation | null = null;
+      let fallLoopA: Animated.CompositeAnimation | null = null;
+      let fallLoopB: Animated.CompositeAnimation | null = null;
+      let thunderLoop: Animated.CompositeAnimation | null = null;
+
+      if (isNightStage) {
+        twA = Animated.loop(
+          Animated.sequence([
+            Animated.timing(twinkleA, { toValue: 1, duration: 1500, useNativeDriver: true }),
+            Animated.timing(twinkleA, { toValue: 0.2, duration: 1500, useNativeDriver: true }),
+          ])
+        );
+        twB = Animated.loop(
+          Animated.sequence([
+            Animated.timing(twinkleB, { toValue: 0.25, duration: 1900, useNativeDriver: true }),
+            Animated.timing(twinkleB, { toValue: 1, duration: 1900, useNativeDriver: true }),
+          ])
+        );
+        shoot = Animated.loop(
+          Animated.sequence([
+            Animated.delay(4500),
+            Animated.timing(shootAnim, {
+              toValue: 1,
+              duration: 900,
+              easing: Easing.out(Easing.quad),
+              useNativeDriver: true,
+            }),
+            Animated.timing(shootAnim, { toValue: 0, duration: 0, useNativeDriver: true }),
+            Animated.delay(2600),
+          ])
+        );
+        twA.start();
+        twB.start();
+        shoot.start();
+      }
+
+      if (isRainMode || isSnowMode) {
+        fallA.setValue(0);
+        fallB.setValue(0.5);
+        const durA = isSnowMode ? 3800 : 1050;
+        const durB = isSnowMode ? 4600 : 1350;
+        fallLoopA = Animated.loop(
+          Animated.timing(fallA, {
+            toValue: 1,
+            duration: durA,
+            easing: Easing.linear,
+            useNativeDriver: true,
+          })
+        );
+        fallLoopB = Animated.loop(
+          Animated.timing(fallB, {
+            toValue: 1,
+            duration: durB,
+            easing: Easing.linear,
+            useNativeDriver: true,
+          })
+        );
+        fallLoopA.start();
+        fallLoopB.start();
+      }
+
+      if (mode === "thunderstorm") {
+        thunderLoop = Animated.loop(
+          Animated.sequence([
+            Animated.delay(3400),
+            Animated.timing(lightningAnim, { toValue: 1, duration: 90, useNativeDriver: true }),
+            Animated.timing(lightningAnim, { toValue: 0, duration: 160, useNativeDriver: true }),
+            Animated.timing(lightningAnim, { toValue: 0.75, duration: 70, useNativeDriver: true }),
+            Animated.timing(lightningAnim, { toValue: 0, duration: 240, useNativeDriver: true }),
+            Animated.delay(2200),
+          ])
+        );
+        thunderLoop.start();
+      }
+
+      return () => {
+        spin.stop();
+        drift.stop();
+        pulse.stop();
+        twA?.stop();
+        twB?.stop();
+        shoot?.stop();
+        fallLoopA?.stop();
+        fallLoopB?.stop();
+        thunderLoop?.stop();
+      };
+    }, [
+      loopsActive,
+      isNightStage,
+      isRainMode,
+      isSnowMode,
+      mode,
+      rotateAnim,
+      driftAnim,
+      dotPulse,
+      twinkleA,
+      twinkleB,
+      shootAnim,
+      fallA,
+      fallB,
+      lightningAnim,
+    ]);
+
+    return null;
+  }
+);
+
 export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
   ({
     currentKw,
@@ -178,6 +382,8 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
       ? sky.sampleDni
       : weather?.sunStrengthWm2;
     const { lang, copy } = useAppLanguage();
+    const { width: winWidth } = useWindowDimensions();
+    const narrowScreen = winWidth < 365;
     const gCopy = copy.gauge;
     const skyText = SKY_LABELS_BY_LANG[lang][mode];
     const rawCondLower = String(weather?.condition || "").toLowerCase();
@@ -218,134 +424,6 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
     const fallA = useRef(new Animated.Value(0)).current;
     const fallB = useRef(new Animated.Value(0.5)).current;
     const lightningAnim = useRef(new Animated.Value(0)).current;
-
-    useEffect(() => {
-      if (!active) return;
-      const spin = Animated.loop(
-        Animated.timing(rotateAnim, {
-          toValue: 1,
-          duration: 32000,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        })
-      );
-      const drift = Animated.loop(
-        Animated.sequence([
-          Animated.timing(driftAnim, {
-            toValue: 1,
-            duration: 4800,
-            easing: Easing.inOut(Easing.sin),
-            useNativeDriver: true,
-          }),
-          Animated.timing(driftAnim, {
-            toValue: 0,
-            duration: 4800,
-            easing: Easing.inOut(Easing.sin),
-            useNativeDriver: true,
-          }),
-        ])
-      );
-      const pulse = Animated.loop(
-        Animated.sequence([
-          Animated.timing(dotPulse, { toValue: 0.45, duration: 1100, useNativeDriver: true }),
-          Animated.timing(dotPulse, { toValue: 1, duration: 1100, useNativeDriver: true }),
-        ])
-      );
-      const tA = Animated.loop(
-        Animated.sequence([
-          Animated.timing(twinkleA, { toValue: 1, duration: 1500, useNativeDriver: true }),
-          Animated.timing(twinkleA, { toValue: 0.25, duration: 1500, useNativeDriver: true }),
-        ])
-      );
-      const tB = Animated.loop(
-        Animated.sequence([
-          Animated.timing(twinkleB, { toValue: 0.25, duration: 2000, useNativeDriver: true }),
-          Animated.timing(twinkleB, { toValue: 0.95, duration: 2000, useNativeDriver: true }),
-        ])
-      );
-      const shoot = Animated.loop(
-        Animated.sequence([
-          Animated.delay(2000),
-          Animated.timing(shootAnim, {
-            toValue: 1,
-            duration: 900,
-            easing: Easing.out(Easing.quad),
-            useNativeDriver: true,
-          }),
-          Animated.timing(shootAnim, { toValue: 0, duration: 0, useNativeDriver: true }),
-          Animated.delay(3200),
-        ])
-      );
-      const fA = Animated.loop(
-        Animated.timing(fallA, {
-          toValue: 1,
-          duration: isSnowMode ? 3600 : 950,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        })
-      );
-      const fB = Animated.loop(
-        Animated.timing(fallB, {
-          toValue: 1,
-          duration: isSnowMode ? 4400 : 1250,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        })
-      );
-      const bolt = Animated.loop(
-        Animated.sequence([
-          Animated.delay(2400),
-          Animated.timing(lightningAnim, { toValue: 1, duration: 90, useNativeDriver: true }),
-          Animated.timing(lightningAnim, { toValue: 0.15, duration: 80, useNativeDriver: true }),
-          Animated.timing(lightningAnim, { toValue: 0.9, duration: 70, useNativeDriver: true }),
-          Animated.timing(lightningAnim, { toValue: 0, duration: 260, useNativeDriver: true }),
-          Animated.delay(1800),
-        ])
-      );
-
-      spin.start();
-      drift.start();
-      pulse.start();
-      if (isNightStage) {
-        tA.start();
-        tB.start();
-        shoot.start();
-      }
-      if (isRainMode || isSnowMode) {
-        fA.start();
-        fB.start();
-      }
-      if (mode === "thunderstorm") {
-        bolt.start();
-      }
-
-      return () => {
-        spin.stop();
-        drift.stop();
-        pulse.stop();
-        tA.stop();
-        tB.stop();
-        shoot.stop();
-        fA.stop();
-        fB.stop();
-        bolt.stop();
-      };
-    }, [
-      active,
-      isNightStage,
-      isRainMode,
-      isSnowMode,
-      mode,
-      rotateAnim,
-      driftAnim,
-      dotPulse,
-      twinkleA,
-      twinkleB,
-      shootAnim,
-      fallA,
-      fallB,
-      lightningAnim,
-    ]);
 
     const sunSpinDeg = rotateAnim.interpolate({
       inputRange: [0, 1],
@@ -446,6 +524,22 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
           },
         ]}
       >
+        <TachometerLoopController
+          active={active}
+          isNightStage={isNightStage}
+          isRainMode={isRainMode}
+          isSnowMode={isSnowMode}
+          mode={mode}
+          rotateAnim={rotateAnim}
+          driftAnim={driftAnim}
+          dotPulse={dotPulse}
+          twinkleA={twinkleA}
+          twinkleB={twinkleB}
+          shootAnim={shootAnim}
+          fallA={fallA}
+          fallB={fallB}
+          lightningAnim={lightningAnim}
+        />
         {/* Ambient Thunderstorm Lightning Card Flash Overlay */}
         {mode === "thunderstorm" && (
           <Animated.View
@@ -593,7 +687,12 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
         )}
 
         {/* Rooftop City Skyline Silhouette */}
-        <View pointerEvents="none" style={styles.skylineWrap}>
+        <View
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={styles.skylineWrap}
+        >
           <Svg width="100%" height={42} viewBox="0 0 1000 55" preserveAspectRatio="none">
             <Path
               d="M0 55 L0 42 L25 42 L25 32 L50 32 L50 42 L68 42 L68 20 L85 20 L85 16 L100 16 L100 20 L118 20 L118 42 L150 42 L150 30 L175 30 L185 14 L195 30 L220 30 L220 42 L255 42 L255 24 L290 24 L290 42 L330 42 L330 18 L345 12 L360 18 L360 42 L405 42 L405 28 L440 28 L440 42 L485 42 L485 22 L515 22 L515 35 L545 35 L545 42 L580 42 L580 15 L605 15 L605 25 L625 25 L625 42 L670 42 L670 28 L715 28 L715 42 L765 42 L765 20 L785 8 L805 20 L805 42 L845 42 L845 26 L880 26 L880 42 L915 42 L915 22 L955 22 L955 42 L1000 42 L1000 55 Z"
@@ -637,27 +736,41 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
                 <RollingNumber
                   prefix={isEstimatedActive ? "~" : ""}
                   value={effectiveKw.toFixed(2)}
-                  style={[styles.heroKw, { color: isDarkTheme ? "#FFFFFF" : "#0F172A" }]}
+                  style={[
+                    styles.heroKw,
+                    narrowScreen && { fontSize: 35, lineHeight: 40 },
+                    { color: isDarkTheme ? "#FFFFFF" : "#0F172A" },
+                  ]}
                   suffix=" kW"
-                  suffixStyle={[styles.heroUnit, { color: isDarkTheme ? "#CBD5E1" : "#64748B" }]}
+                  suffixStyle={[styles.heroUnit, { color: isDarkTheme ? "#CBD5E1" : "#52627A" }]}
                 />
               </View>
             )}
 
             <View style={styles.subMetaRow}>
               <Text
-                style={[styles.subMetaText, TABULAR_NUMS, { color: isDarkTheme ? "#CBD5E1" : "#475569" }]}
+                style={[styles.subMetaText, TABULAR_NUMS, { color: isDarkTheme ? "#E2E8F0" : "#334155" }]}
                 numberOfLines={1}
                 adjustsFontSizeToFit
-                minimumFontScale={0.85}
+                minimumFontScale={0.82}
               >
                 {skyText.label} ·{" "}
                 {isNightStage
                   ? `${gCopy.sunRises} ${sunriseLabel}`
                   : isPreview
                   ? `${gCopy.estPeak} ~${sky.sampleKw.toFixed(1)} kW`
-                  : `${gCopy.peakTodayPrefix} ${peakKw.toFixed(2)} kW · ${gCopy.setsWord} ${sunsetLabel}`}
+                  : `${gCopy.peakTodayPrefix} ${peakKw.toFixed(2)} kW`}
               </Text>
+              {!isNightStage && !isPreview ? (
+                <Text
+                  style={[styles.subMetaSecondary, TABULAR_NUMS, { color: isDarkTheme ? "#CBD5E1" : "#475569" }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                >
+                  {gCopy.setsWord} {sunsetLabel}
+                </Text>
+              ) : null}
               {!isNightStage && !isPreview && expectedKwNow > 0.05 && performanceRatioPct > 0 ? (
                 <Text
                   style={[
@@ -671,7 +784,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
                             : "#047857"
                           : isDarkTheme
                           ? "#FDE68A"
-                          : "#B45309",
+                          : "#92400E",
                     },
                   ]}
                   numberOfLines={1}
@@ -686,7 +799,11 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
           </View>
 
           {/* Animated Celestial Artwork Switcher across ALL 10 Modes */}
-          <View style={styles.artworkBox}>
+          <View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            style={[styles.artworkBox, narrowScreen && { width: 72, height: 68 }]}
+          >
             {mode === "night" && (
               <View style={styles.artworkInner}>
                 <Svg width={82} height={74} viewBox="0 0 88 80">
@@ -1030,7 +1147,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
                 ) : mode === "rainy" || mode === "showers" ? (
                   <CloudRain size={16} color="#0284C7" />
                 ) : mode === "cloudy" ? (
-                  <Cloud size={16} color="#475569" />
+                  <Cloud size={16} color={isDarkTheme ? "#94A3B8" : "#475569"} />
                 ) : mode === "partly_cloudy" ? (
                   <CloudSun size={16} color="#D97706" />
                 ) : mode === "hazy" ? (
@@ -1082,7 +1199,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
 
           <View style={styles.wxBottomRow}>
             <View style={styles.wxMetricCol}>
-              <Text style={[styles.wxMetricLabel, { color: isDarkTheme ? "#94A3B8" : "#64748B" }]} numberOfLines={1}>
+              <Text style={[styles.wxMetricLabel, { color: isDarkTheme ? "#A5B5CA" : "#475569" }]} numberOfLines={1}>
                 {gCopy.humidity}
               </Text>
               {loading && !weather && !isPreview ? (
@@ -1101,7 +1218,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
             </View>
 
             <View style={styles.wxMetricCol}>
-              <Text style={[styles.wxMetricLabel, { color: isDarkTheme ? "#94A3B8" : "#64748B" }]} numberOfLines={1}>
+              <Text style={[styles.wxMetricLabel, { color: isDarkTheme ? "#A5B5CA" : "#475569" }]} numberOfLines={1}>
                 {gCopy.wind}
               </Text>
               {loading && !weather && !isPreview ? (
@@ -1120,7 +1237,7 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
             </View>
 
             <View style={styles.wxMetricCol}>
-              <Text style={[styles.wxMetricLabel, { color: isDarkTheme ? "#94A3B8" : "#64748B" }]} numberOfLines={1}>
+              <Text style={[styles.wxMetricLabel, { color: isDarkTheme ? "#A5B5CA" : "#475569" }]} numberOfLines={1}>
                 {gCopy.sunlight}
               </Text>
               {loading && !weather && !isPreview ? (
@@ -1272,7 +1389,14 @@ const styles = StyleSheet.create({
   },
   subMetaText: {
     fontSize: 11.5,
+    fontWeight: "600",
+    lineHeight: 16,
+  },
+  subMetaSecondary: {
+    fontSize: 11.5,
     fontWeight: "500",
+    lineHeight: 16,
+    marginTop: 2,
   },
   skyModelCheckText: {
     fontSize: 12,

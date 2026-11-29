@@ -21,6 +21,9 @@ function getAlertStateFile() {
 function createEmptyAlertState() {
   return {
     version: 1,
+    lastAutoTickMs: 0,
+    lastAutoTickIso: null,
+    lastPushError: null,
     stations: {},
     profiles: {},
     pendingTickets: [],
@@ -35,6 +38,8 @@ function createDefaultStationState() {
     wifiAlertedAtMs: 0,
     wifiOutageYmd: null,
     wifiHealthyStreak: 0,
+    wifiAwaitingRestore: false,
+    lastWifiRestoredAtMs: 0,
     preMidnightWarnYmd: null,
     faultStreak: 0,
     lastFaultAlertAtMs: 0,
@@ -42,6 +47,7 @@ function createDefaultStationState() {
     gridHealthyStreak: 0,
     gridActive: false,
     lastGridAlertAtMs: 0,
+    lastGridRestoredAtMs: 0,
     voltageStreak: 0,
     lastVoltageAlertAtMs: 0,
     thermalStreak: 0,
@@ -71,6 +77,9 @@ function loadAlertState() {
       if (parsed && typeof parsed === "object") {
         return {
           version: 1,
+          lastAutoTickMs: Number(parsed.lastAutoTickMs) || 0,
+          lastAutoTickIso: parsed.lastAutoTickIso || null,
+          lastPushError: parsed.lastPushError || null,
           stations: parsed.stations && typeof parsed.stations === "object" ? parsed.stations : {},
           profiles: parsed.profiles && typeof parsed.profiles === "object" ? parsed.profiles : {},
           pendingTickets: Array.isArray(parsed.pendingTickets) ? parsed.pendingTickets : [],
@@ -135,6 +144,10 @@ function appendAlertHistory(state, entry) {
     createdAtMs: entry.createdAtMs || Date.now(),
     deliveredDevices: Number(entry.deliveredDevices) || 0,
     deliveryStatus: entry.deliveryStatus || "sent",
+    receiptStatus:
+      entry.receiptStatus || (entry.deliveryStatus === "sent" ? "pending" : entry.deliveryStatus || "none"),
+    ticketIds: Array.isArray(entry.ticketIds) ? entry.ticketIds : [],
+    errorMessage: entry.errorMessage || null,
   });
   if (state.history.length > MAX_HISTORY_ITEMS) {
     state.history = state.history.slice(0, MAX_HISTORY_ITEMS);

@@ -1,0 +1,10 @@
+# Exclude local caches and stale JS exports from EAS build archives
+.expo/
+dist/
+web-build/
+tests/
+.claude/
+*.tsbuildinfo
+*.log
+npm-debug.*
+yarn-error.*

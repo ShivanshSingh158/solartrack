@@ -23,6 +23,7 @@ interface AnimatedBottomSheetProps {
   onClose: () => void;
   onDismissed?: () => void;
   keyboardAvoiding?: boolean;
+  isDark?: boolean;
   sheetStyle?: StyleProp<ViewStyle>;
   children: React.ReactNode;
 }
@@ -37,6 +38,7 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = React.mem
     onClose,
     onDismissed,
     keyboardAvoiding = false,
+    isDark = false,
     sheetStyle,
     children,
   }) => {
@@ -158,21 +160,22 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = React.mem
       <Animated.View
         style={[
           styles.sheetClip,
+          isDark && styles.sheetClipDark,
           sheetStyle,
           { transform: [{ translateY }] },
         ]}
       >
         {Platform.OS === "ios" ? (
-          <BlurView intensity={85} tint="light" style={styles.sheetInner}>
+          <BlurView intensity={85} tint={isDark ? "dark" : "light"} style={styles.sheetInner}>
             <View {...panResponder.panHandlers} style={styles.grabberHitZone}>
-              <View style={styles.grabber} />
+              <View style={[styles.grabber, isDark && { backgroundColor: "rgba(255,255,255,0.22)" }]} />
             </View>
             {children}
           </BlurView>
         ) : (
           <View style={styles.sheetInner}>
             <View {...panResponder.panHandlers} style={styles.grabberHitZone}>
-              <View style={styles.grabber} />
+              <View style={[styles.grabber, isDark && { backgroundColor: "rgba(255,255,255,0.22)" }]} />
             </View>
             {children}
           </View>
@@ -228,6 +231,10 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.14,
     shadowRadius: 20,
     elevation: 16,
+  },
+  sheetClipDark: {
+    backgroundColor: Platform.OS === "ios" ? "rgba(15, 23, 42, 0.92)" : "#0F172A",
+    borderColor: "rgba(255, 255, 255, 0.14)",
   },
   sheetInner: {
     paddingHorizontal: 20,

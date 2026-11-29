@@ -220,6 +220,8 @@ export interface HistoryCurvePoint {
   minute: number;
   time: string;
   actualKw: number | null;
+  estimatedKw?: number | null;
+  source?: "real" | "estimated" | "eeprom_bridge" | "grid_off" | "offline" | "future";
   dcKw?: number | null;
   prevDayKw?: number | null;
   expectedKw: number;
@@ -237,6 +239,14 @@ export interface HistoryAttribution {
   capturePct: number | null;
 }
 
+export interface HistoryOutageZone {
+  startMin: number;
+  endMin: number;
+  kwh: number;
+  kind: "estimated" | "eeprom_bridge" | string;
+  isMorningPreConnect?: boolean;
+}
+
 export interface HistoryPayload {
   errno: number;
   context: string;
@@ -251,6 +261,10 @@ export interface HistoryPayload {
   lifetimeKwh: number;
   daySummary: {
     actualKwh: number;
+    cloudKwh?: number;
+    bufferKwh?: number;
+    hasEstimatedBuffer?: boolean;
+    dataStatus?: "real" | "mixed" | "estimated" | "grid_off" | string;
     expectedKwh: number;
     expectedSoFarKwh?: number;
     isTodayDaylight?: boolean;
@@ -263,12 +277,32 @@ export interface HistoryPayload {
     prevDayKwh?: number;
     hasDcCurve?: boolean;
     hasPrevDayCurve?: boolean;
-    dayGaps?: Array<{ startMin: number; endMin: number; durationMin: number }>;
+    dayGaps?: Array<{ startMin: number; endMin: number; durationMin: number; kwh?: number; kind?: string }>;
+    outageZones?: HistoryOutageZone[];
   };
   attribution?: HistoryAttribution | null;
   hourlyCurve: HistoryCurvePoint[];
-  past7Days: Array<{ ymd: string; day: string; date: string; kwh: number }>;
-  monthDays: Array<{ day: number; ymd: string; label: string; kwh: number }>;
+  past7Days: Array<{
+    ymd: string;
+    day: string;
+    date: string;
+    kwh: number;
+    realKwh?: number;
+    bufferKwh?: number;
+    expectedKwh?: number;
+    dataStatus?: "real" | "mixed" | "estimated" | "grid_off" | string;
+  }>;
+  monthDays: Array<{
+    day: number;
+    ymd: string;
+    label: string;
+    kwh: number;
+    realKwh?: number;
+    bufferKwh?: number;
+    totalWithBufferKwh?: number;
+    expectedKwh?: number;
+    dataStatus?: "real" | "mixed" | "estimated" | "grid_off" | string;
+  }>;
   yearMonths: Array<{ month: number; label: string; kwh: number }>;
   plants: Array<{ stationId: string; plantName: string }>;
 }
@@ -434,15 +468,28 @@ export interface AlertHistoryEntry {
   createdAtMs: number;
   deliveredDevices: number;
   deliveryStatus: string;
+  receiptStatus?: string;
+  errorMessage?: string | null;
+}
+
+export interface NotificationHistoryResponse {
+  history: AlertHistoryEntry[];
+  activeDevicesCount: number;
+  lastAutoTickIso?: string | null;
+  lastPushError?: { atIso: string; error: string; message: string } | null;
+  devices?: Array<{ deviceLabel: string; platform: string; lang: string; updatedAt?: string | null }>;
 }
 
 export interface TestPushResponse {
   errno: number;
+  scheduled?: boolean;
+  delaySec?: number;
   sentCount?: number;
   errorCount?: number;
   targetedDevices?: number;
   telegramSent?: boolean;
   activeDevicesCount?: number;
+  errors?: Array<{ token?: string; error?: string; message?: string }>;
   error?: string;
 }
 
@@ -807,6 +854,20 @@ class SolarApiClient {
     } catch {
       return null;
     }
+  }
+
+  async clearHistorySwrCache(): Promise<void> {
+    for (const k of Object.keys(this.memCache)) {
+      if (k.startsWith("history_")) {
+        delete this.memCache[k];
+        delete this.swrUpdatedAt[k];
+      }
+    }
+    try {
+      const keys = await AsyncStorage.getAllKeys();
+      const targetKeys = keys.filter((k) => k.startsWith(`${STORAGE_KEYS.SWR_PREFIX}history_`));
+      if (targetKeys.length > 0) await AsyncStorage.multiRemove(targetKeys);
+    } catch {}
   }
 
   async clearTelemetrySwrCache(): Promise<void> {
@@ -2391,9 +2452,7 @@ class SolarApiClient {
     }
   }
 
-  async getNotificationHistory(
-    limit = 20
-  ): Promise<{ history: AlertHistoryEntry[]; activeDevicesCount: number } | null> {
+  async getNotificationHistory(limit = 20): Promise<NotificationHistoryResponse | null> {
     try {
       if (!this.token) return null;
       const { parsed } = await this.requestJson(`/notifications/history?limit=${limit}`, null, {
@@ -2403,6 +2462,9 @@ class SolarApiClient {
       return {
         history: Array.isArray(parsed.data?.history) ? parsed.data.history : [],
         activeDevicesCount: Number(parsed.data?.activeDevicesCount) || 0,
+        lastAutoTickIso: parsed.data?.lastAutoTickIso || null,
+        lastPushError: parsed.data?.lastPushError || null,
+        devices: Array.isArray(parsed.data?.devices) ? parsed.data.devices : [],
       };
     } catch {
       return null;
@@ -2415,6 +2477,7 @@ class SolarApiClient {
     deviceLabel?: string;
     lang?: "en" | "hi";
     context?: string;
+    delaySec?: number;
   }): Promise<TestPushResponse | null> {
     try {
       if (!this.token) return null;
@@ -2427,6 +2490,104 @@ class SolarApiClient {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Opens a foreground-only incremental SSE listener on `/api/app/v2/stream` using
+   * React Native's native XHR progressive chunks (zero extra native deps).
+   */
+  subscribeV2Stream(
+    context: string,
+    handlers: {
+      onSnapshot?: (snap: any) => void;
+      onSettingsUpdated?: (data: any) => void;
+    }
+  ): () => void {
+    let closed = false;
+    let xhr: XMLHttpRequest | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const connect = () => {
+      if (closed || !this.token || !this.baseUrl || this.baseUrl.endsWith("/api/app/v1")) return;
+      const streamUrl = `${this.baseUrl}/stream?context=${encodeURIComponent(context || "combined")}`;
+      let cursor = 0;
+      let buffer = "";
+
+      const req = new XMLHttpRequest();
+      xhr = req;
+      req.open("GET", streamUrl, true);
+      req.setRequestHeader("Authorization", `Bearer ${this.token}`);
+      req.setRequestHeader("Accept", "text/event-stream");
+
+      const parseFrames = (chunk: string) => {
+        if (!chunk) return;
+        buffer += chunk.replace(/\r\n/g, "\n");
+        let sepIdx = buffer.indexOf("\n\n");
+        while (sepIdx !== -1) {
+          const frame = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          sepIdx = buffer.indexOf("\n\n");
+          if (!frame.trim() || frame.trim().startsWith(":")) continue;
+
+          let eventName = "message";
+          const dataLines: string[] = [];
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event:")) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+          if (dataLines.length === 0) continue;
+          try {
+            const payload = JSON.parse(dataLines.join("\n"));
+            attempt = 0;
+            if (eventName === "sync_snapshot" || eventName === "waaree_new_data") {
+              handlers.onSnapshot?.(payload);
+            } else if (eventName === "settings_updated") {
+              handlers.onSettingsUpdated?.(payload);
+            }
+          } catch {}
+        }
+      };
+
+      req.onprogress = () => {
+        if (closed) return;
+        const txt = req.responseText || "";
+        if (txt.length > cursor) {
+          const delta = txt.slice(cursor);
+          cursor = txt.length;
+          parseFrames(delta);
+        }
+      };
+
+      const scheduleReconnect = () => {
+        if (closed) return;
+        xhr = null;
+        attempt = Math.min(attempt + 1, 4);
+        const delayMs = Math.min(30000, 3000 * Math.pow(2, attempt - 1));
+        retryTimer = setTimeout(connect, delayMs);
+      };
+
+      req.onerror = scheduleReconnect;
+      req.onloadend = scheduleReconnect;
+      try {
+        req.send();
+      } catch {
+        scheduleReconnect();
+      }
+    };
+
+    connect();
+    return () => {
+      closed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      try {
+        xhr?.abort();
+      } catch {}
+      xhr = null;
+    };
   }
 }
 

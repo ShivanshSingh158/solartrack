@@ -1,13 +1,14 @@
-import React, { useEffect, useRef, useCallback, useState, startTransition } from "react";
+import React, { useEffect, useRef, useCallback, useState } from "react";
 import {
+  AccessibilityProps,
   Animated,
   Easing,
+  Insets,
   LayoutAnimation,
   Platform,
   Pressable,
   UIManager,
   View,
-  Text,
   StyleSheet,
   StyleProp,
   ViewStyle,
@@ -15,6 +16,7 @@ import {
   LayoutChangeEvent,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
+import { Text } from "./SolarText";
 import { triggerHaptic } from "../api/secureVault";
 
 let _androidLayoutEnabled = false;
@@ -57,8 +59,37 @@ export function configureNextEase(preset: "spring" | "ease" | "snappy" = "spring
 }
 
 /**
+ * Defers heavy background work briefly until after the urgent UI commit frame settles cleanly.
+ */
+export function afterTabTransition(fn: () => void, delayMs = 40): { cancel: () => void } {
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const raf = requestAnimationFrame(() => {
+    if (cancelled) return;
+    timer = setTimeout(() => {
+      if (!cancelled) fn();
+    }, delayMs);
+  });
+  return {
+    cancel: () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      if (timer) clearTimeout(timer);
+    },
+  };
+}
+
+/**
  * Interrupt-safe Cupertino spring glide on native UI thread for segmented/dock indicator pills.
  */
+export const TAB_SWITCH_SPRING_CONFIG = {
+  stiffness: 480,
+  damping: 34,
+  mass: 0.72,
+  overshootClamping: true,
+  useNativeDriver: true,
+} as const;
+
 export function runCapsuleSlide(
   anim: Animated.Value,
   toValue: number,
@@ -70,11 +101,7 @@ export function runCapsuleSlide(
   }
   const composite = Animated.spring(anim, {
     toValue,
-    stiffness: 520,
-    damping: 36,
-    mass: 0.72,
-    overshootClamping: true,
-    useNativeDriver: true,
+    ...TAB_SWITCH_SPRING_CONFIG,
   });
   if (activeRef) {
     activeRef.current = composite;
@@ -86,11 +113,12 @@ export function runCapsuleSlide(
   });
 }
 
-interface SpringPressableProps {
+interface SpringPressableProps extends AccessibilityProps {
   onPress?: () => void;
   disabled?: boolean;
   scaleTo?: number;
   haptic?: "none" | "light" | "medium" | "success";
+  hitSlop?: Insets | number;
   style?: StyleProp<ViewStyle>;
   containerStyle?: StyleProp<ViewStyle>;
   children: React.ReactNode;
@@ -106,9 +134,15 @@ export const SpringPressable: React.FC<SpringPressableProps> = React.memo(
     disabled = false,
     scaleTo = 0.968,
     haptic = "light",
+    hitSlop,
     style,
     containerStyle,
+    accessibilityRole = "button",
+    accessibilityLabel,
+    accessibilityHint,
+    accessibilityState,
     children,
+    ...restA11y
   }) => {
     const scale = useRef(new Animated.Value(1)).current;
     const opacity = useRef(new Animated.Value(1)).current;
@@ -166,6 +200,12 @@ export const SpringPressable: React.FC<SpringPressableProps> = React.memo(
         onPressOut={handlePressOut}
         onPress={handlePress}
         disabled={disabled}
+        hitSlop={hitSlop ?? { top: 4, bottom: 4, left: 4, right: 4 }}
+        accessibilityRole={accessibilityRole}
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={accessibilityHint}
+        accessibilityState={{ ...accessibilityState, disabled }}
+        {...restA11y}
         style={[pressableFlexStyle, containerStyle]}
       >
         <Animated.View style={[style, { transform: [{ scale }], opacity }]}>
@@ -224,10 +264,12 @@ interface AppleSwitchProps {
   disabled?: boolean;
   activeTrackColor?: string;
   inactiveTrackColor?: string;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
 }
 
 /**
- * Authentic 51x31 Apple UISwitch with spring-sliding thumb and botanical emerald active fill.
+ * Authentic 51x31 Apple UISwitch with spring-sliding thumb and accessible switch semantics.
  */
 export const AppleSwitch: React.FC<AppleSwitchProps> = React.memo(
   ({
@@ -235,7 +277,9 @@ export const AppleSwitch: React.FC<AppleSwitchProps> = React.memo(
     onValueChange,
     disabled = false,
     activeTrackColor = "#111827",
-    inactiveTrackColor = "rgba(17, 24, 39, 0.16)",
+    inactiveTrackColor = "rgba(148, 163, 184, 0.30)",
+    accessibilityLabel,
+    accessibilityHint,
   }) => {
     const slide = useRef(new Animated.Value(value ? 1 : 0)).current;
 
@@ -256,12 +300,16 @@ export const AppleSwitch: React.FC<AppleSwitchProps> = React.memo(
     return (
       <Pressable
         disabled={disabled}
+        accessibilityRole="switch"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={accessibilityHint}
+        accessibilityState={{ checked: value, disabled }}
         onPress={() => {
           if (disabled) return;
           triggerHaptic("light");
           onValueChange(!value);
         }}
-        hitSlop={6}
+        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
         style={[
           styles.switchTrack,
           {
@@ -318,15 +366,6 @@ export function AppleSegmentedControl<T extends string>({
   const activeAnimRef = useRef<Animated.CompositeAnimation | null>(null);
   const lastThumbWidthRef = useRef<number>(0);
   const lastTargetIdxRef = useRef<number>(activeIdx);
-  const pendingRafRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (pendingRafRef.current != null) {
-        cancelAnimationFrame(pendingRafRef.current);
-      }
-    };
-  }, []);
 
   const padding = 3;
   const thumbWidth =
@@ -356,6 +395,7 @@ export function AppleSegmentedControl<T extends string>({
   return (
     <View
       onLayout={handleLayout}
+      accessibilityRole="tablist"
       style={[
         styles.segTrack,
         {
@@ -392,7 +432,10 @@ export function AppleSegmentedControl<T extends string>({
           <Pressable
             key={opt.id}
             style={styles.segItem}
-            hitSlop={4}
+            hitSlop={6}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: isActive }}
+            accessibilityLabel={opt.label}
             onPress={() => {
               if (!isActive) {
                 triggerHaptic("light");
@@ -401,16 +444,8 @@ export function AppleSegmentedControl<T extends string>({
                 if (thumbWidth > 0) {
                   runCapsuleSlide(slideAnim, idx * thumbWidth, activeAnimRef);
                 }
+                onSelect(opt.id);
               }
-              if (pendingRafRef.current != null) {
-                cancelAnimationFrame(pendingRafRef.current);
-              }
-              pendingRafRef.current = requestAnimationFrame(() => {
-                pendingRafRef.current = null;
-                startTransition(() => {
-                  onSelect(opt.id);
-                });
-              });
             }}
           >
             <Text
@@ -422,12 +457,15 @@ export function AppleSegmentedControl<T extends string>({
                       ? "#F9FAFB"
                       : "#111827"
                     : isDark
-                    ? "#9CA3AF"
-                    : "#6B7280",
+                    ? "#CBD5E1"
+                    : "#475569",
                   fontWeight: "600",
                 },
               ]}
               numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
+              maxFontSizeMultiplier={1.18}
             >
               {opt.label}
             </Text>
@@ -458,19 +496,19 @@ export const AnimatedSubTabPane: React.FC<AnimatedSubTabPaneProps> = React.memo(
 
     useEffect(() => {
       if (visible && !wasVisibleRef.current) {
-        fadeAnim.setValue(0.2);
-        liftAnim.setValue(6);
+        fadeAnim.setValue(0.82);
+        liftAnim.setValue(2);
         Animated.parallel([
           Animated.timing(fadeAnim, {
             toValue: 1,
-            duration: 145,
+            duration: 75,
             easing: Easing.out(Easing.quad),
             useNativeDriver: true,
           }),
           Animated.spring(liftAnim, {
             toValue: 0,
-            stiffness: 380,
-            damping: 30,
+            stiffness: 520,
+            damping: 36,
             useNativeDriver: true,
           }),
         ]).start();
@@ -481,7 +519,13 @@ export const AnimatedSubTabPane: React.FC<AnimatedSubTabPaneProps> = React.memo(
     if (!hasMountedRef.current) return null;
 
     return (
-      <View collapsable={false} style={visible ? undefined : styles.hiddenPane}>
+      <View
+        collapsable={false}
+        pointerEvents={visible ? "auto" : "none"}
+        accessibilityElementsHidden={!visible}
+        importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
+        style={visible ? undefined : styles.hiddenPane}
+      >
         <Animated.View style={{ opacity: fadeAnim, transform: [{ translateY: liftAnim }] }}>
           {children}
         </Animated.View>
@@ -615,7 +659,7 @@ const styles = StyleSheet.create({
   },
   segItem: {
     flex: 1,
-    height: 34,
+    minHeight: 38,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 6,
@@ -626,6 +670,11 @@ const styles = StyleSheet.create({
     letterSpacing: -0.2,
   },
   hiddenPane: {
-    display: "none",
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    opacity: 0,
+    zIndex: -1,
   },
 });

@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   View,
-  Text,
   StyleSheet,
   ScrollView,
   RefreshControl,
@@ -11,6 +10,7 @@ import {
   Animated,
   Easing,
 } from "react-native";
+import { Text } from "../components/SolarText";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import Svg, {
@@ -24,15 +24,17 @@ import Svg, {
   Polygon,
   Text as SvgText,
 } from "react-native-svg";
-import { ChevronLeft, ChevronRight } from "lucide-react-native";
-import { solarClient, HistoryCurvePoint, HistoryPayload } from "../api/solarClient";
+import { ChevronLeft, ChevronRight, Download } from "lucide-react-native";
+import { exportSolarPdfWithPrompt, SolarReportPeriod } from "../services/solarPdfService";
+import { solarClient, HistoryCurvePoint, HistoryPayload, SavingsPayload } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useSolarApp } from "../context/SolarAppContext";
-import { useIsTabActive } from "../context/TabActiveContext";
+import { TabBackInterceptorGate, TabFocusObserver, useIsTabActive } from "../context/TabActiveContext";
 import {
   AnimatedSubTabPane,
   AppleSegmentedControl,
+  afterTabTransition,
   configureNextEase,
   SpringPressable,
 } from "../components/AppleMotion";
@@ -50,7 +52,7 @@ import {
 type HistoryMode = "day" | "week" | "month" | "year";
 
 const EN_MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const HI_MONTH_SHORT = ["जन", "फर", "मार्च", "अप्रै", "मई", "जून", "जुला", "अग", "सित", "अक्टू", "नव", "दिस"];
+const HI_MONTH_SHORT = ["जन.", "फ़र.", "मार्च", "अप्रै.", "मई", "जून", "जुल.", "अग.", "सित.", "अक्टू.", "नव.", "दिस."];
 const EN_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const HI_WEEKDAYS = ["रवि", "सोम", "मंगल", "बुध", "गुरु", "शुक्र", "शनि"];
 
@@ -228,6 +230,7 @@ interface CurveCoordPoint extends HistoryCurvePoint {
   x: number;
   expY: number;
   actY: number | null;
+  estY: number | null;
   dcY: number | null;
   prevY: number | null;
 }
@@ -240,9 +243,21 @@ interface SunBeaconInfo {
   nowIdx: number;
 }
 
+interface GapZoneRect {
+  x: number;
+  w: number;
+  kwh: number;
+  kind: "estimated" | "eeprom_bridge" | "gap";
+  fullLabel: string;
+  medLabel: string;
+  shortLabel: string;
+  hatchPath: string;
+}
+
 interface CurveGeometry {
   coords: CurveCoordPoint[];
   actualSegments: Array<{ linePath: string; areaPath: string }>;
+  estimatedSegments: Array<{ linePath: string; areaPath: string }>;
   dcLinePath: string;
   dcLossBandPaths: string[];
   prevDayLinePath: string;
@@ -252,10 +267,37 @@ interface CurveGeometry {
   expectedRemainingLinePath: string;
   yTicks: Array<{ kw: number; y: number }>;
   noonX: number | null;
-  gapRects: Array<{ x: number; w: number }>;
+  gapRects: GapZoneRect[];
   lastActualIdx: number;
   sunInfo: SunBeaconInfo | null;
   plantLines: Array<{ stationId: string; plantName: string; color: string; path: string }>;
+}
+
+/**
+ * Generates mathematically clipped 45-degree diagonal hatching segments inside a box.
+ * Uses pure SVG Path segments instead of `<Pattern patternTransform>` for identical Android & iOS rendering.
+ */
+function buildDiagonalHatchPath(
+  x0: number,
+  y0: number,
+  w: number,
+  h: number,
+  step = 8
+): string {
+  if (w < 4 || h < 4) return "";
+  const parts: string[] = [];
+  const maxD = w + h;
+  for (let d = step * 0.5; d < maxD; d += step) {
+    const xStart = Math.max(0, d - h);
+    const xEnd = Math.min(w, d);
+    if (xEnd <= xStart + 0.5) continue;
+    const px1 = x0 + xStart;
+    const py1 = y0 + (d - xStart);
+    const px2 = x0 + xEnd;
+    const py2 = y0 + (d - xEnd);
+    parts.push(`M ${px1.toFixed(1)} ${py1.toFixed(1)} L ${px2.toFixed(1)} ${py2.toFixed(1)}`);
+  }
+  return parts.join(" ");
 }
 
 /**
@@ -267,11 +309,13 @@ const LiveSunBeacon = React.memo<{
   dimmed: boolean;
   active?: boolean;
 }>(({ sun, dimmed, active = true }) => {
+  const isTabActive = useIsTabActive();
+  const effActive = active && isTabActive;
   const pulseAnim = useRef(new Animated.Value(0)).current;
   const spinAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    if (!active) return;
+    if (!effActive) return;
     const pulseLoop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulseAnim, {
@@ -302,7 +346,7 @@ const LiveSunBeacon = React.memo<{
       pulseLoop.stop();
       spinLoop.stop();
     };
-  }, [active, pulseAnim, spinAnim]);
+  }, [effActive, pulseAnim, spinAnim]);
 
   const haloScale = pulseAnim.interpolate({
     inputRange: [0, 1],
@@ -400,6 +444,7 @@ const DayCurveStaticSvg = React.memo<{
   sunsetText: string;
   positiveColor: string;
   solarGoldColor: string;
+  isDark?: boolean;
 }>(
   ({
     chartW,
@@ -419,6 +464,7 @@ const DayCurveStaticSvg = React.memo<{
     sunsetText,
     positiveColor,
     solarGoldColor,
+    isDark = false,
   }) => {
     const sun = geometry.sunInfo;
     const beamColor = sun?.isLiveConfirmed ? "#10B981" : "#F59E0B";
@@ -437,6 +483,10 @@ const DayCurveStaticSvg = React.memo<{
             <Stop offset="0%" stopColor="#10B981" stopOpacity={0.28} />
             <Stop offset="100%" stopColor="#10B981" stopOpacity={0.02} />
           </SvgGrad>
+          <SvgGrad id="estGrad" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0%" stopColor="#F59E0B" stopOpacity={0.22} />
+            <Stop offset="100%" stopColor="#F59E0B" stopOpacity={0.03} />
+          </SvgGrad>
           <SvgGrad id="skyGrad" x1="0" y1="0" x2="0" y2="1">
             <Stop offset="0%" stopColor="#F59E0B" stopOpacity={0.14} />
             <Stop offset="100%" stopColor="#F59E0B" stopOpacity={0.01} />
@@ -454,6 +504,17 @@ const DayCurveStaticSvg = React.memo<{
           </SvgGrad>
         </Defs>
 
+        <SvgText
+          x={padLeft - 6}
+          y={Math.max(10, padTop - 5)}
+          textAnchor="end"
+          fill={isDark ? "#A5B5CA" : "#5C6E87"}
+          fontSize={9.5}
+          fontWeight="700"
+        >
+          kW
+        </SvgText>
+
         {geometry.yTicks.map((tick, tIdx) => (
           <React.Fragment key={`y_${tIdx}`}>
             <Line
@@ -461,16 +522,24 @@ const DayCurveStaticSvg = React.memo<{
               y1={tick.y}
               x2={chartW - padRight}
               y2={tick.y}
-              stroke={tick.kw === 0 ? "rgba(15,23,42,0.12)" : "rgba(15,23,42,0.06)"}
-              strokeWidth={tick.kw === 0 ? 1 : 1}
+              stroke={
+                isDark
+                  ? tick.kw === 0
+                    ? "rgba(255,255,255,0.16)"
+                    : "rgba(255,255,255,0.08)"
+                  : tick.kw === 0
+                  ? "rgba(15,23,42,0.12)"
+                  : "rgba(15,23,42,0.06)"
+              }
+              strokeWidth={1}
               strokeDasharray={tick.kw === 0 ? undefined : "4,4"}
             />
             <SvgText
               x={padLeft - 6}
               y={tick.y + 3.5}
               textAnchor="end"
-              fill="#94A3B8"
-              fontSize={9.5}
+              fill={isDark ? "#A5B5CA" : "#5C6E87"}
+              fontSize={10.5}
               fontWeight="600"
             >
               {tick.kw.toFixed(1)}
@@ -484,22 +553,110 @@ const DayCurveStaticSvg = React.memo<{
             y1={padTop}
             x2={geometry.noonX}
             y2={baselineY}
-            stroke="rgba(15,23,42,0.05)"
+            stroke={isDark ? "rgba(255,255,255,0.08)" : "rgba(15,23,42,0.05)"}
             strokeWidth={1}
             strokeDasharray="3,4"
           />
         ) : null}
 
-        {geometry.gapRects.map((gr, i) => (
-          <Rect
-            key={`gap_${i}`}
-            x={gr.x}
-            y={padTop}
-            width={gr.w}
-            height={plotH}
-            fill="rgba(245, 158, 11, 0.08)"
-          />
-        ))}
+        {geometry.gapRects.map((gr, i) => {
+          const isEepromBridge = gr.kind === "eeprom_bridge";
+          const isEstBuffer = gr.kind === "estimated";
+          const zoneFill = isEepromBridge
+            ? isDark
+              ? "rgba(20, 184, 166, 0.14)"
+              : "rgba(204, 251, 241, 0.45)"
+            : isEstBuffer
+            ? isDark
+              ? "rgba(245, 158, 11, 0.14)"
+              : "rgba(254, 243, 199, 0.48)"
+            : isDark
+            ? "rgba(148, 163, 184, 0.12)"
+            : "rgba(241, 245, 249, 0.72)";
+          const hatchStroke = isEepromBridge
+            ? isDark
+              ? "rgba(45, 212, 191, 0.24)"
+              : "rgba(13, 148, 136, 0.20)"
+            : isEstBuffer
+            ? isDark
+              ? "rgba(251, 191, 36, 0.24)"
+              : "rgba(217, 119, 6, 0.22)"
+            : "rgba(148, 163, 184, 0.18)";
+          const borderStroke = isEepromBridge
+            ? isDark
+              ? "rgba(45, 212, 191, 0.42)"
+              : "rgba(13, 148, 136, 0.35)"
+            : isEstBuffer
+            ? isDark
+              ? "rgba(251, 191, 36, 0.40)"
+              : "rgba(217, 119, 6, 0.36)"
+            : "rgba(148, 163, 184, 0.32)";
+          const labelColor = isEepromBridge
+            ? isDark
+              ? "#5EEAD4"
+              : "#0F766E"
+            : isEstBuffer
+            ? isDark
+              ? "#FCD34D"
+              : "#B45309"
+            : isDark
+            ? "#94A3B8"
+            : "#64748B";
+          const zoneLabel =
+            gr.w >= 118
+              ? gr.fullLabel
+              : gr.w >= 68
+              ? gr.medLabel
+              : gr.w >= 34
+              ? gr.shortLabel
+              : "";
+          const centerX = Math.max(
+            padLeft + 26,
+            Math.min(chartW - padRight - 26, gr.x + gr.w / 2)
+          );
+          return (
+            <React.Fragment key={`gap_${i}`}>
+              <Rect x={gr.x} y={padTop} width={gr.w} height={plotH} rx={4} fill={zoneFill} />
+              {gr.hatchPath ? (
+                <Path d={gr.hatchPath} stroke={hatchStroke} strokeWidth={1.35} fill="none" />
+              ) : null}
+              {gr.x > padLeft + 3 ? (
+                <Line
+                  x1={gr.x}
+                  y1={padTop}
+                  x2={gr.x}
+                  y2={baselineY}
+                  stroke={borderStroke}
+                  strokeWidth={1}
+                  strokeDasharray="3,3"
+                />
+              ) : null}
+              {gr.x + gr.w < chartW - padRight - 3 ? (
+                <Line
+                  x1={gr.x + gr.w}
+                  y1={padTop}
+                  x2={gr.x + gr.w}
+                  y2={baselineY}
+                  stroke={borderStroke}
+                  strokeWidth={1}
+                  strokeDasharray="3,3"
+                />
+              ) : null}
+              {zoneLabel ? (
+                <SvgText
+                  x={centerX}
+                  y={padTop + 13}
+                  textAnchor="middle"
+                  fill={labelColor}
+                  fontSize={9}
+                  fontWeight="700"
+                >
+                  {zoneLabel}
+                </SvgText>
+              ) : null}
+            </React.Fragment>
+          );
+        })}
 
         {/* Sunrise-to-Sunset subtle sky gradient ribbon along horizon baseline */}
         <Rect
@@ -627,6 +784,24 @@ const DayCurveStaticSvg = React.memo<{
               ) : null
             )}
 
+        {!comparePlants &&
+          geometry.estimatedSegments.map((seg, idx) => (
+            <React.Fragment key={`est_seg_${idx}`}>
+              {seg.areaPath ? <Path d={seg.areaPath} fill="url(#estGrad)" /> : null}
+              {seg.linePath ? (
+                <Path
+                  d={seg.linePath}
+                  fill="none"
+                  stroke="#EA580C"
+                  strokeWidth={2.2}
+                  strokeDasharray="5,4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ) : null}
+            </React.Fragment>
+          ))}
+
         {/* Website-style live sunbeam drop cone + kW readout on active daytime today */}
         {sun ? (
           <>
@@ -735,7 +910,7 @@ const DayScrubOverlaySvg = React.memo<{
             strokeWidth={1.5}
           />
         )}
-        {activePoint.actY != null && (
+        {activePoint.actY != null ? (
           <>
             <Circle
               cx={activePoint.x}
@@ -753,7 +928,25 @@ const DayScrubOverlaySvg = React.memo<{
               strokeWidth={2}
             />
           </>
-        )}
+        ) : activePoint.estY != null ? (
+          <>
+            <Circle
+              cx={activePoint.x}
+              cy={activePoint.estY}
+              r={7.5}
+              fill="#F59E0B"
+              opacity={0.22}
+            />
+            <Circle
+              cx={activePoint.x}
+              cy={activePoint.estY}
+              r={4.5}
+              fill="#EA580C"
+              stroke="#FFFFFF"
+              strokeWidth={2}
+            />
+          </>
+        ) : null}
       </Svg>
     );
   }
@@ -765,6 +958,9 @@ interface BarItemView {
   bottomLabel: string;
   subLabel: string;
   value: number;
+  realValue?: number;
+  bufferValue?: number;
+  dataStatus?: string;
   ymd?: string;
   isToday: boolean;
 }
@@ -779,6 +975,7 @@ const HistoryBarColumn = React.memo<{
   isBest: boolean;
   isSelected: boolean;
   showTopValue: boolean;
+  isDark?: boolean;
   onTap: (idx: number) => void;
   onHoldDay: (ymd?: string) => void;
 }>(
@@ -792,6 +989,7 @@ const HistoryBarColumn = React.memo<{
     isBest,
     isSelected,
     showTopValue,
+    isDark = false,
     onTap,
     onHoldDay,
   }) => {
@@ -871,6 +1069,14 @@ const HistoryBarColumn = React.memo<{
       })
     );
 
+    const hasBuf = (item.bufferValue ?? 0) > 0.05 && item.value > 0.05;
+    const realPart = Math.max(0, item.realValue ?? 0);
+    const bufPart = Math.max(0, item.bufferValue ?? 0);
+    const bufHeightPx =
+      hasBuf && realPart > 0.05
+        ? Math.max(4, Math.min(targetH - 4, Math.round((bufPart / Math.max(0.1, item.value)) * targetH)))
+        : 0;
+
     return (
       <Pressable
         onPressIn={handleIn}
@@ -882,8 +1088,8 @@ const HistoryBarColumn = React.memo<{
         style={[
           styles.barCol,
           isMonthScroll && { width: 32, flex: 0, marginHorizontal: 1 },
-          highlightCol && styles.barColHighlight,
-          isSelected && styles.barColSelected,
+          highlightCol && (isDark ? { borderRadius: 10, backgroundColor: "rgba(255,255,255,0.06)" } : styles.barColHighlight),
+          isSelected && (isDark ? { borderRadius: 10, backgroundColor: "rgba(251,191,36,0.14)" } : styles.barColSelected),
         ]}
       >
         <Animated.View style={{ alignItems: "center", width: "100%", transform: [{ scale: combinedScale }] }}>
@@ -893,12 +1099,14 @@ const HistoryBarColumn = React.memo<{
                 style={[
                   styles.barTopVal,
                   TABULAR_NUMS,
+                  isDark && { color: "#CBD5E1" },
+                  hasBuf && { color: isDark ? "#FCD34D" : "#B45309" },
                   isBest && styles.barTopValBest,
-                  isSelected && styles.barTopValSelected,
+                  isSelected && [styles.barTopValSelected, isDark && { color: "#F8FAFC" }],
                 ]}
                 numberOfLines={1}
               >
-                {formatCompactKwh(item.value)}
+                {hasBuf ? `~${formatCompactKwh(item.value)}` : formatCompactKwh(item.value)}
               </Text>
             ) : null}
           </View>
@@ -909,6 +1117,7 @@ const HistoryBarColumn = React.memo<{
               {
                 width: barWidth,
                 borderRadius: 999,
+                backgroundColor: isDark ? "rgba(255,255,255,0.08)" : "#F1F5F9",
               },
             ]}
           >
@@ -918,15 +1127,38 @@ const HistoryBarColumn = React.memo<{
                 height: targetH,
                 borderRadius: 999,
                 overflow: "hidden",
+                flexDirection: "column",
                 transform: [{ translateY: barShiftY }, { scaleY: growAnim }],
               }}
             >
-              <LinearGradient
-                colors={gradColors}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 0, y: 1 }}
-                style={{ width: "100%", height: "100%", borderRadius: 999 }}
-              />
+              {hasBuf && bufHeightPx > 0 ? (
+                <>
+                  <LinearGradient
+                    colors={["#FDBA74", "#F59E0B"]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 0, y: 1 }}
+                    style={{
+                      width: "100%",
+                      height: bufHeightPx,
+                      borderBottomWidth: 1,
+                      borderBottomColor: "rgba(255,255,255,0.85)",
+                    }}
+                  />
+                  <LinearGradient
+                    colors={gradColors}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 0, y: 1 }}
+                    style={{ flex: 1, width: "100%" }}
+                  />
+                </>
+              ) : (
+                <LinearGradient
+                  colors={hasBuf ? ["#FBBF24", "#EA580C"] : gradColors}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 0, y: 1 }}
+                  style={{ width: "100%", height: "100%", borderRadius: 999 }}
+                />
+              )}
             </Animated.View>
           </View>
 
@@ -934,7 +1166,8 @@ const HistoryBarColumn = React.memo<{
             style={[
               styles.barLabel,
               TABULAR_NUMS,
-              (isSelected || item.isToday) && styles.barLabelActive,
+              isDark && { color: "#94A3B8" },
+              (isSelected || item.isToday) && [styles.barLabelActive, isDark && { color: "#F8FAFC" }],
             ]}
             numberOfLines={1}
           >
@@ -945,7 +1178,8 @@ const HistoryBarColumn = React.memo<{
               style={[
                 styles.barSubDate,
                 TABULAR_NUMS,
-                (isSelected || item.isToday) && styles.barLabelActive,
+                isDark && { color: "#64748B" },
+                (isSelected || item.isToday) && [styles.barLabelActive, isDark && { color: "#CBD5E1" }],
               ]}
               numberOfLines={1}
             >
@@ -958,10 +1192,27 @@ const HistoryBarColumn = React.memo<{
   }
 );
 
+const HistoryMinuteTicker = React.memo<{
+  isForeground: boolean;
+  onMinuteTick: (minuteOfDay: number) => void;
+}>(({ isForeground, onMinuteTick }) => {
+  const isTabActive = useIsTabActive();
+
+  useEffect(() => {
+    if (!isTabActive || !isForeground) return;
+    onMinuteTick(getTodayIstParts().minuteOfDay);
+    const id = setInterval(() => {
+      onMinuteTick(getTodayIstParts().minuteOfDay);
+    }, 30000);
+    return () => clearInterval(id);
+  }, [isTabActive, isForeground, onMinuteTick]);
+
+  return null;
+});
+
 export const HistoryScreen: React.FC = React.memo(() => {
   const { user, activeContext, atmosphereMode, overview, dataVersion, isForeground, registerBackInterceptor } =
     useSolarApp();
-  const isTabActive = useIsTabActive();
   const { lang, copy } = useAppLanguage();
   const hc = copy.history;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
@@ -1009,22 +1260,13 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const [showDcOverlay, setShowDcOverlay] = useState<boolean>(false);
   const [showPrevDayOverlay, setShowPrevDayOverlay] = useState<boolean>(false);
   const [selectedBarIdx, setSelectedBarIdx] = useState<number | null>(null);
+  const [exportingPdf, setExportingPdf] = useState<boolean>(false);
 
   const requestSeqRef = useRef<number>(0);
-  const prevTabActiveRef = useRef<boolean>(isTabActive);
   const hasOverview = Boolean(overview);
   const monthScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const didAutoScrollMonthRef = useRef<string>("");
   const [nowMinuteOfDay, setNowMinuteOfDay] = useState<number>(() => todayParts.minuteOfDay);
-
-  useEffect(() => {
-    if (!isTabActive) return;
-    setNowMinuteOfDay(getTodayIstParts().minuteOfDay);
-    const id = setInterval(() => {
-      setNowMinuteOfDay(getTodayIstParts().minuteOfDay);
-    }, 30000);
-    return () => clearInterval(id);
-  }, [isTabActive]);
 
   const dataRef = useRef<HistoryPayload | null>(data);
   dataRef.current = data;
@@ -1094,6 +1336,94 @@ export const HistoryScreen: React.FC = React.memo(() => {
     [activeContext, selectedDate, selectedWeekEnd, selectedYm, hydrateInstant]
   );
 
+  const handleExportPdf = useCallback(async () => {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const targetPeriod: SolarReportPeriod =
+        mode === "day" ? "day" : mode === "week" ? "week" : "month";
+      const targetYm =
+        mode === "month"
+          ? selectedYm
+          : selectedYear === currentYear
+          ? currentYm
+          : `${selectedYear}-01`;
+
+      const resolveHistory = async (): Promise<HistoryPayload | null> => {
+        if (
+          data &&
+          ((targetPeriod === "day" && mode === "day" && data.mode === "day" && data.selectedYmd === selectedDate) ||
+            (targetPeriod === "week" && mode === "week" && data.mode === "week" && data.past7Days?.length > 0) ||
+            (targetPeriod === "month" && mode === "month" && data.mode === "month" && data.selectedYm === targetYm))
+        ) {
+          return data;
+        }
+        const cacheKey = getHistoryCacheKey(
+          activeContext,
+          targetPeriod,
+          selectedDate,
+          selectedWeekEnd,
+          targetYm,
+          selectedYear
+        );
+        const mem = solarClient.readMemCache<HistoryPayload>(cacheKey);
+        if (mem) return mem;
+        const swr = await solarClient.readSwrCache<HistoryPayload>(cacheKey);
+        if (swr) return swr;
+        return solarClient.getHistory(activeContext, {
+          mode: targetPeriod,
+          date: targetPeriod === "day" ? selectedDate : targetPeriod === "week" ? selectedWeekEnd : undefined,
+          ym: targetPeriod === "month" ? targetYm : undefined,
+        });
+      };
+
+      const resolveSavings = async (): Promise<SavingsPayload | null> => {
+        if (targetPeriod !== "month") return null;
+        const mem = solarClient.readMemCache<SavingsPayload>(`savings_${activeContext}`);
+        if (mem) return mem;
+        const swr = await solarClient.readSwrCache<SavingsPayload>(`savings_${activeContext}`);
+        if (swr) return swr;
+        return solarClient.getSavings(activeContext);
+      };
+
+      const [historyPayload, savingsPayload] = await Promise.all([
+        resolveHistory(),
+        resolveSavings(),
+      ]);
+
+      await exportSolarPdfWithPrompt(
+        {
+          period: targetPeriod,
+          lang,
+          overview,
+          history: historyPayload,
+          savings: savingsPayload,
+        },
+        {
+          onStart: () => setExportingPdf(true),
+          onFinish: () => setExportingPdf(false),
+          onSuccessHaptic: () => triggerHaptic("success"),
+        }
+      );
+    } finally {
+      setExportingPdf(false);
+    }
+  }, [
+    exportingPdf,
+    mode,
+    selectedYm,
+    selectedYear,
+    currentYear,
+    currentYm,
+    data,
+    selectedDate,
+    selectedWeekEnd,
+    activeContext,
+    getHistoryCacheKey,
+    lang,
+    overview,
+  ]);
+
   const loadHistory = useCallback(
     async (m: HistoryMode, d: string, weekEnd: string, ym: string, yr: number) => {
       const reqId = ++requestSeqRef.current;
@@ -1137,7 +1467,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
     setScrubIdx(null);
     setSelectedBarIdx(null);
     hydrateInstant(activeContext, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
-    if (hasOverview || isTabActive) {
+    if (hasOverview) {
       loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
     }
   }, [
@@ -1149,18 +1479,18 @@ export const HistoryScreen: React.FC = React.memo(() => {
     activeContext,
     dataVersion,
     hasOverview,
-    isTabActive,
     hydrateInstant,
     loadHistory,
   ]);
 
-  useEffect(() => {
-    const justFocused = isTabActive && !prevTabActiveRef.current;
-    prevTabActiveRef.current = isTabActive;
-    if (justFocused && (!dataRef.current || loadError)) {
+  const handleTabFocus = useCallback(() => {
+    const key = getHistoryCacheKey(activeContext, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
+    const swrTs = solarClient.readSwrUpdatedAt(key) || 0;
+    const stale = Date.now() - swrTs > 45000;
+    if (!dataRef.current || loadError || stale) {
       loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
     }
-  }, [isTabActive, loadError, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear, loadHistory]);
+  }, [loadError, activeContext, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear, getHistoryCacheKey, loadHistory]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -1170,10 +1500,10 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
   // 5-minute plot dimensions
   const chartW = Math.max(280, screenWidth - 38);
-  const chartH = 212;
-  const padLeft = 36;
+  const chartH = 216;
+  const padLeft = 38;
   const padRight = 14;
-  const padTop = 16;
+  const padTop = 20;
   const padBottom = 30;
   const plotW = chartW - padLeft - padRight;
   const plotH = chartH - padTop - padBottom;
@@ -1181,6 +1511,8 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
   const isDaytimeToday =
     selectedDate === todayYmd && !(overview?.systemStatus?.isNight ?? false);
+  const isOverviewTodayEst =
+    selectedDate === todayYmd && overview?.meta?.dataState === "ESTIMATED";
 
   const curveGeometry = useMemo<CurveGeometry>(() => {
     const pts = data?.hourlyCurve || [];
@@ -1188,6 +1520,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
       return {
         coords: [],
         actualSegments: [],
+        estimatedSegments: [],
         dcLinePath: "",
         dcLossBandPaths: [],
         prevDayLinePath: "",
@@ -1208,6 +1541,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
     for (const p of pts) {
       if (p.expectedKw > rawMax) rawMax = p.expectedKw;
       if (p.actualKw != null && p.actualKw > rawMax) rawMax = p.actualKw;
+      if (p.estimatedKw != null && p.estimatedKw > rawMax) rawMax = p.estimatedKw;
       if (showDcOverlay && p.dcKw != null && p.dcKw > rawMax) rawMax = p.dcKw;
       if (showPrevDayOverlay && p.prevDayKw != null && p.prevDayKw > rawMax) rawMax = p.prevDayKw;
     }
@@ -1221,6 +1555,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
       x: padLeft + (idx / Math.max(1, pts.length - 1)) * plotW,
       expY: kwToY(p.expectedKw),
       actY: p.actualKw != null ? kwToY(p.actualKw) : null,
+      estY: p.estimatedKw != null ? kwToY(p.estimatedKw) : null,
       dcY: p.dcKw != null ? kwToY(p.dcKw) : null,
       prevY: p.prevDayKw != null ? kwToY(p.prevDayKw) : null,
     }));
@@ -1270,7 +1605,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
       const interpExpKw = cA.expectedKw + (cB.expectedKw - cA.expectedKw) * frac;
       const sunExpY = kwToY(interpExpKw);
 
-      // Snap sun onto live AC dot if generating right now; otherwise ride Expected curve seamlessly
+      // Snap sun onto live AC dot if generating right now; otherwise ride estimated curve (if buffered) or Expected curve
       let livePoint: CurveCoordPoint | null = null;
       for (let i = coords.length - 1; i >= 0; i--) {
         if (coords[i].actY != null && Math.abs(coords[i].minute - nowMinuteOfDay) <= 20) {
@@ -1279,8 +1614,19 @@ export const HistoryScreen: React.FC = React.memo(() => {
         }
       }
       const isLiveConfirmed = Boolean(livePoint && livePoint.actualKw != null && livePoint.actualKw > 0.02);
-      const sunY = isLiveConfirmed && livePoint?.actY != null ? livePoint.actY : sunExpY;
-      const kwNum = isLiveConfirmed ? livePoint!.actualKw! : interpExpKw;
+      const curCoord = coords[nowIdx];
+      const hasEstAtNow = !isLiveConfirmed && curCoord?.estY != null && (curCoord?.estimatedKw ?? 0) > 0.02;
+      const sunY =
+        isLiveConfirmed && livePoint?.actY != null
+          ? livePoint.actY
+          : hasEstAtNow && curCoord?.estY != null
+          ? curCoord.estY
+          : sunExpY;
+      const kwNum = isLiveConfirmed
+        ? livePoint!.actualKw!
+        : hasEstAtNow
+        ? curCoord!.estimatedKw!
+        : interpExpKw;
       const kwLabel =
         kwNum > 0.02
           ? `${isLiveConfirmed ? "" : "~"}${kwNum.toFixed(2)} kW`
@@ -1332,10 +1678,139 @@ export const HistoryScreen: React.FC = React.memo(() => {
       return { linePath, areaPath };
     });
 
-    const gapRects = (data?.daySummary?.dayGaps || []).map((g) => {
+    // Build contiguous dashed Estimated / Outage-Buffer segments
+    const rawEstSegs: Array<Array<{ x: number; y: number; minute: number }>> = [];
+    let currentEstSeg: Array<{ x: number; y: number; minute: number }> = [];
+    coords.forEach((c) => {
+      if (c.estY != null) {
+        if (currentEstSeg.length > 0 && c.minute - currentEstSeg[currentEstSeg.length - 1].minute > 16) {
+          rawEstSegs.push(currentEstSeg);
+          currentEstSeg = [];
+        }
+        currentEstSeg.push({ x: c.x, y: c.estY, minute: c.minute });
+      }
+    });
+    if (currentEstSeg.length > 0) rawEstSegs.push(currentEstSeg);
+
+    const ds = data?.daySummary;
+    const estKwhFallback = Number(ds?.bufferKwh ?? ds?.actualKwh ?? overview?.energy?.todayKwh ?? 0);
+    const isOfflineEstMode =
+      lastActualIdx < 0 &&
+      ds?.dataStatus !== "grid_off" &&
+      (ds?.dataStatus === "estimated" ||
+        Number(ds?.bufferKwh ?? 0) > 0.05 ||
+        (isOverviewTodayEst && (isDaytimeToday || estKwhFallback > 0.05)) ||
+        rawEstSegs.length > 0);
+
+    // Client resilience: synthesize or seamlessly extend full-day offline buffer curve right to the live Sun beacon
+    if (rawEstSegs.length === 0 && isOfflineEstMode) {
+      const targetCoords = isDaytimeToday
+        ? coords.filter((c) => c.minute <= nowMinuteOfDay && c.expectedKw >= 0)
+        : coords;
+      const synthSeg: Array<{ x: number; y: number; minute: number }> = [];
+      const curLiveEstKw =
+        isOverviewTodayEst && (overview?.liveDial?.currentPowerKw ?? 0) > 0.02
+          ? Number(overview!.liveDial.currentPowerKw)
+          : null;
+      const expNowKw = coords.find((c) => Math.abs(c.minute - nowMinuteOfDay) <= 5)?.expectedKw ?? 0;
+      const estScale =
+        isDaytimeToday && curLiveEstKw != null && expNowKw > 0.08
+          ? Math.max(0.5, Math.min(1.4, curLiveEstKw / expNowKw))
+          : 1.0;
+      for (const c of targetCoords) {
+        synthSeg.push({ x: c.x, y: kwToY(c.expectedKw * estScale), minute: c.minute });
+      }
+      if (isDaytimeToday && sunInfo && synthSeg.length > 0 && nowMinuteOfDay - synthSeg[synthSeg.length - 1].minute > 1) {
+        synthSeg.push({ x: sunInfo.x, y: sunInfo.y, minute: nowMinuteOfDay });
+      }
+      if (synthSeg.length >= 2) rawEstSegs.push(synthSeg);
+    } else if (rawEstSegs.length > 0 && isOfflineEstMode && isDaytimeToday && sunInfo) {
+      const lastSeg = rawEstSegs[rawEstSegs.length - 1];
+      const lastPt = lastSeg[lastSeg.length - 1];
+      if (lastPt && nowMinuteOfDay - lastPt.minute > 2) {
+        lastSeg.push({ x: sunInfo.x, y: sunInfo.y, minute: nowMinuteOfDay });
+      }
+    }
+
+    const estimatedSegments = rawEstSegs.map((seg) => {
+      const linePath = buildSmoothSpline(seg, padTop, baselineY, 0.24);
+      const areaPath =
+        linePath && seg.length >= 2
+          ? `${linePath} L ${seg[seg.length - 1].x.toFixed(1)} ${baselineY.toFixed(1)} L ${seg[0].x.toFixed(
+              1
+            )} ${baselineY.toFixed(1)} Z`
+          : "";
+      return { linePath, areaPath };
+    });
+
+    const rawZonesSrc =
+      ds?.outageZones && ds.outageZones.length > 0
+        ? ds.outageZones
+        : ds?.dayGaps || [];
+    const synthZones =
+      rawZonesSrc.length === 0 &&
+      isOfflineEstMode &&
+      coords.length >= 2 &&
+      (!isDaytimeToday || nowMinuteOfDay > coords[0].minute + 10)
+        ? [
+            {
+              startMin: coords[0].minute,
+              endMin: isDaytimeToday ? Math.min(lastMin, nowMinuteOfDay) : lastMin,
+              kwh: estKwhFallback,
+              kind: "estimated",
+            },
+          ]
+        : rawZonesSrc;
+
+    const gapRects: GapZoneRect[] = synthZones.map((g: any, zIdx: number) => {
+      const isLastZone = zIdx === synthZones.length - 1;
+      const effEndMin =
+        isOfflineEstMode && isDaytimeToday && isLastZone && g.kind !== "eeprom_bridge"
+          ? Math.min(lastMin, Math.max(g.endMin, nowMinuteOfDay))
+          : g.endMin;
       const gx1 = minToX(g.startMin);
-      const gx2 = minToX(g.endMin);
-      return { x: gx1, w: Math.max(3, gx2 - gx1) };
+      const gx2 = minToX(effEndMin);
+      const gw = Math.max(4, gx2 - gx1);
+      const kwhVal = Number(g.kwh) || 0;
+      const kind: GapZoneRect["kind"] =
+        g.kind === "eeprom_bridge"
+          ? "eeprom_bridge"
+          : kwhVal > 0.05 || g.kind === "estimated"
+          ? "estimated"
+          : "gap";
+      const fullLabel =
+        kind === "eeprom_bridge"
+          ? `${hc.edayBridgeTag} · +${kwhVal.toFixed(1)} kWh`
+          : kind === "estimated"
+          ? kwhVal > 0.05
+            ? `${hc.legOutageBuf} · +${kwhVal.toFixed(1)} kWh`
+            : hc.legOutageBuf
+          : "";
+      const medLabel =
+        kind === "eeprom_bridge"
+          ? `EDay · +${kwhVal.toFixed(1)} kWh`
+          : kind === "estimated"
+          ? kwhVal > 0.05
+            ? `${hc.bufShortTag} · +${kwhVal.toFixed(1)} kWh`
+            : hc.outageBufTag
+          : "";
+      const shortLabel =
+        kwhVal > 0.05
+          ? `+${kwhVal.toFixed(1)} kWh`
+          : kind === "estimated"
+          ? hc.bufShortTag
+          : "";
+      const hatchPath = gw >= 6 ? buildDiagonalHatchPath(gx1, padTop, gw, plotH, 8) : "";
+      return {
+        x: gx1,
+        w: gw,
+        kwh: kwhVal,
+        kind,
+        fullLabel,
+        medLabel,
+        shortLabel,
+        hatchPath,
+      };
     });
 
     const dcPts = coords.filter((c) => c.dcY != null).map((c) => ({ x: c.x, y: c.dcY! }));
@@ -1379,6 +1854,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
     return {
       coords,
       actualSegments,
+      estimatedSegments,
       dcLinePath,
       dcLossBandPaths,
       prevDayLinePath,
@@ -1393,7 +1869,19 @@ export const HistoryScreen: React.FC = React.memo(() => {
       sunInfo,
       plantLines,
     };
-  }, [data, plotW, plotH, baselineY, showDcOverlay, showPrevDayOverlay, isDaytimeToday, nowMinuteOfDay]);
+  }, [
+    data,
+    plotW,
+    plotH,
+    baselineY,
+    showDcOverlay,
+    showPrevDayOverlay,
+    isDaytimeToday,
+    isOverviewTodayEst,
+    overview,
+    nowMinuteOfDay,
+    hc,
+  ]);
 
   const coordsLengthRef = useRef(0);
   coordsLengthRef.current = curveGeometry.coords.length;
@@ -1454,8 +1942,84 @@ export const HistoryScreen: React.FC = React.memo(() => {
     if (curveGeometry.sunInfo && curveGeometry.coords[curveGeometry.sunInfo.nowIdx]) {
       return curveGeometry.coords[curveGeometry.sunInfo.nowIdx];
     }
+    for (let i = curveGeometry.coords.length - 1; i >= 0; i--) {
+      if (curveGeometry.coords[i].estimatedKw != null && curveGeometry.coords[i].estimatedKw! > 0.02) {
+        return curveGeometry.coords[i];
+      }
+    }
     return curveGeometry.coords[Math.floor(curveGeometry.coords.length / 2)];
   }, [curveGeometry, scrubIdx]);
+
+  const dayTruth = useMemo(() => {
+    const ds = data?.daySummary;
+    const hasRealSamples = curveGeometry.lastActualIdx >= 0;
+    const hasCurveEst =
+      curveGeometry.estimatedSegments.length > 0 ||
+      curveGeometry.coords.some((c) => c.estimatedKw != null && c.estimatedKw > 0.02);
+    const isTodayView = mode === "day" && (data?.selectedYmd || selectedDate) === todayYmd;
+    const overviewTodayEst = isTodayView && overview?.meta?.dataState === "ESTIMATED";
+    const status = ds?.dataStatus;
+    const bufKwh = Number(ds?.bufferKwh ?? 0);
+    const cldKwh = Number(ds?.cloudKwh ?? (hasRealSamples ? ds?.actualKwh ?? 0 : 0));
+    const actKwh = Number(ds?.actualKwh ?? 0);
+
+    const isGridOff = status === "grid_off" && actKwh <= 0.05;
+    const isFullEstimated =
+      !isGridOff &&
+      (status === "estimated" ||
+        (!hasRealSamples &&
+          ((overviewTodayEst && isDaytimeToday) ||
+            (actKwh > 0.05 &&
+              (overviewTodayEst ||
+                bufKwh > 0.05 ||
+                Boolean(ds?.hasEstimatedBuffer) ||
+                hasCurveEst ||
+                (ds?.peakKw ?? 0) <= 0.02)))));
+    const isMixed =
+      !isGridOff &&
+      !isFullEstimated &&
+      (status === "mixed" || (bufKwh > 0.05 && cldKwh > 0.05));
+    const hasAnyEstimated =
+      !isGridOff &&
+      (isFullEstimated ||
+        isMixed ||
+        Boolean(ds?.hasEstimatedBuffer) ||
+        bufKwh > 0.05 ||
+        hasCurveEst);
+
+    const effectiveCloudKwh = isFullEstimated ? 0 : cldKwh;
+    const effectiveBufferKwh = isFullEstimated ? Math.max(bufKwh, actKwh) : bufKwh;
+
+    const estCurvePeak = curveGeometry.coords.reduce(
+      (mx, c) =>
+        c.minute <= nowMinuteOfDay && c.estimatedKw != null
+          ? Math.max(mx, c.estimatedKw)
+          : mx,
+      0
+    );
+    const overviewLiveEstKw =
+      overviewTodayEst && (overview?.liveDial?.currentPowerKw ?? 0) > 0.02
+        ? Number(overview!.liveDial.currentPowerKw)
+        : 0;
+    const effectivePeakKw =
+      !isFullEstimated && (ds?.peakKw ?? 0) > 0.01
+        ? Number(ds!.peakKw)
+        : Math.max(Number(ds?.peakKw ?? 0), estCurvePeak, overviewLiveEstKw);
+    const peakIsEstimated =
+      (ds?.peakKw ?? 0) <= 0.01 ? effectivePeakKw > 0.01 : isFullEstimated;
+
+    return {
+      isFullEstimated,
+      isMixed,
+      isGridOff,
+      hasAnyEstimated,
+      effectiveCloudKwh,
+      effectiveBufferKwh,
+      effectivePeakKw,
+      peakIsEstimated,
+      overviewTodayEst,
+    };
+  }, [data, curveGeometry, mode, selectedDate, todayYmd, overview, nowMinuteOfDay, isDaytimeToday]);
 
   const activeBars = useMemo<BarItemView[]>(() => {
     const wkNames = lang === "hi" ? HI_WEEKDAYS : EN_WEEKDAYS;
@@ -1472,6 +2036,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
           bottomLabel: dd,
           subLabel: formatFriendlyDayMonth(d.ymd, lang, false),
           value: d.kwh,
+          realValue: d.realKwh,
+          bufferValue: d.bufferKwh,
+          dataStatus: d.dataStatus,
           ymd: d.ymd,
           isToday: d.ymd === todayYmd,
         };
@@ -1487,7 +2054,10 @@ export const HistoryScreen: React.FC = React.memo(() => {
         topLabel: String(d.day).padStart(2, "0"),
         bottomLabel: "",
         subLabel: formatFriendlyDayMonth(d.ymd, lang, false),
-        value: d.kwh,
+        value: d.totalWithBufferKwh ?? d.kwh,
+        realValue: d.realKwh,
+        bufferValue: d.bufferKwh,
+        dataStatus: d.dataStatus,
         ymd: d.ymd,
         isToday: d.ymd === todayYmd,
       }));
@@ -1537,16 +2107,13 @@ export const HistoryScreen: React.FC = React.memo(() => {
     setSelectedBarIdx((prev) => (prev === idx ? null : idx));
   }, []);
 
-  useEffect(() => {
-    if (!isTabActive || (scrubIdx === null && selectedBarIdx === null)) return;
-    return registerBackInterceptor(() => {
-      configureNextEase("snappy");
-      lastScrubIdxRef.current = null;
-      setScrubIdx(null);
-      setSelectedBarIdx(null);
-      return true;
-    });
-  }, [isTabActive, scrubIdx, selectedBarIdx, registerBackInterceptor]);
+  const handleClearSelectionBack = useCallback(() => {
+    configureNextEase("snappy");
+    lastScrubIdxRef.current = null;
+    setScrubIdx(null);
+    setSelectedBarIdx(null);
+    return true;
+  }, []);
 
   const handleHoldBarDay = useCallback(
     (ymd?: string) => {
@@ -1597,6 +2164,13 @@ export const HistoryScreen: React.FC = React.memo(() => {
       }
       showsVerticalScrollIndicator={false}
     >
+      <TabFocusObserver onFocus={handleTabFocus} />
+      <TabBackInterceptorGate
+        enabled={scrubIdx !== null || selectedBarIdx !== null}
+        register={registerBackInterceptor}
+        onBack={handleClearSelectionBack}
+      />
+      <HistoryMinuteTicker isForeground={isForeground} onMinuteTick={setNowMinuteOfDay} />
       {/* Clean Aligned Header */}
       <View style={styles.headerRow}>
         <View style={styles.headerTitleWrap}>
@@ -1607,7 +2181,41 @@ export const HistoryScreen: React.FC = React.memo(() => {
             {overview?.meta.plantName || user.plantName || "Solar"} · {hc.subtitle}
           </Text>
         </View>
-        <LanguageSwitchPill compact />
+        <View style={styles.headerActions}>
+          <SpringPressable
+            onPress={handleExportPdf}
+            disabled={exportingPdf}
+            accessibilityRole="button"
+            accessibilityLabel={
+              lang === "hi"
+                ? "सोलर PDF रिपोर्ट डाउनलोड या शेयर करें"
+                : "Download or share Solar PDF report"
+            }
+            style={[
+              styles.pdfHeaderBtn,
+              {
+                backgroundColor: palette.isDark
+                  ? "rgba(255, 255, 255, 0.1)"
+                  : "rgba(15, 23, 42, 0.05)",
+                borderColor: palette.isDark
+                  ? "rgba(255, 255, 255, 0.14)"
+                  : "rgba(15, 23, 42, 0.08)",
+                opacity: exportingPdf ? 0.65 : 1,
+              },
+            ]}
+          >
+            <Download size={13} color={palette.accentColor} strokeWidth={2.3} />
+            <Text
+              style={[
+                styles.pdfHeaderText,
+                { color: exportingPdf ? palette.accentColor : palette.textPrimary },
+              ]}
+            >
+              {exportingPdf ? "..." : "PDF"}
+            </Text>
+          </SpringPressable>
+          <LanguageSwitchPill compact isDark={palette.isDark} />
+        </View>
       </View>
 
       <View style={styles.segWrap}>
@@ -1615,21 +2223,26 @@ export const HistoryScreen: React.FC = React.memo(() => {
           options={modes}
           selectedId={mode}
           onSelect={handleSelectMode}
-          isDark={false}
+          isDark={palette.isDark}
         />
       </View>
 
-      <ShimmerHost isDark={false} active={isHydrating && !loadError && isTabActive && isForeground}>
+      <ShimmerHost isDark={palette.isDark} active={isHydrating && !loadError && isForeground}>
           {/* TAB 1: DAY 5-MINUTE TELEMETRY */}
           <AnimatedSubTabPane visible={mode === "day"}>
             <View style={styles.dateStepper}>
               <SpringPressable
                 onPress={() => handleSelectDate(shiftYmdStr(selectedDate, -1))}
-                style={styles.stepBtn}
+                hitSlop={10}
+                accessibilityLabel={copy.history.btnPrevDay}
+                style={[
+                  styles.stepBtn,
+                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+                ]}
               >
-                <ChevronLeft size={17} color="#0F172A" />
+                <ChevronLeft size={17} color={palette.textPrimary} />
               </SpringPressable>
-              <Text style={[styles.dateTitle, TABULAR_NUMS]}>
+              <Text style={[styles.dateTitle, { color: palette.textPrimary }, TABULAR_NUMS]}>
                 {selectedDate === todayYmd
                   ? `${copy.common.today} · ${formatDateIN(selectedDate)}`
                   : selectedDate === shiftYmdStr(todayYmd, -1)
@@ -1641,13 +2254,24 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   selectedDate < todayYmd && handleSelectDate(shiftYmdStr(selectedDate, 1))
                 }
                 disabled={selectedDate >= todayYmd}
-                style={[styles.stepBtn, selectedDate >= todayYmd && { opacity: 0.28 }]}
+                hitSlop={10}
+                accessibilityLabel={copy.common.today}
+                style={[
+                  styles.stepBtn,
+                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+                  selectedDate >= todayYmd && { opacity: 0.28 },
+                ]}
               >
-                <ChevronRight size={17} color="#0F172A" />
+                <ChevronRight size={17} color={palette.textPrimary} />
               </SpringPressable>
             </View>
 
-            <View style={styles.chartSurface}>
+            <View
+              style={[
+                styles.chartSurface,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
               {/* Aligned Scrubbing Telemetry Header */}
               <View style={styles.scrubRow}>
                 <Pressable
@@ -1670,40 +2294,132 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
                   {isHydrating ? (
                     <SkeletonBox width={190} height={24} borderRadius={6} style={{ marginTop: 4 }} />
-                  ) : (
-                    <View style={styles.scrubValues}>
-                      {isScrubbing ? (
-                        <Text style={[styles.scrubActual, TABULAR_NUMS]}>
-                          {activePoint?.actualKw != null ? activePoint.actualKw.toFixed(2) : "--"}{" "}
-                          <Text style={styles.scrubUnitInline}>kW</Text>
-                        </Text>
-                      ) : (
-                        <RollingNumber
-                          value={activePoint?.actualKw != null ? activePoint.actualKw.toFixed(2) : "--"}
-                          suffix=" kW"
-                          style={styles.scrubActual}
-                          suffixStyle={styles.scrubUnitInline}
-                        />
-                      )}
+                  ) : (() => {
+                    const isOfflineFallbackEstPt =
+                      activePoint != null &&
+                      activePoint.actualKw == null &&
+                      activePoint.estimatedKw == null &&
+                      dayTruth.overviewTodayEst &&
+                      activePoint.minute <= nowMinuteOfDay &&
+                      activePoint.expectedKw > 0.01;
+                    const fallbackEstKw = isOfflineFallbackEstPt
+                      ? Math.abs(activePoint!.minute - nowMinuteOfDay) <= 10 &&
+                        (overview?.liveDial?.currentPowerKw ?? 0) > 0.02
+                        ? overview!.liveDial.currentPowerKw
+                        : activePoint!.expectedKw
+                      : null;
+                    const isRealPt = activePoint?.actualKw != null;
+                    const isEstPt =
+                      !isRealPt && (activePoint?.estimatedKw != null || fallbackEstKw != null);
+                    const displayKw = isRealPt
+                      ? activePoint!.actualKw!
+                      : isEstPt
+                      ? activePoint!.estimatedKw ?? fallbackEstKw!
+                      : null;
+                    const kwStr =
+                      displayKw != null ? `${isEstPt ? "~" : ""}${displayKw.toFixed(2)}` : "--";
+                    return (
+                      <View style={styles.scrubValues}>
+                        {isScrubbing ? (
+                          <Text
+                            style={[
+                              styles.scrubActual,
+                              { color: palette.textPrimary },
+                              TABULAR_NUMS,
+                              isEstPt && { color: palette.isDark ? "#FBBF24" : "#B45309" },
+                            ]}
+                          >
+                            {kwStr} <Text style={[styles.scrubUnitInline, { color: palette.textMuted }]}>kW</Text>
+                          </Text>
+                        ) : (
+                          <RollingNumber
+                            value={kwStr}
+                            suffix=" kW"
+                            style={[
+                              styles.scrubActual,
+                              { color: palette.textPrimary },
+                              isEstPt && { color: palette.isDark ? "#FBBF24" : "#B45309" },
+                            ]}
+                            suffixStyle={[styles.scrubUnitInline, { color: palette.textMuted }]}
+                          />
+                        )}
 
-                      <View style={styles.expectedChip}>
-                        <Text style={[styles.expectedChipText, TABULAR_NUMS]}>
-                          {hc.legSky} {activePoint ? activePoint.expectedKw.toFixed(2) : "--"} kW
-                        </Text>
+                        {(isRealPt || isEstPt) ? (
+                          <View
+                            style={
+                              isEstPt
+                                ? [
+                                    styles.sourceBadgeEst,
+                                    palette.isDark && {
+                                      backgroundColor: "rgba(245,158,11,0.16)",
+                                      borderColor: "rgba(251,191,36,0.35)",
+                                    },
+                                  ]
+                                : [
+                                    styles.sourceBadgeReal,
+                                    palette.isDark && {
+                                      backgroundColor: "rgba(16,185,129,0.16)",
+                                      borderColor: "rgba(52,211,153,0.35)",
+                                    },
+                                  ]
+                            }
+                          >
+                            <Text
+                              style={[
+                                styles.sourceBadgeText,
+                                {
+                                  color: isEstPt
+                                    ? palette.isDark
+                                      ? "#FCD34D"
+                                      : "#B45309"
+                                    : palette.isDark
+                                    ? "#6EE7B7"
+                                    : "#047857",
+                                },
+                              ]}
+                            >
+                              {isEstPt
+                                ? dayTruth.isMixed
+                                  ? hc.outageBufTag
+                                  : hc.estimatedTag
+                                : hc.realTag}
+                            </Text>
+                          </View>
+                        ) : null}
+
+                        <View
+                          style={[
+                            styles.expectedChip,
+                            palette.isDark && {
+                              backgroundColor: "rgba(245,158,11,0.14)",
+                              borderColor: "rgba(251,191,36,0.28)",
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.expectedChipText,
+                              { color: palette.isDark ? "#FCD34D" : "#B45309" },
+                              TABULAR_NUMS,
+                            ]}
+                          >
+                            {hc.legSky} {activePoint ? activePoint.expectedKw.toFixed(2) : "--"} kW
+                          </Text>
+                        </View>
+
+                        {showDcOverlay && activePoint?.dcKw != null ? (
+                          <Text style={[styles.overlayVal, TABULAR_NUMS, { color: "#4F46E5" }]}>
+                            {hc.btnPanelPower} {activePoint.dcKw.toFixed(2)}
+                          </Text>
+                        ) : null}
+                        {showPrevDayOverlay && activePoint?.prevDayKw != null ? (
+                          <Text style={[styles.overlayVal, TABULAR_NUMS, { color: "#475569" }]}>
+                            {copy.common.yesterday} {activePoint.prevDayKw.toFixed(2)}
+                          </Text>
+                        ) : null}
                       </View>
-
-                      {showDcOverlay && activePoint?.dcKw != null ? (
-                        <Text style={[styles.overlayVal, TABULAR_NUMS, { color: "#4F46E5" }]}>
-                          {hc.btnPanelPower} {activePoint.dcKw.toFixed(2)}
-                        </Text>
-                      ) : null}
-                      {showPrevDayOverlay && activePoint?.prevDayKw != null ? (
-                        <Text style={[styles.overlayVal, TABULAR_NUMS, { color: "#475569" }]}>
-                          {copy.common.yesterday} {activePoint.prevDayKw.toFixed(2)}
-                        </Text>
-                      ) : null}
-                    </View>
-                  )}
+                    );
+                  })()}
                 </Pressable>
 
                 {isHydrating ? (
@@ -1745,7 +2461,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
               {isHydrating ? (
                 loadError ? (
                   <View style={styles.retryBox}>
-                    <Text style={styles.retryHintText}>{copy.common.loadFailedHint}</Text>
+                    <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
+                      {copy.common.loadFailedHint}
+                    </Text>
                     <SpringPressable
                       onPress={() => {
                         triggerHaptic("light");
@@ -1763,7 +2481,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
                 )
               ) : (
                 <View style={{ width: chartW, height: chartH }} {...panResponder.panHandlers}>
-                  <DayCurveStaticSvg
+                    <DayCurveStaticSvg
                     chartW={chartW}
                     chartH={chartH}
                     padLeft={padLeft}
@@ -1779,14 +2497,15 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     isScrubbing={isScrubbing}
                     sunriseText={sunriseAxis}
                     sunsetText={sunsetAxis}
-                    positiveColor="#059669"
-                    solarGoldColor="#F59E0B"
+                    positiveColor={palette.positiveColor}
+                    solarGoldColor={palette.solarGoldColor}
+                    isDark={palette.isDark}
                   />
                   {curveGeometry.sunInfo ? (
                     <LiveSunBeacon
                       sun={curveGeometry.sunInfo}
                       dimmed={isScrubbing}
-                      active={isTabActive && !isScrubbing && isForeground}
+                      active={!isScrubbing && isForeground}
                     />
                   ) : null}
                   <DayScrubOverlaySvg
@@ -1800,27 +2519,69 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     showPrevDayOverlay={showPrevDayOverlay}
                   />
                   {isScrubbing && activePoint ? (() => {
-                    const pillW = 148;
+                    const pillW = 160;
                     const pillLeft = Math.max(6, Math.min(chartW - pillW - 6, activePoint.x - pillW / 2));
-                    const anchorY = activePoint.actY ?? activePoint.expY;
+                    const anchorY = activePoint.actY ?? activePoint.estY ?? activePoint.expY;
                     const pillTop = Math.max(4, Math.min(baselineY - 48, anchorY - 48));
+                    const isEstPt = activePoint.actualKw == null && activePoint.estimatedKw != null;
+                    const isRealPt = activePoint.actualKw != null;
+                    const valText = isRealPt
+                      ? `${activePoint.actualKw!.toFixed(2)} kW`
+                      : isEstPt
+                      ? `~${activePoint.estimatedKw!.toFixed(2)} kW`
+                      : "--";
                     return (
                       <View
                         pointerEvents="none"
                         style={[
                           styles.scrubFloatPill,
-                          { width: pillW, left: pillLeft, top: pillTop },
+                          {
+                            width: pillW,
+                            left: pillLeft,
+                            top: pillTop,
+                            backgroundColor: palette.isDark
+                              ? "rgba(15, 23, 42, 0.94)"
+                              : "rgba(255, 255, 255, 0.96)",
+                            borderColor: palette.cardBorder,
+                          },
                         ]}
                       >
-                        <Text style={[styles.scrubFloatTime, TABULAR_NUMS]} numberOfLines={1}>
+                        <Text
+                          style={[
+                            styles.scrubFloatTime,
+                            { color: palette.textMuted },
+                            TABULAR_NUMS,
+                          ]}
+                          numberOfLines={1}
+                        >
                           {formatClock12h(activePoint.time)}
+                          {isEstPt
+                            ? ` · ${dayTruth.isMixed ? hc.outageBufTag : hc.estimatedTag}`
+                            : isRealPt
+                            ? ` · ${hc.realTag}`
+                            : ""}
                         </Text>
-                        <Text style={[styles.scrubFloatVals, TABULAR_NUMS]} numberOfLines={1}>
-                          <Text style={{ color: "#059669" }}>
-                            {activePoint.actualKw != null ? `${activePoint.actualKw.toFixed(2)} kW` : "--"}
+                        <Text
+                          style={[
+                            styles.scrubFloatVals,
+                            { color: palette.textPrimary },
+                            TABULAR_NUMS,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          <Text
+                            style={{
+                              color: isEstPt
+                                ? palette.isDark
+                                  ? "#FB923C"
+                                  : "#EA580C"
+                                : palette.positiveColor,
+                            }}
+                          >
+                            {valText}
                           </Text>
                           {" · "}
-                          <Text style={{ color: "#D97706" }}>
+                          <Text style={{ color: palette.solarGoldColor }}>
                             ~{activePoint.expectedKw.toFixed(2)}
                           </Text>
                         </Text>
@@ -1830,17 +2591,90 @@ export const HistoryScreen: React.FC = React.memo(() => {
                 </View>
               )}
 
-              {/* Bottom Controls Row: Minimalist Legend + Clean Aligned Toggles */}
-              <View style={styles.legendRow}>
+              {!isHydrating && dayTruth.hasAnyEstimated && !dayTruth.isGridOff ? (
+                <View
+                  style={[
+                    styles.outageBannerRow,
+                    {
+                      backgroundColor: palette.isDark
+                        ? "rgba(245, 158, 11, 0.12)"
+                        : "#FFFBEB",
+                      borderColor: palette.isDark
+                        ? "rgba(251, 191, 36, 0.28)"
+                        : "#FDE68A",
+                    },
+                  ]}
+                >
+                  <View style={styles.outageBannerLeft}>
+                    <View
+                      style={[
+                        styles.outageBannerDot,
+                        { backgroundColor: palette.isDark ? "#FBBF24" : "#D97706" },
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.outageBannerTitle,
+                        { color: palette.isDark ? "#FCD34D" : "#92400E" },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {dayTruth.isMixed ? hc.outageBufRunning : hc.wifiOfflineBuf}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[
+                      styles.outageBannerMeta,
+                      { color: palette.isDark ? "#FDE68A" : "#B45309" },
+                      TABULAR_NUMS,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {dayTruth.isMixed
+                      ? `${dayTruth.effectiveCloudKwh.toFixed(1)} ${hc.realTag} + ${dayTruth.effectiveBufferKwh.toFixed(1)} ${hc.bufShortTag}`
+                      : dayTruth.effectiveBufferKwh > 0.05
+                      ? `~${dayTruth.effectiveBufferKwh.toFixed(1)} kWh`
+                      : hc.estimatedTag}
+                  </Text>
+                </View>
+              ) : null}
+
+              {/* Bottom Controls Row: Wrapping Legend + Separate Aligned Toggles (Never Clipped) */}
+              <View style={[styles.legendRow, { borderTopColor: palette.hairline }]}>
                 <View style={styles.legendItems}>
                   <View style={styles.legendEntry}>
-                    <View style={[styles.legendLineSolid, { backgroundColor: "#059669" }]} />
-                    <Text style={styles.legendText}>{hc.legMade}</Text>
+                    <View style={[styles.legendLineSolid, { backgroundColor: palette.positiveColor }]} />
+                    <Text style={[styles.legendText, { color: palette.textMuted }]}>{hc.legMade}</Text>
                   </View>
                   <View style={styles.legendEntry}>
-                    <View style={[styles.legendLineDash, { borderColor: "#F59E0B" }]} />
-                    <Text style={styles.legendText}>{hc.legSky}</Text>
+                    <View style={[styles.legendLineDash, { borderColor: palette.solarGoldColor }]} />
+                    <Text style={[styles.legendText, { color: palette.textMuted }]}>{hc.legSky}</Text>
                   </View>
+                  {dayTruth.hasAnyEstimated && !dayTruth.isGridOff ? (
+                    <View style={styles.legendEntry}>
+                      <View
+                        style={[
+                          styles.legendHatchChip,
+                          palette.isDark && {
+                            backgroundColor: "rgba(245, 158, 11, 0.20)",
+                            borderColor: "rgba(251, 191, 36, 0.42)",
+                          },
+                        ]}
+                      >
+                        <View style={[styles.legendLineDash, { borderColor: "#EA580C", width: 9 }]} />
+                      </View>
+                      <Text
+                        style={[
+                          styles.legendText,
+                          { color: palette.isDark ? "#FCD34D" : "#B45309" },
+                        ]}
+                      >
+                        {dayTruth.effectiveBufferKwh > 0.05
+                          ? `${hc.legOutageBuf} (${dayTruth.isFullEstimated ? "~" : "+"}${dayTruth.effectiveBufferKwh.toFixed(1)} kWh)`
+                          : hc.legEstimated}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
 
                 <View style={styles.overlayToggles}>
@@ -1851,14 +2685,19 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     }}
                     style={[
                       styles.togglePill,
-                      showDcOverlay && styles.togglePillIndigo,
+                      { backgroundColor: palette.subSurfaceBg, borderColor: palette.cardBorder },
+                      showDcOverlay &&
+                        (palette.isDark
+                          ? { backgroundColor: "rgba(99,102,241,0.22)", borderColor: "#818CF8" }
+                          : styles.togglePillIndigo),
                       !hasDcCurve && !showDcOverlay && { opacity: 0.6 },
                     ]}
                   >
                     <Text
                       style={[
                         styles.togglePillText,
-                        showDcOverlay && { color: "#4F46E5" },
+                        { color: palette.textMuted },
+                        showDcOverlay && { color: palette.isDark ? "#A5B4FC" : "#4F46E5" },
                       ]}
                       numberOfLines={1}
                     >
@@ -1873,14 +2712,19 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     }}
                     style={[
                       styles.togglePill,
-                      showPrevDayOverlay && styles.togglePillSlate,
+                      { backgroundColor: palette.subSurfaceBg, borderColor: palette.cardBorder },
+                      showPrevDayOverlay &&
+                        (palette.isDark
+                          ? { backgroundColor: "rgba(255,255,255,0.12)", borderColor: "#CBD5E1" }
+                          : styles.togglePillSlate),
                       !hasPrevDayCurve && !showPrevDayOverlay && { opacity: 0.6 },
                     ]}
                   >
                     <Text
                       style={[
                         styles.togglePillText,
-                        showPrevDayOverlay && { color: "#0F172A" },
+                        { color: palette.textMuted },
+                        showPrevDayOverlay && { color: palette.textPrimary },
                       ]}
                       numberOfLines={1}
                     >
@@ -1894,12 +2738,20 @@ export const HistoryScreen: React.FC = React.memo(() => {
                         configureNextEase("snappy");
                         setComparePlants((v) => !v);
                       }}
-                      style={[styles.togglePill, comparePlants && styles.togglePillEmerald]}
+                      style={[
+                        styles.togglePill,
+                        { backgroundColor: palette.subSurfaceBg, borderColor: palette.cardBorder },
+                        comparePlants &&
+                          (palette.isDark
+                            ? { backgroundColor: "rgba(16,185,129,0.20)", borderColor: "#34D399" }
+                            : styles.togglePillEmerald),
+                      ]}
                     >
                       <Text
                         style={[
                           styles.togglePillText,
-                          comparePlants && { color: "#059669" },
+                          { color: palette.textMuted },
+                          comparePlants && { color: palette.positiveColor },
                         ]}
                         numberOfLines={1}
                       >
@@ -1911,28 +2763,87 @@ export const HistoryScreen: React.FC = React.memo(() => {
               </View>
             </View>
 
-            {/* Day-Only Summary Strip (ZERO rupees, ZERO repeated month/lifetime stats) */}
-            <View style={styles.openSummaryRow}>
+              {/* Day-Only Summary Strip (ZERO rupees, ZERO repeated month/lifetime stats) */}
+            <View
+              style={[
+                styles.openSummaryRow,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
               <View style={styles.summaryCol}>
-                <Text style={styles.sumLabel} numberOfLines={1}>
+                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {hc.produced}
                 </Text>
                 {isHydrating ? (
                   <SkeletonBox width={68} height={22} borderRadius={6} />
                 ) : (
-                  <RollingNumber
-                    value={data.daySummary.actualKwh.toFixed(1)}
-                    suffix=" kWh"
-                    style={styles.sumVal}
-                    suffixStyle={styles.sumUnit}
-                  />
+                  <>
+                    <RollingNumber
+                      prefix={dayTruth.isFullEstimated && data.daySummary.actualKwh > 0.05 ? "~" : ""}
+                      value={data.daySummary.actualKwh.toFixed(1)}
+                      suffix=" kWh"
+                      style={[styles.sumVal, { color: palette.textPrimary }]}
+                      suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
+                    />
+                    {dayTruth.effectiveBufferKwh > 0.05 && dayTruth.effectiveCloudKwh > 0.05 ? (
+                      <Text
+                        style={[
+                          styles.sumSubTag,
+                          { color: palette.isDark ? "#FCD34D" : "#B45309" },
+                          TABULAR_NUMS,
+                        ]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.82}
+                      >
+                        {dayTruth.effectiveCloudKwh.toFixed(1)} {hc.realTag} +{" "}
+                        {dayTruth.effectiveBufferKwh.toFixed(1)} {hc.bufShortTag}
+                      </Text>
+                    ) : dayTruth.isFullEstimated ||
+                      (dayTruth.effectiveBufferKwh > 0.05 && dayTruth.effectiveCloudKwh <= 0.05) ? (
+                      <Text
+                        style={[
+                          styles.sumSubTag,
+                          { color: palette.isDark ? "#FCD34D" : "#B45309" },
+                          TABULAR_NUMS,
+                        ]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.82}
+                      >
+                        {hc.legOutageBuf}
+                      </Text>
+                    ) : dayTruth.isGridOff ? (
+                      <Text
+                        style={[
+                          styles.sumSubTag,
+                          { color: palette.dangerColor },
+                          TABULAR_NUMS,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {lang === "hi" ? "ग्रिड बंद" : "Grid Off"}
+                      </Text>
+                    ) : data.daySummary.actualKwh > 0.05 ? (
+                      <Text
+                        style={[
+                          styles.sumSubTagReal,
+                          { color: palette.positiveColor },
+                          TABULAR_NUMS,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {hc.realTag}
+                      </Text>
+                    ) : null}
+                  </>
                 )}
               </View>
 
-              <View style={styles.sumColSep} />
+              <View style={[styles.sumColSep, { backgroundColor: palette.hairline }]} />
 
               <View style={styles.summaryCol}>
-                <Text style={styles.sumLabel} numberOfLines={1}>
+                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {hc.expected}
                 </Text>
                 {isHydrating ? (
@@ -1941,26 +2852,27 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   <RollingNumber
                     value={data.daySummary.expectedKwh.toFixed(1)}
                     suffix=" kWh"
-                    style={styles.sumVal}
-                    suffixStyle={styles.sumUnit}
+                    style={[styles.sumVal, { color: palette.textPrimary }]}
+                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
                   />
                 )}
               </View>
 
-              <View style={styles.sumColSep} />
+              <View style={[styles.sumColSep, { backgroundColor: palette.hairline }]} />
 
               <View style={styles.summaryCol}>
-                <Text style={styles.sumLabel} numberOfLines={1}>
+                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {hc.highest}
                 </Text>
                 {isHydrating ? (
                   <SkeletonBox width={64} height={22} borderRadius={6} />
                 ) : (
                   <RollingNumber
-                    value={data.daySummary.peakKw.toFixed(2)}
+                    prefix={dayTruth.peakIsEstimated && dayTruth.effectivePeakKw > 0.01 ? "~" : ""}
+                    value={dayTruth.effectivePeakKw.toFixed(2)}
                     suffix=" kW"
-                    style={styles.sumVal}
-                    suffixStyle={styles.sumUnit}
+                    style={[styles.sumVal, { color: palette.textPrimary }]}
+                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
                   />
                 )}
               </View>
@@ -1973,11 +2885,13 @@ export const HistoryScreen: React.FC = React.memo(() => {
               <View style={styles.dateStepper}>
                 <SpringPressable
                   onPress={() => handleSelectWeekEnd(shiftYmdStr(selectedWeekEnd, -7))}
-                  style={styles.stepBtn}
+                  hitSlop={10}
+                  accessibilityLabel={hc.past7Days}
+                  style={[styles.stepBtn, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
                 >
-                  <ChevronLeft size={17} color="#0F172A" />
+                  <ChevronLeft size={17} color={palette.textPrimary} />
                 </SpringPressable>
-                <Text style={[styles.dateTitle, TABULAR_NUMS]}>
+                <Text style={[styles.dateTitle, { color: palette.textPrimary }, TABULAR_NUMS]}>
                   {formatWeekRangeLabel(selectedWeekEnd, currentYear, lang)}
                 </Text>
                 <SpringPressable
@@ -1987,9 +2901,13 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     handleSelectWeekEnd(next > todayYmd ? todayYmd : next);
                   }}
                   disabled={selectedWeekEnd >= todayYmd}
-                  style={[styles.stepBtn, selectedWeekEnd >= todayYmd && { opacity: 0.28 }]}
+                  style={[
+                    styles.stepBtn,
+                    { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+                    selectedWeekEnd >= todayYmd && { opacity: 0.28 },
+                  ]}
                 >
-                  <ChevronRight size={17} color="#0F172A" />
+                  <ChevronRight size={17} color={palette.textPrimary} />
                 </SpringPressable>
               </View>
             )}
@@ -1998,11 +2916,11 @@ export const HistoryScreen: React.FC = React.memo(() => {
               <View style={styles.dateStepper}>
                 <SpringPressable
                   onPress={() => handleSelectYm(shiftYmStr(selectedYm, -1))}
-                  style={styles.stepBtn}
+                  style={[styles.stepBtn, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
                 >
-                  <ChevronLeft size={17} color="#0F172A" />
+                  <ChevronLeft size={17} color={palette.textPrimary} />
                 </SpringPressable>
-                <Text style={[styles.dateTitle, TABULAR_NUMS]}>
+                <Text style={[styles.dateTitle, { color: palette.textPrimary }, TABULAR_NUMS]}>
                   {formatYmIN(selectedYm)} ·{" "}
                   {(lang === "hi" ? HI_MONTH_SHORT : EN_MONTH_SHORT)[
                     (parseInt(selectedYm.slice(5, 7), 10) || 1) - 1
@@ -2013,9 +2931,13 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     selectedYm < currentYm && handleSelectYm(shiftYmStr(selectedYm, 1))
                   }
                   disabled={selectedYm >= currentYm}
-                  style={[styles.stepBtn, selectedYm >= currentYm && { opacity: 0.28 }]}
+                  style={[
+                    styles.stepBtn,
+                    { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+                    selectedYm >= currentYm && { opacity: 0.28 },
+                  ]}
                 >
-                  <ChevronRight size={17} color="#0F172A" />
+                  <ChevronRight size={17} color={palette.textPrimary} />
                 </SpringPressable>
               </View>
             )}
@@ -2024,28 +2946,39 @@ export const HistoryScreen: React.FC = React.memo(() => {
               <View style={styles.dateStepper}>
                 <SpringPressable
                   onPress={() => handleSelectYear(Math.max(2019, selectedYear - 1))}
-                  style={styles.stepBtn}
+                  hitSlop={10}
+                  accessibilityLabel={`${hc.yearWord} ${selectedYear - 1}`}
+                  style={[styles.stepBtn, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
                 >
-                  <ChevronLeft size={17} color="#0F172A" />
+                  <ChevronLeft size={17} color={palette.textPrimary} />
                 </SpringPressable>
-                <Text style={[styles.dateTitle, TABULAR_NUMS]}>
+                <Text style={[styles.dateTitle, { color: palette.textPrimary }, TABULAR_NUMS]}>
                   {hc.yearWord} {selectedYear}
                 </Text>
                 <SpringPressable
                   onPress={() => selectedYear < currentYear && handleSelectYear(selectedYear + 1)}
                   disabled={selectedYear >= currentYear}
-                  style={[styles.stepBtn, selectedYear >= currentYear && { opacity: 0.28 }]}
+                  style={[
+                    styles.stepBtn,
+                    { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+                    selectedYear >= currentYear && { opacity: 0.28 },
+                  ]}
                 >
-                  <ChevronRight size={17} color="#0F172A" />
+                  <ChevronRight size={17} color={palette.textPrimary} />
                 </SpringPressable>
               </View>
             )}
 
-            <View style={styles.chartSurface}>
+            <View
+              style={[
+                styles.chartSurface,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
               {/* Clean Bar Card Header */}
               <View style={styles.barHeaderRow}>
                 <View style={styles.barHeaderLeft}>
-                  <Text style={styles.barHeaderTitle} numberOfLines={1}>
+                  <Text style={[styles.barHeaderTitle, { color: palette.textPrimary }]} numberOfLines={1}>
                     {mode === "week"
                       ? hc.past7Days
                       : mode === "month"
@@ -2053,7 +2986,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
                       : `${hc.monthlyOutput} (${data?.selectedYear || selectedYear})`}
                   </Text>
                   {!isHydrating && periodStats.avgKwh > 0 && (
-                    <Text style={[styles.barHeaderSub, TABULAR_NUMS]} numberOfLines={1}>
+                    <Text style={[styles.barHeaderSub, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
                       {mode === "year" ? hc.monthlyAvg : hc.dailyAvg}:{" "}
                       {formatCompactKwh(periodStats.avgKwh)} kWh
                     </Text>
@@ -2078,11 +3011,26 @@ export const HistoryScreen: React.FC = React.memo(() => {
                         configureNextEase("snappy");
                         setSelectedBarIdx(null);
                       }}
-                      style={styles.selectedBarChip}
+                      style={[
+                        styles.selectedBarChip,
+                        palette.isDark && {
+                          backgroundColor: "rgba(245,158,11,0.16)",
+                          borderColor: "rgba(251,191,36,0.34)",
+                        },
+                      ]}
                     >
-                      <Text style={[styles.barInspectText, TABULAR_NUMS]} numberOfLines={1}>
-                        {selBar.subLabel} · {selBar.value.toFixed(1)} kWh · ₹{savedInr.toLocaleString("en-IN")}
-                        {pctLabel}
+                      <Text
+                        style={[
+                          styles.barInspectText,
+                          { color: palette.isDark ? "#FCD34D" : "#B45309" },
+                          TABULAR_NUMS,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {selBar.subLabel} · {selBar.value.toFixed(1)} kWh
+                        {(selBar.bufferValue ?? 0) > 0.05
+                          ? ` (${(selBar.realValue ?? 0).toFixed(1)} ${hc.realTag} + ${(selBar.bufferValue ?? 0).toFixed(1)} ${hc.estimatedTag})`
+                          : ` · ₹${savedInr.toLocaleString("en-IN")}${pctLabel}`}
                       </Text>
                     </SpringPressable>
                   );
@@ -2092,7 +3040,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
               {isHydrating ? (
                 loadError ? (
                   <View style={styles.retryBox}>
-                    <Text style={styles.retryHintText}>{copy.common.loadFailedHint}</Text>
+                    <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
+                      {copy.common.loadFailedHint}
+                    </Text>
                     <SpringPressable
                       onPress={() => {
                         triggerHaptic("light");
@@ -2113,15 +3063,29 @@ export const HistoryScreen: React.FC = React.memo(() => {
               ) : (
                 <View style={styles.barStageRow}>
                   <View style={[styles.barYAxis, { marginBottom: axisBottomOffset }]}>
-                    <Text style={[styles.barYAxisText, TABULAR_NUMS]}>
+                    <Text
+                      style={[
+                        styles.barYAxisText,
+                        {
+                          position: "absolute",
+                          top: -13,
+                          right: 0,
+                          color: palette.axisTextColor,
+                          fontSize: 9.5,
+                        },
+                      ]}
+                    >
+                      kWh
+                    </Text>
+                    <Text style={[styles.barYAxisText, { color: palette.axisTextColor }, TABULAR_NUMS]}>
                       {maxBarValue >= 100 ? Math.round(maxBarValue) : maxBarValue.toFixed(0)}
                     </Text>
-                    <Text style={[styles.barYAxisText, TABULAR_NUMS]}>
+                    <Text style={[styles.barYAxisText, { color: palette.axisTextColor }, TABULAR_NUMS]}>
                       {maxBarValue >= 100
                         ? Math.round(maxBarValue / 2)
                         : (maxBarValue / 2).toFixed(0)}
                     </Text>
-                    <Text style={[styles.barYAxisText, TABULAR_NUMS]}>0</Text>
+                    <Text style={[styles.barYAxisText, { color: palette.axisTextColor }, TABULAR_NUMS]}>0</Text>
                   </View>
 
                   <View style={styles.barPlotArea}>
@@ -2129,9 +3093,15 @@ export const HistoryScreen: React.FC = React.memo(() => {
                       pointerEvents="none"
                       style={[styles.barGridLayer, { bottom: axisBottomOffset }]}
                     >
-                      <View style={styles.barGridLine} />
-                      <View style={styles.barGridLine} />
-                      <View style={[styles.barGridLine, styles.barGridBase]} />
+                      <View style={[styles.barGridLine, { backgroundColor: palette.chartGridColor }]} />
+                      <View style={[styles.barGridLine, { backgroundColor: palette.chartGridColor }]} />
+                      <View
+                        style={[
+                          styles.barGridLine,
+                          styles.barGridBase,
+                          { backgroundColor: palette.isDark ? "rgba(255,255,255,0.18)" : "rgba(15,23,42,0.13)" },
+                        ]}
+                      />
                       {periodStats.avgFrac > 0.06 && periodStats.avgFrac < 0.95 && (
                         <View
                           style={[
@@ -2176,6 +3146,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
                             isBest={isBest}
                             isSelected={isSelected}
                             showTopValue={showTopValue}
+                            isDark={palette.isDark}
                             onTap={handleTapBar}
                             onHoldDay={handleHoldBarDay}
                           />
@@ -2187,31 +3158,50 @@ export const HistoryScreen: React.FC = React.memo(() => {
               )}
 
               {/* Website Palette Legend & Hold Hint */}
-              <View style={styles.barFooterRow}>
+              <View style={[styles.barFooterRow, { borderTopColor: palette.hairline }]}>
                 <View style={styles.barLegendGroup}>
                   <View style={styles.barLegendItem}>
                     <View style={[styles.legendDot, { backgroundColor: "#10B981" }]} />
-                    <Text style={styles.barLegendText}>{hc.legHigh}</Text>
+                    <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legHigh}</Text>
                   </View>
                   <View style={styles.barLegendItem}>
                     <View style={[styles.legendDot, { backgroundColor: "#0EA5E9" }]} />
-                    <Text style={styles.barLegendText}>{hc.legMid}</Text>
+                    <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legMid}</Text>
                   </View>
                   <View style={styles.barLegendItem}>
                     <View style={[styles.legendDot, { backgroundColor: "#F59E0B" }]} />
-                    <Text style={styles.barLegendText}>{hc.legLow}</Text>
+                    <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legLow}</Text>
                   </View>
+                  {(mode === "week" || mode === "month") &&
+                  activeBars.some((b) => (b.bufferValue ?? 0) > 0.05) ? (
+                    <View style={styles.barLegendItem}>
+                      <View style={[styles.legendDot, { backgroundColor: "#EA580C" }]} />
+                      <Text
+                        style={[
+                          styles.barLegendText,
+                          { color: palette.isDark ? "#FCD34D" : "#B45309" },
+                        ]}
+                      >
+                        {hc.outageBufTag}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
-                <Text style={styles.barHintText} numberOfLines={1}>
+                <Text style={[styles.barHintText, { color: palette.textMuted }]} numberOfLines={1}>
                   {mode === "year" ? hc.tapHint : hc.holdHint}
                 </Text>
               </View>
             </View>
 
             {/* Period-Only Summary Row (ZERO rupees, ZERO repeated cross-tab totals) */}
-            <View style={styles.openSummaryRow}>
+            <View
+              style={[
+                styles.openSummaryRow,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
               <View style={styles.summaryCol}>
-                <Text style={styles.sumLabel} numberOfLines={1}>
+                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {hc.periodTotal}
                 </Text>
                 {isHydrating ? (
@@ -2220,16 +3210,16 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   <RollingNumber
                     value={formatCompactKwh(periodStats.totalKwh)}
                     suffix=" kWh"
-                    style={styles.sumVal}
-                    suffixStyle={styles.sumUnit}
+                    style={[styles.sumVal, { color: palette.textPrimary }]}
+                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
                   />
                 )}
               </View>
 
-              <View style={styles.sumColSep} />
+              <View style={[styles.sumColSep, { backgroundColor: palette.hairline }]} />
 
               <View style={styles.summaryCol}>
-                <Text style={styles.sumLabel} numberOfLines={1}>
+                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {mode === "year" ? hc.monthlyAvg : hc.dailyAvg}
                 </Text>
                 {isHydrating ? (
@@ -2238,16 +3228,16 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   <RollingNumber
                     value={formatCompactKwh(periodStats.avgKwh)}
                     suffix=" kWh"
-                    style={styles.sumVal}
-                    suffixStyle={styles.sumUnit}
+                    style={[styles.sumVal, { color: palette.textPrimary }]}
+                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
                   />
                 )}
               </View>
 
-              <View style={styles.sumColSep} />
+              <View style={[styles.sumColSep, { backgroundColor: palette.hairline }]} />
 
               <View style={styles.summaryCol}>
-                <Text style={styles.sumLabel} numberOfLines={1}>
+                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {mode === "year" ? hc.bestMonth : hc.bestDay}
                 </Text>
                 {isHydrating ? (
@@ -2257,11 +3247,11 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     <RollingNumber
                       value={periodStats.best ? formatCompactKwh(periodStats.best.value) : "0"}
                       suffix=" kWh"
-                      style={styles.sumVal}
-                      suffixStyle={styles.sumUnit}
+                      style={[styles.sumVal, { color: palette.textPrimary }]}
+                      suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
                     />
                     {periodStats.best ? (
-                      <Text style={styles.bestLabelText} numberOfLines={1}>
+                      <Text style={[styles.bestLabelText, { color: palette.positiveColor }]} numberOfLines={1}>
                         {periodStats.best.subLabel}
                       </Text>
                     ) : null}
@@ -2273,50 +3263,55 @@ export const HistoryScreen: React.FC = React.memo(() => {
             {/* Period Attribution Strip (ONLY for multi-day views) */}
             <View style={styles.attributionBlock}>
               <View style={[styles.attribHeader, { marginBottom: 10 }]}>
-                <Text style={styles.eyebrow}>{hc.whyTitle}</Text>
+                <Text style={[styles.eyebrow, { color: palette.textMuted }]}>{hc.whyTitle}</Text>
                 {attribution?.capturePct != null ? (
-                  <Text style={[styles.captureBadgeText, TABULAR_NUMS]}>
+                  <Text style={[styles.captureBadgeText, { color: palette.positiveColor }, TABULAR_NUMS]}>
                     {attribution.capturePct}% {hc.targetMet}
                   </Text>
                 ) : null}
               </View>
 
-              <View style={styles.attribUnifiedBar}>
+              <View
+                style={[
+                  styles.attribUnifiedBar,
+                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+                ]}
+              >
                 <View style={styles.attribSegCell}>
-                  <Text style={[styles.attribTitle, { color: "#0284C7" }]} numberOfLines={1}>
+                  <Text style={[styles.attribTitle, { color: palette.isDark ? "#38BDF8" : "#0284C7" }]} numberOfLines={1}>
                     {hc.cloudsRain}
                   </Text>
                   {isHydrating ? (
                     <SkeletonBox width={54} height={17} borderRadius={5} style={{ marginTop: 4 }} />
                   ) : (
-                    <Text style={[styles.attribVal, TABULAR_NUMS]}>
+                    <Text style={[styles.attribVal, { color: palette.textPrimary }, TABULAR_NUMS]}>
                       -{attribution?.weatherLossKwh?.toFixed(1) ?? "0.0"} kWh
                     </Text>
                   )}
-                  <Text style={[styles.attribSub, TABULAR_NUMS]} numberOfLines={1}>
+                  <Text style={[styles.attribSub, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
                     {attribution?.cloudRainDays ?? 0} {hc.cloudyDaysShort}
                   </Text>
                 </View>
 
-                <View style={styles.attribSegSep} />
+                <View style={[styles.attribSegSep, { backgroundColor: palette.hairline }]} />
 
                 <View style={styles.attribSegCell}>
-                  <Text style={[styles.attribTitle, { color: "#D97706" }]} numberOfLines={1}>
+                  <Text style={[styles.attribTitle, { color: palette.solarGoldColor }]} numberOfLines={1}>
                     {hc.dustHaze}
                   </Text>
                   {isHydrating ? (
                     <SkeletonBox width={54} height={17} borderRadius={5} style={{ marginTop: 4 }} />
                   ) : (
-                    <Text style={[styles.attribVal, TABULAR_NUMS]}>
+                    <Text style={[styles.attribVal, { color: palette.textPrimary }, TABULAR_NUMS]}>
                       -{attribution?.dustFogLossKwh?.toFixed(1) ?? "0.0"} kWh
                     </Text>
                   )}
-                  <Text style={[styles.attribSub, TABULAR_NUMS]} numberOfLines={1}>
+                  <Text style={[styles.attribSub, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
                     {attribution?.fogHazeDays ?? 0} {hc.hazyDaysShort}
                   </Text>
                 </View>
 
-                <View style={styles.attribSegSep} />
+                <View style={[styles.attribSegSep, { backgroundColor: palette.hairline }]} />
 
                 <View style={styles.attribSegCell}>
                   <Text
@@ -2324,7 +3319,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
                       styles.attribTitle,
                       {
                         color:
-                          (attribution?.outageLossKwh ?? 0) > 0.3 ? "#DC2626" : "#059669",
+                          (attribution?.outageLossKwh ?? 0) > 0.3
+                            ? palette.dangerColor
+                            : palette.positiveColor,
                       },
                     ]}
                     numberOfLines={1}
@@ -2334,15 +3331,15 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   {isHydrating ? (
                     <SkeletonBox width={54} height={17} borderRadius={5} style={{ marginTop: 4 }} />
                   ) : (attribution?.outageLossKwh ?? 0) > 0.3 ? (
-                    <Text style={[styles.attribVal, TABULAR_NUMS]}>
+                    <Text style={[styles.attribVal, { color: palette.textPrimary }, TABULAR_NUMS]}>
                       -{attribution!.outageLossKwh.toFixed(1)} kWh
                     </Text>
                   ) : (
-                    <Text style={[styles.attribVal, TABULAR_NUMS]}>
+                    <Text style={[styles.attribVal, { color: palette.textPrimary }, TABULAR_NUMS]}>
                       {attribution?.optimalDays ?? 0} {hc.daysUnit}
                     </Text>
                   )}
-                  <Text style={[styles.attribSub, TABULAR_NUMS]} numberOfLines={1}>
+                  <Text style={[styles.attribSub, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
                     {attribution?.daysCount ?? 0} {hc.auditedShort}
                   </Text>
                 </View>
@@ -2366,6 +3363,26 @@ const styles = StyleSheet.create({
   headerTitleWrap: {
     flex: 1,
     marginRight: 10,
+  },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  pdfHeaderBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 99,
+    borderWidth: 1,
+    minHeight: 32,
+  },
+  pdfHeaderText: {
+    fontSize: 11.5,
+    fontWeight: "700",
+    letterSpacing: 0.2,
   },
   title: { fontSize: 23, fontWeight: "700", letterSpacing: -0.5 },
   subtitle: { fontSize: 12.5, marginTop: 2, fontWeight: "500" },
@@ -2490,6 +3507,38 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#B45309",
   },
+  sourceBadgeReal: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 7,
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#A7F3D0",
+  },
+  sourceBadgeEst: {
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 7,
+    backgroundColor: "#FFFBEB",
+    borderWidth: 1,
+    borderColor: "#FDE68A",
+  },
+  sourceBadgeText: {
+    fontSize: 10.5,
+    fontWeight: "800",
+  },
+  sumSubTag: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#B45309",
+    marginTop: 2,
+  },
+  sumSubTagReal: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#059669",
+    marginTop: 2,
+  },
   overlayVal: {
     fontSize: 11.5,
     fontWeight: "700",
@@ -2500,18 +3549,67 @@ const styles = StyleSheet.create({
   },
   matchLabel: { fontSize: 9.5, fontWeight: "700", color: "#64748B", letterSpacing: 0.4 },
   matchPct: { fontSize: 19, fontWeight: "800", marginTop: 1 },
-  legendRow: {
+  outageBannerRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    marginHorizontal: 14,
+    marginTop: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    borderWidth: 1,
+    gap: 8,
+  },
+  outageBannerLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flexShrink: 1,
+  },
+  outageBannerDot: {
+    width: 6.5,
+    height: 6.5,
+    borderRadius: 3.5,
+  },
+  outageBannerTitle: {
+    fontSize: 11,
+    fontWeight: "700",
+    flexShrink: 1,
+  },
+  outageBannerMeta: {
+    fontSize: 11,
+    fontWeight: "700",
+    flexShrink: 0,
+  },
+  legendRow: {
+    flexDirection: "column",
+    alignItems: "stretch",
     paddingHorizontal: 14,
     paddingTop: 10,
-    marginTop: 2,
+    marginTop: 8,
+    gap: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: "rgba(15, 23, 42, 0.07)",
   },
-  legendItems: { flexDirection: "row", alignItems: "center", gap: 10 },
+  legendItems: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: 12,
+    rowGap: 6,
+  },
   legendEntry: { flexDirection: "row", alignItems: "center", gap: 5 },
+  legendHatchChip: {
+    width: 14,
+    height: 10,
+    borderRadius: 3,
+    backgroundColor: "rgba(254, 243, 199, 0.72)",
+    borderWidth: 1,
+    borderColor: "rgba(217, 119, 6, 0.36)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
   legendLineSolid: { width: 11, height: 2.5, borderRadius: 2 },
   legendLineDash: {
     width: 11,
@@ -2522,8 +3620,10 @@ const styles = StyleSheet.create({
   legendText: { fontSize: 11.5, fontWeight: "600", color: "#475569" },
   overlayToggles: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
-    gap: 6,
+    justifyContent: "flex-end",
+    gap: 7,
   },
   togglePill: {
     paddingHorizontal: 10,
@@ -2646,7 +3746,7 @@ const styles = StyleSheet.create({
     paddingRight: 10,
   },
   barYAxis: {
-    width: 28,
+    width: 32,
     height: 124,
     marginBottom: 34,
     justifyContent: "space-between",
@@ -2746,12 +3846,14 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: "rgba(15, 23, 42, 0.07)",
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
   },
   barLegendGroup: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: 10,
   },

@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Animated, View, Text, StyleSheet, ScrollView, RefreshControl } from "react-native";
+import { Animated, View, StyleSheet, ScrollView, RefreshControl } from "react-native";
+import { Text } from "../components/SolarText";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ChevronDown } from "lucide-react-native";
 import { solarClient, SavingsPayload } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useSolarApp } from "../context/SolarAppContext";
-import { useIsTabActive } from "../context/TabActiveContext";
+import { TabFocusObserver } from "../context/TabActiveContext";
 import {
   AnimatedProgressFill,
   configureNextEase,
@@ -26,7 +27,6 @@ function formatCompactInr(val: number): string {
 export const SavingsScreen: React.FC = React.memo(() => {
   const { activeContext, atmosphereMode, overview, dataVersion, invalidateAndSyncAll, isForeground } =
     useSolarApp();
-  const isTabActive = useIsTabActive();
   const { copy } = useAppLanguage();
   const sc = copy.savings;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
@@ -45,7 +45,6 @@ export const SavingsScreen: React.FC = React.memo(() => {
   const requestSeqRef = useRef<number>(0);
   const dataRef = useRef<SavingsPayload | null>(data);
   dataRef.current = data;
-  const prevTabActiveRef = useRef<boolean>(isTabActive);
   const hasOverview = Boolean(overview);
 
   useEffect(() => {
@@ -86,18 +85,16 @@ export const SavingsScreen: React.FC = React.memo(() => {
   }, [activeContext]);
 
   useEffect(() => {
-    if (hasOverview || isTabActive) {
+    if (hasOverview) {
       loadSavings();
     }
-  }, [loadSavings, dataVersion, hasOverview, isTabActive]);
+  }, [loadSavings, dataVersion, hasOverview]);
 
-  useEffect(() => {
-    const justFocused = isTabActive && !prevTabActiveRef.current;
-    prevTabActiveRef.current = isTabActive;
-    if (justFocused && (!dataRef.current || loadError)) {
+  const handleTabFocus = useCallback(() => {
+    if (!dataRef.current || loadError) {
       loadSavings();
     }
-  }, [isTabActive, loadError, loadSavings]);
+  }, [loadError, loadSavings]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -184,6 +181,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
       }
       showsVerticalScrollIndicator={false}
     >
+      <TabFocusObserver onFocus={handleTabFocus} />
       {/* Clean Header */}
       <View style={styles.headerRow}>
         <View style={styles.headerTitleWrap}>
@@ -194,12 +192,19 @@ export const SavingsScreen: React.FC = React.memo(() => {
             {overview?.meta.plantName || sc.title} · ₹{baseTariff.toFixed(2)} {sc.subtitleRate}
           </Text>
         </View>
-        <LanguageSwitchPill compact />
+        <LanguageSwitchPill compact isDark={palette.isDark} />
       </View>
 
       {isHydrating && loadError ? (
-        <View style={styles.retryCard}>
-          <Text style={styles.retryHintText}>{copy.common.loadFailedHint}</Text>
+        <View
+          style={[
+            styles.retryCard,
+            { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+          ]}
+        >
+          <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
+            {copy.common.loadFailedHint}
+          </Text>
           <SpringPressable
             onPress={() => {
               triggerHaptic("light");
@@ -207,14 +212,25 @@ export const SavingsScreen: React.FC = React.memo(() => {
             }}
             style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
           >
-            <Text style={styles.retryPillText}>{copy.common.tapToRetry}</Text>
+            <Text style={[styles.retryPillText, { color: palette.pillText }]}>
+              {copy.common.tapToRetry}
+            </Text>
           </SpringPressable>
         </View>
       ) : null}
 
-      <ShimmerHost isDark={false} active={isHydrating && !loadError && isTabActive && isForeground}>
+      <ShimmerHost isDark={palette.isDark} active={isHydrating && !loadError && isForeground}>
           {/* Unified White Hero Card (matches Cockpit / History minimalist geometry) */}
-          <View style={styles.heroCard}>
+          <View
+            style={[
+              styles.heroCard,
+              {
+                backgroundColor: palette.cardBg,
+                borderColor: palette.cardBorder,
+                shadowColor: palette.shadowColor,
+              },
+            ]}
+          >
             <View style={styles.heroTopRow}>
               <View style={styles.heroBadgeRow}>
                 <View style={[styles.greenDot, { backgroundColor: palette.positiveColor }]} />
@@ -225,9 +241,14 @@ export const SavingsScreen: React.FC = React.memo(() => {
               {isHydrating ? (
                 <SkeletonBox width={88} height={20} borderRadius={10} />
               ) : (
-                <View style={styles.roiPill}>
+                <View
+                  style={[
+                    styles.roiPill,
+                    palette.isDark && { backgroundColor: "rgba(52, 211, 153, 0.16)" },
+                  ]}
+                >
                   <Text style={[styles.roiPillText, TABULAR_NUMS, { color: palette.positiveColor }]} numberOfLines={1}>
-                    {recoveredPct}% {sc.recoveredSuffix}
+                    {recoveredPct}{sc.recoveredSuffix}
                   </Text>
                 </View>
               )}
@@ -258,22 +279,22 @@ export const SavingsScreen: React.FC = React.memo(() => {
               progress={Math.max(0.03, Math.min(1, recoveredPct / 100))}
               height={6}
               borderRadius={3}
-              trackColor="rgba(15, 23, 42, 0.07)"
-              colors={["#10B981", "#059669"]}
+              trackColor={palette.isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(15, 23, 42, 0.07)"}
+              colors={palette.isDark ? ["#34D399", "#10B981"] : ["#10B981", "#059669"]}
               style={{ marginTop: 12, marginBottom: 14 }}
             />
 
             {/* Open Hairline-Divided 3-Column ROI Strip (aligned identical baseline) */}
-            <View style={styles.roiColsRow}>
+            <View style={[styles.roiColsRow, { borderTopColor: palette.hairline }]}>
               <View style={styles.roiCol}>
-                <Text style={styles.roiColLabel} numberOfLines={1}>
+                <Text style={[styles.roiColLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {sc.totalCostCap}
                 </Text>
                 {isHydrating ? (
                   <SkeletonBox width={68} height={17} borderRadius={5} />
                 ) : (
                   <Text
-                    style={[styles.roiColVal, TABULAR_NUMS]}
+                    style={[styles.roiColVal, { color: palette.textPrimary }, TABULAR_NUMS]}
                     numberOfLines={1}
                     adjustsFontSizeToFit
                     minimumFontScale={0.8}
@@ -282,7 +303,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
                   </Text>
                 )}
               </View>
-              <View style={styles.colDivider} />
+              <View style={[styles.colDivider, { backgroundColor: palette.hairline }]} />
               <View style={styles.roiCol}>
                 <Text style={[styles.roiColLabel, { color: palette.positiveColor }]} numberOfLines={1}>
                   {sc.govtHelpCap}
@@ -300,16 +321,16 @@ export const SavingsScreen: React.FC = React.memo(() => {
                   </Text>
                 )}
               </View>
-              <View style={styles.colDivider} />
+              <View style={[styles.colDivider, { backgroundColor: palette.hairline }]} />
               <View style={styles.roiCol}>
-                <Text style={styles.roiColLabel} numberOfLines={1}>
+                <Text style={[styles.roiColLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {sc.balanceLeftCap}
                 </Text>
                 {isHydrating ? (
                   <SkeletonBox width={68} height={17} borderRadius={5} />
                 ) : (
                   <Text
-                    style={[styles.roiColVal, TABULAR_NUMS]}
+                    style={[styles.roiColVal, { color: palette.textPrimary }, TABULAR_NUMS]}
                     numberOfLines={1}
                     adjustsFontSizeToFit
                     minimumFontScale={0.8}
@@ -323,10 +344,10 @@ export const SavingsScreen: React.FC = React.memo(() => {
 
           {/* Section 1: Open Hairline Savings Breakdown */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <Text style={styles.eyebrow}>{sc.breakdownCap}</Text>
+            <Text style={[styles.eyebrow, { color: palette.textMuted }]}>{sc.breakdownCap}</Text>
 
             <View style={[styles.ledgerRow, { borderBottomColor: palette.hairline }]}>
-              <Text style={styles.ledgerLabel} numberOfLines={1}>
+              <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]} numberOfLines={1}>
                 {sc.todayRow}
               </Text>
               {isHydrating ? (
@@ -341,7 +362,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
             </View>
 
             <View style={[styles.ledgerRow, { borderBottomColor: palette.hairline }]}>
-              <Text style={styles.ledgerLabel} numberOfLines={1}>
+              <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]} numberOfLines={1}>
                 {sc.monthRow}
               </Text>
               {isHydrating ? (
@@ -357,13 +378,13 @@ export const SavingsScreen: React.FC = React.memo(() => {
 
             <View style={[styles.ledgerRow, { borderBottomColor: palette.hairline }]}>
               <View style={styles.ledgerLeft}>
-                <Text style={styles.ledgerLabel} numberOfLines={1}>
+                <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]} numberOfLines={1}>
                   {sc.billCycleRow}
                 </Text>
                 {isHydrating ? (
                   <SkeletonBox width={150} height={12} borderRadius={4} style={{ marginTop: 3 }} />
                 ) : (
-                  <Text style={[styles.ledgerSub, TABULAR_NUMS]} numberOfLines={1}>
+                  <Text style={[styles.ledgerSub, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
                     {formatDateRangeIN(data.discomCycle.cycleStartYmd, data.discomCycle.cycleEndYmd)} ·{" "}
                     {data.discomCycle.cycleKwh} kWh
                   </Text>
@@ -381,7 +402,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
             </View>
 
             <View style={styles.ledgerRowNoBorder}>
-              <Text style={styles.ledgerLabel} numberOfLines={1}>
+              <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]} numberOfLines={1}>
                 {sc.projectedYrRow}
               </Text>
               {isHydrating ? (
@@ -398,40 +419,40 @@ export const SavingsScreen: React.FC = React.memo(() => {
 
           {/* Section 2: Saving Options & Economics Summary */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <Text style={styles.eyebrow}>{sc.savingOptsCap}</Text>
+            <Text style={[styles.eyebrow, { color: palette.textMuted }]}>{sc.savingOptsCap}</Text>
             <View style={styles.quadGrid}>
               <View style={styles.quadCell}>
-                <Text style={styles.quadLabel} numberOfLines={1}>
+                <Text style={[styles.quadLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {sc.washCostLabel}
                 </Text>
                 {isHydrating ? (
                   <SkeletonBox width={64} height={18} borderRadius={5} />
                 ) : (
-                  <Text style={[styles.quadVal, TABULAR_NUMS]} numberOfLines={1}>
+                  <Text style={[styles.quadVal, { color: palette.textPrimary }, TABULAR_NUMS]} numberOfLines={1}>
                     ₹{Math.round(data.payback.panelWashCostInr ?? 0).toLocaleString("en-IN")}
                   </Text>
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={styles.quadLabel} numberOfLines={1}>
+                <Text style={[styles.quadLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {sc.rateRiseLabel}
                 </Text>
                 {isHydrating ? (
                   <SkeletonBox width={64} height={18} borderRadius={5} />
                 ) : (
-                  <Text style={[styles.quadVal, TABULAR_NUMS]} numberOfLines={1}>
+                  <Text style={[styles.quadVal, { color: palette.textPrimary }, TABULAR_NUMS]} numberOfLines={1}>
                     {(data.payback.tariffEscalationPct ?? 0).toFixed(1)}%/yr
                   </Text>
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={styles.quadLabel} numberOfLines={1}>
+                <Text style={[styles.quadLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {sc.lcoeLabel}
                 </Text>
                 {isHydrating ? (
                   <SkeletonBox width={70} height={18} borderRadius={5} />
                 ) : (
-                  <Text style={[styles.quadVal, TABULAR_NUMS]} numberOfLines={1}>
+                  <Text style={[styles.quadVal, { color: palette.textPrimary }, TABULAR_NUMS]} numberOfLines={1}>
                     {data.payback.lcoeInrPerKwh != null
                       ? `₹${data.payback.lcoeInrPerKwh.toFixed(2)}/kWh`
                       : "--"}
@@ -439,7 +460,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
                 )}
               </View>
               <View style={styles.quadCell}>
-                <Text style={styles.quadLabel} numberOfLines={1}>
+                <Text style={[styles.quadLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {sc.tenYrProfitLabel}
                 </Text>
                 {isHydrating ? (
@@ -470,10 +491,12 @@ export const SavingsScreen: React.FC = React.memo(() => {
                 configureNextEase("spring");
                 setShowWhatIf((v) => !v);
               }}
+              accessibilityLabel={sc.whatIfTitle}
+              accessibilityState={{ expanded: showWhatIf }}
               style={styles.rowBetween}
             >
               <View style={styles.ledgerLeft}>
-                <Text style={styles.sectionTitle} numberOfLines={1}>
+                <Text style={[styles.sectionTitle, { color: palette.textPrimary }]} numberOfLines={1}>
                   {sc.whatIfTitle}
                 </Text>
                 {rateSavedNotice ? (
@@ -505,7 +528,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
 
             {showWhatIf && (
               <View style={styles.whatIfWrap}>
-                <Text style={styles.subCaption}>{sc.whatIfSub}</Text>
+                <Text style={[styles.subCaption, { color: palette.textMuted }]}>{sc.whatIfSub}</Text>
                 <View style={styles.stepperRow}>
                   <SpringPressable
                     onPress={() => {
@@ -513,16 +536,21 @@ export const SavingsScreen: React.FC = React.memo(() => {
                       configureNextEase("snappy");
                       setSimTariff(Math.max(1, parseFloat((activeTariff - 0.5).toFixed(2))));
                     }}
-                    style={styles.stepCircle}
+                    hitSlop={10}
+                    accessibilityLabel="-0.50 ₹/kWh"
+                    style={[
+                      styles.stepCircle,
+                      { backgroundColor: palette.inputBg, borderColor: palette.cardBorder },
+                    ]}
                   >
-                    <Text style={styles.stepChar}>−</Text>
+                    <Text style={[styles.stepChar, { color: palette.textPrimary }]}>−</Text>
                   </SpringPressable>
                   <RollingNumber
                     prefix="₹"
                     value={activeTariff.toFixed(2)}
                     suffix=" / kWh"
-                    style={styles.simTariffText}
-                    suffixStyle={styles.simTariffUnit}
+                    style={[styles.simTariffText, { color: palette.textPrimary }]}
+                    suffixStyle={[styles.simTariffUnit, { color: palette.textMuted }]}
                   />
                   <SpringPressable
                     onPress={() => {
@@ -530,9 +558,14 @@ export const SavingsScreen: React.FC = React.memo(() => {
                       configureNextEase("snappy");
                       setSimTariff(Math.min(30, parseFloat((activeTariff + 0.5).toFixed(2))));
                     }}
-                    style={styles.stepCircle}
+                    hitSlop={10}
+                    accessibilityLabel="+0.50 ₹/kWh"
+                    style={[
+                      styles.stepCircle,
+                      { backgroundColor: palette.inputBg, borderColor: palette.cardBorder },
+                    ]}
                   >
-                    <Text style={styles.stepChar}>+</Text>
+                    <Text style={[styles.stepChar, { color: palette.textPrimary }]}>+</Text>
                   </SpringPressable>
                 </View>
                 <Text style={[styles.simResult, TABULAR_NUMS, { color: palette.positiveColor }]}>
@@ -545,7 +578,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
                     disabled={applyingRate}
                     style={[styles.applyRateBtn, { backgroundColor: palette.accentColor }]}
                   >
-                    <Text style={styles.applyRateText}>
+                    <Text style={[styles.applyRateText, { color: palette.pillText }]}>
                       {applyingRate ? copy.settings.savingBtn : `${sc.applyRateBtn} (₹${activeTariff.toFixed(2)})`}
                     </Text>
                   </SpringPressable>
@@ -557,14 +590,21 @@ export const SavingsScreen: React.FC = React.memo(() => {
           {/* Section 4: Month Cash Gain & Loss Bridge */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
             <View style={styles.rowBetween}>
-              <Text style={[styles.eyebrow, { marginBottom: 0 }]}>
+              <Text style={[styles.eyebrow, { color: palette.textMuted, marginBottom: 0 }]}>
                 {sc.pnlCap} ({pnl?.daysCount ?? "--"} {sc.pnlDays})
               </Text>
             </View>
 
             {pnlSegments ? (
               <View
-                style={styles.pnlBarTrack}
+                style={[
+                  styles.pnlBarTrack,
+                  {
+                    backgroundColor: palette.isDark
+                      ? "rgba(255, 255, 255, 0.1)"
+                      : "rgba(15, 23, 42, 0.06)",
+                  },
+                ]}
                 onLayout={(e) => {
                   const w = e.nativeEvent.layout.width;
                   if (w > 0) setPnlBarWidth(w);
@@ -608,7 +648,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
             <View style={[styles.ledgerRow, { borderBottomColor: palette.hairline }]}>
               <View style={styles.dotLabelRow}>
                 <View style={[styles.legendDot, { backgroundColor: "#059669" }]} />
-                <Text style={styles.ledgerLabel} numberOfLines={1}>
+                <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]} numberOfLines={1}>
                   {sc.pnlEarned}
                 </Text>
               </View>
@@ -624,14 +664,20 @@ export const SavingsScreen: React.FC = React.memo(() => {
             <View style={[styles.ledgerRow, { borderBottomColor: palette.hairline }]}>
               <View style={styles.dotLabelRow}>
                 <View style={[styles.legendDot, { backgroundColor: "#0284C7" }]} />
-                <Text style={[styles.ledgerLabel, { color: "#475569" }]} numberOfLines={1}>
+                <Text style={[styles.ledgerLabel, { color: palette.textSecondary }]} numberOfLines={1}>
                   {sc.pnlWeather}
                 </Text>
               </View>
               {isHydrating ? (
                 <SkeletonBox width={64} height={17} borderRadius={5} />
               ) : (
-                <Text style={[styles.ledgerVal, TABULAR_NUMS, { color: "#0369A1" }]}>
+                <Text
+                  style={[
+                    styles.ledgerVal,
+                    TABULAR_NUMS,
+                    { color: palette.isDark ? "#38BDF8" : "#0369A1" },
+                  ]}
+                >
                   -₹{(pnl?.weatherLossInr ?? 0).toLocaleString("en-IN")}
                 </Text>
               )}
@@ -646,7 +692,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
             >
               <View style={styles.dotLabelRow}>
                 <View style={[styles.legendDot, { backgroundColor: "#D97706" }]} />
-                <Text style={[styles.ledgerLabel, { color: "#475569" }]} numberOfLines={1}>
+                <Text style={[styles.ledgerLabel, { color: palette.textSecondary }]} numberOfLines={1}>
                   {sc.pnlDust}
                 </Text>
               </View>
@@ -663,11 +709,11 @@ export const SavingsScreen: React.FC = React.memo(() => {
               <View style={styles.ledgerRowNoBorder}>
                 <View style={styles.dotLabelRow}>
                   <View style={[styles.legendDot, { backgroundColor: "#94A3B8" }]} />
-                  <Text style={[styles.ledgerLabel, { color: "#64748B" }]} numberOfLines={1}>
+                  <Text style={[styles.ledgerLabel, { color: palette.textMuted }]} numberOfLines={1}>
                     {sc.pnlPending}
                   </Text>
                 </View>
-                <Text style={[styles.ledgerVal, TABULAR_NUMS, { color: "#64748B" }]}>
+                <Text style={[styles.ledgerVal, TABULAR_NUMS, { color: palette.textMuted }]}>
                   ~₹{pnl.pendingSyncInr.toLocaleString("en-IN")}
                 </Text>
               </View>
@@ -676,43 +722,43 @@ export const SavingsScreen: React.FC = React.memo(() => {
 
           {/* Section 5: Impact on Nature (aligned 3-column strip matching Home) */}
           <View style={styles.sectionBlockLast}>
-            <Text style={styles.eyebrow}>{sc.natureCap}</Text>
+            <Text style={[styles.eyebrow, { color: palette.textMuted }]}>{sc.natureCap}</Text>
             <View style={styles.envStrip}>
               <View style={styles.envCol}>
                 {isHydrating ? (
                   <SkeletonBox width={62} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.envVal, TABULAR_NUMS]} numberOfLines={1}>
+                  <Text style={[styles.envVal, { color: palette.textPrimary }, TABULAR_NUMS]} numberOfLines={1}>
                     {data.environmental.co2AvoidedKg.toLocaleString("en-IN")} kg
                   </Text>
                 )}
-                <Text style={styles.envLabel} numberOfLines={1}>
+                <Text style={[styles.envLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {sc.co2Stop}
                 </Text>
               </View>
-              <View style={styles.colDivider} />
+              <View style={[styles.colDivider, { backgroundColor: palette.hairline }]} />
               <View style={styles.envCol}>
                 {isHydrating ? (
                   <SkeletonBox width={40} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.envVal, TABULAR_NUMS]} numberOfLines={1}>
+                  <Text style={[styles.envVal, { color: palette.textPrimary }, TABULAR_NUMS]} numberOfLines={1}>
                     {data.environmental.treesEquivalent}
                   </Text>
                 )}
-                <Text style={styles.envLabel} numberOfLines={1}>
+                <Text style={[styles.envLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {sc.treesWord}
                 </Text>
               </View>
-              <View style={styles.colDivider} />
+              <View style={[styles.colDivider, { backgroundColor: palette.hairline }]} />
               <View style={styles.envCol}>
                 {isHydrating ? (
                   <SkeletonBox width={56} height={20} borderRadius={6} />
                 ) : (
-                  <Text style={[styles.envVal, TABULAR_NUMS]} numberOfLines={1}>
+                  <Text style={[styles.envVal, { color: palette.textPrimary }, TABULAR_NUMS]} numberOfLines={1}>
                     {data.environmental.coalSavedKg} kg
                   </Text>
                 )}
-                <Text style={styles.envLabel} numberOfLines={1}>
+                <Text style={[styles.envLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {sc.coalWord}
                 </Text>
               </View>

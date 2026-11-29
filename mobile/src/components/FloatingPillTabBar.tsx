@@ -1,13 +1,14 @@
-import React, { useEffect, useRef, useState, useCallback, startTransition } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import {
   View,
-  Text,
   Pressable,
   StyleSheet,
   Platform,
   Animated,
   LayoutChangeEvent,
+  useWindowDimensions,
 } from "react-native";
+import { Text } from "./SolarText";
 import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -65,7 +66,10 @@ const TabDockItem: React.FC<TabDockItemProps> = React.memo(
     return (
       <Pressable
         style={styles.tabItem}
-        hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+        hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+        accessibilityRole="tab"
+        accessibilityState={{ selected: isActive }}
+        accessibilityLabel={label}
         onPressIn={handleIn}
         onPressOut={handleOut}
         onPress={handleTap}
@@ -85,6 +89,9 @@ const TabDockItem: React.FC<TabDockItemProps> = React.memo(
               },
             ]}
             numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.86}
+            maxFontSizeMultiplier={1.15}
           >
             {label}
           </Text>
@@ -96,45 +103,32 @@ const TabDockItem: React.FC<TabDockItemProps> = React.memo(
 
 /**
  * Apple Liquid-Glass Floating Capsule Dock:
- * UI-thread native spring capsule glide decoupled from scene transition by 1 vsync,
- * constant font-weight typography (zero Android text relayout), and GPU layer caching.
+ * UI-thread native spring capsule glide locked in the exact same spring config and commit
+ * as MainShell's tab transition, constant font-weight typography, and GPU layer caching.
  */
 export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
   ({ activeTab, onSelect, tabs, isDark = false }) => {
     const insets = useSafeAreaInsets();
+    const { width: winWidth } = useWindowDimensions();
     const bottomMargin = Math.max(insets.bottom, 12);
+    const sideInset = winWidth < 365 ? 8 : 14;
     const [rowWidth, setRowWidth] = useState(0);
-    // Optimistic local tab indicator so the dock updates instantaneously even before transition commits
-    const [visualTab, setVisualTab] = useState<TabId>(activeTab);
-
-    useEffect(() => {
-      setVisualTab(activeTab);
-    }, [activeTab]);
 
     const activeIdx = Math.max(
       0,
-      tabs.findIndex((t) => t.id === visualTab)
+      tabs.findIndex((t) => t.id === activeTab)
     );
     const slideAnim = useRef(new Animated.Value(0)).current;
     const scaleAnims = useRef(tabs.map(() => new Animated.Value(1))).current;
     const activeAnimRef = useRef<Animated.CompositeAnimation | null>(null);
     const lastItemWidthRef = useRef<number>(0);
     const lastTargetIdxRef = useRef<number>(activeIdx);
-    const pendingSelectRafRef = useRef<number | null>(null);
-    const visualTabRef = useRef<TabId>(visualTab);
-    visualTabRef.current = visualTab;
+    const activeTabRef = useRef<TabId>(activeTab);
+    activeTabRef.current = activeTab;
 
     const padX = 5;
     const itemWidth =
       rowWidth > padX * 2 && tabs.length > 0 ? (rowWidth - padX * 2) / tabs.length : 0;
-
-    useEffect(() => {
-      return () => {
-        if (pendingSelectRafRef.current != null) {
-          cancelAnimationFrame(pendingSelectRafRef.current);
-        }
-      };
-    }, []);
 
     useEffect(() => {
       if (itemWidth <= 0) return;
@@ -182,31 +176,16 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
     );
 
     const handlePress = useCallback(
-      (id: TabId, idx: number) => {
-        if (id === visualTabRef.current) return;
+      (id: TabId, _idx: number) => {
+        if (id === activeTabRef.current) return;
         triggerHaptic("light");
-        visualTabRef.current = id;
-        setVisualTab(id);
-        lastTargetIdxRef.current = idx;
-        if (itemWidth > 0) {
-          runCapsuleSlide(slideAnim, idx * itemWidth, activeAnimRef);
-        }
-        if (pendingSelectRafRef.current != null) {
-          cancelAnimationFrame(pendingSelectRafRef.current);
-        }
-        // Let frame 0 commit the native spring pill motion cleanly, then reveal target tab on next vsync
-        pendingSelectRafRef.current = requestAnimationFrame(() => {
-          pendingSelectRafRef.current = null;
-          startTransition(() => {
-            onSelect(id);
-          });
-        });
+        onSelect(id);
       },
-      [itemWidth, slideAnim, onSelect]
+      [onSelect]
     );
 
     const innerContent = (
-      <View onLayout={handleLayout} style={styles.dockRow}>
+      <View onLayout={handleLayout} style={styles.dockRow} accessibilityRole="tablist">
         {itemWidth > 0 && (
           <Animated.View
             pointerEvents="none"
@@ -235,7 +214,7 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
             idx={idx}
             label={label}
             Icon={Icon}
-            isActive={visualTab === id}
+            isActive={activeTab === id}
             isDark={isDark}
             scaleAnim={scaleAnims[idx] || scaleAnims[0]}
             onPressIn={handlePressIn}
@@ -249,7 +228,10 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
     return (
       <View
         pointerEvents="box-none"
-        style={[styles.outerWrap, { bottom: bottomMargin }]}
+        style={[
+          styles.outerWrap,
+          { bottom: bottomMargin, left: sideInset, right: sideInset },
+        ]}
       >
         <View
           renderToHardwareTextureAndroid
@@ -258,18 +240,24 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
             {
               backgroundColor:
                 Platform.OS === "ios"
-                  ? "rgba(255, 255, 255, 0.68)"
+                  ? isDark
+                    ? "rgba(15, 23, 42, 0.78)"
+                    : "rgba(255, 255, 255, 0.68)"
                   : isDark
-                  ? "rgba(17, 24, 39, 0.94)"
+                  ? "rgba(15, 23, 42, 0.94)"
                   : "rgba(255, 255, 255, 0.96)",
               borderColor: isDark ? "rgba(255, 255, 255, 0.14)" : "rgba(17, 24, 39, 0.08)",
             },
           ]}
         >
           {Platform.OS === "ios" ? (
-            <BlurView intensity={84} tint="light" style={styles.blurFill}>
+            <BlurView intensity={84} tint={isDark ? "dark" : "light"} style={styles.blurFill}>
               <LinearGradient
-                colors={["rgba(255,255,255,0.0)", "rgba(255,255,255,0.95)", "rgba(255,255,255,0.0)"]}
+                colors={
+                  isDark
+                    ? ["rgba(255,255,255,0.0)", "rgba(255,255,255,0.20)", "rgba(255,255,255,0.0)"]
+                    : ["rgba(255,255,255,0.0)", "rgba(255,255,255,0.95)", "rgba(255,255,255,0.0)"]
+                }
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 0 }}
                 style={styles.specularRim}
@@ -280,7 +268,11 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
           ) : (
             <View style={styles.blurFill}>
               <LinearGradient
-                colors={["rgba(255,255,255,0.0)", "rgba(255,255,255,0.95)", "rgba(255,255,255,0.0)"]}
+                colors={
+                  isDark
+                    ? ["rgba(255,255,255,0.0)", "rgba(255,255,255,0.16)", "rgba(255,255,255,0.0)"]
+                    : ["rgba(255,255,255,0.0)", "rgba(255,255,255,0.95)", "rgba(255,255,255,0.0)"]
+                }
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 0 }}
                 style={styles.specularRim}
@@ -351,7 +343,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   label: {
-    fontSize: 10,
+    fontSize: 10.5,
     fontWeight: "600",
     marginTop: 2.5,
     letterSpacing: 0.1,

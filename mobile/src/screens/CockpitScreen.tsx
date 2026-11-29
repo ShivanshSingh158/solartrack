@@ -1,12 +1,12 @@
 import React, { useState, useCallback, useMemo, useEffect, useRef } from "react";
 import {
   View,
-  Text,
   StyleSheet,
   ScrollView,
   RefreshControl,
   Alert,
 } from "react-native";
+import { Text } from "../components/SolarText";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
@@ -23,7 +23,6 @@ import { solarClient, ThreeDayForecastItem } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useSolarApp } from "../context/SolarAppContext";
-import { useIsTabActive } from "../context/TabActiveContext";
 import { TachometerGauge } from "../components/TachometerGauge";
 import { RollingNumber } from "../components/RollingNumber";
 import {
@@ -95,7 +94,6 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
       setActiveContext,
     } = useSolarApp();
     const { lang, copy } = useAppLanguage();
-    const isTabActive = useIsTabActive();
     const c = copy.cockpit;
     const insets = useSafeAreaInsets();
 
@@ -229,24 +227,43 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
         <View style={styles.topBar}>
           <SpringPressable
             onPress={onOpenContextSwitcher}
+            hitSlop={8}
+            accessibilityLabel={`${headerTitle} · ${copy.modals.selectSystem}`}
             containerStyle={styles.plantTriggerWrap}
-            style={styles.plantTriggerPill}
+            style={[
+              styles.plantTriggerPill,
+              {
+                backgroundColor: palette.cardBg,
+                borderColor: palette.cardBorder,
+              },
+            ]}
           >
             <View style={[styles.liveDot, { backgroundColor: statusDotColor }]} />
-            <Text style={styles.plantTitle} numberOfLines={1}>
+            <Text style={[styles.plantTitle, { color: palette.textPrimary }]} numberOfLines={1}>
               {headerTitle}
             </Text>
-            <ChevronDown size={14} color="#64748B" style={{ marginLeft: 4 }} />
+            <ChevronDown size={14} color={palette.textMuted} style={{ marginLeft: 4 }} />
           </SpringPressable>
 
-          <LanguageSwitchPill compact />
+          <LanguageSwitchPill compact isDark={palette.isDark} />
         </View>
 
         {/* Show critical alert bar ONLY on active power cut (offline sleep/daytime stays calmly inside Hero) */}
         {showGridCutOnly && alertBanner ? (
-          <View style={styles.gridCutBar}>
-            <ZapOff size={14} color="#DC2626" style={{ marginRight: 7 }} />
-            <Text style={styles.gridCutText} numberOfLines={1}>
+          <View
+            style={[
+              styles.gridCutBar,
+              palette.isDark && {
+                backgroundColor: "rgba(127, 29, 29, 0.35)",
+                borderColor: "rgba(248, 113, 113, 0.35)",
+              },
+            ]}
+          >
+            <ZapOff size={14} color={palette.dangerColor} style={{ marginRight: 7 }} />
+            <Text
+              style={[styles.gridCutText, palette.isDark && { color: "#FCA5A5" }]}
+              numberOfLines={1}
+            >
               {c.gridCutHeadline} · {localizeCleanLabel(alertBanner.timeLabel, lang)}
             </Text>
           </View>
@@ -273,17 +290,24 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
           weather={overview?.weather}
           loading={isBootstrapping}
           isPreview={isAtmospherePreview}
-          active={isTabActive && isForeground}
+          active={isForeground}
         />
 
         <ShimmerHost
-          isDark={false}
-          active={isBootstrapping && !isOffline && isTabActive && isForeground}
+          isDark={palette.isDark}
+          active={isBootstrapping && !isOffline && isForeground}
           style={styles.body}
         >
           {isBootstrapping && isOffline && !isSyncing ? (
-            <View style={styles.retryCard}>
-              <Text style={styles.retryHintText}>{copy.common.loadFailedHint}</Text>
+            <View
+              style={[
+                styles.retryCard,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
+              <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
+                {copy.common.loadFailedHint}
+              </Text>
               <SpringPressable
                 onPress={() => refreshOverview(true)}
                 style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
@@ -293,9 +317,14 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
             </View>
           ) : null}
             {/* Clean 1-Row Energy Summary Card (identical column geometry & optically aligned text) */}
-            <View style={styles.metricsStrip}>
+            <View
+              style={[
+                styles.metricsStrip,
+                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+              ]}
+            >
               <View style={styles.metricCol}>
-                <Text style={styles.metricLabel} numberOfLines={1}>
+                <Text style={[styles.metricLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {c.todayCap}
                 </Text>
                 {isBootstrapping ? (
@@ -308,25 +337,25 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                     <RollingNumber
                       prefix={isEstimatedDay && (overview?.energy?.todayKwh ?? 0) > 0 ? "~" : ""}
                       value={todayKwh}
-                      style={styles.metricNumber}
+                      style={[styles.metricNumber, { color: palette.textPrimary }]}
                       suffix=" kWh"
-                      suffixStyle={styles.metricUnit}
+                      suffixStyle={[styles.metricUnit, { color: palette.textMuted }]}
                     />
                     <RollingNumber
                       prefix="₹"
                       value={todaySaved}
                       suffix={` ${c.savedWord}`}
-                      style={styles.metricSaved}
-                      suffixStyle={styles.metricSaved}
+                      style={[styles.metricSaved, { color: palette.positiveColor }]}
+                      suffixStyle={[styles.metricSaved, { color: palette.positiveColor }]}
                     />
                   </>
                 )}
               </View>
 
-              <View style={styles.colDivider} />
+              <View style={[styles.colDivider, { backgroundColor: palette.hairline }]} />
 
               <View style={styles.metricCol}>
-                <Text style={styles.metricLabel} numberOfLines={1}>
+                <Text style={[styles.metricLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {c.monthCap}
                 </Text>
                 {isBootstrapping ? (
@@ -338,25 +367,25 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                   <>
                     <RollingNumber
                       value={monthKwh}
-                      style={styles.metricNumber}
+                      style={[styles.metricNumber, { color: palette.textPrimary }]}
                       suffix=" kWh"
-                      suffixStyle={styles.metricUnit}
+                      suffixStyle={[styles.metricUnit, { color: palette.textMuted }]}
                     />
                     <RollingNumber
                       prefix="₹"
                       value={monthSaved}
                       suffix={` ${c.savedWord}`}
-                      style={styles.metricSaved}
-                      suffixStyle={styles.metricSaved}
+                      style={[styles.metricSaved, { color: palette.positiveColor }]}
+                      suffixStyle={[styles.metricSaved, { color: palette.positiveColor }]}
                     />
                   </>
                 )}
               </View>
 
-              <View style={styles.colDivider} />
+              <View style={[styles.colDivider, { backgroundColor: palette.hairline }]} />
 
               <View style={styles.metricCol}>
-                <Text style={styles.metricLabel} numberOfLines={1}>
+                <Text style={[styles.metricLabel, { color: palette.textMuted }]} numberOfLines={1}>
                   {c.totalCap}
                 </Text>
                 {isBootstrapping ? (
@@ -368,16 +397,16 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                   <>
                     <RollingNumber
                       value={lifetimeKwh}
-                      style={styles.metricNumber}
+                      style={[styles.metricNumber, { color: palette.textPrimary }]}
                       suffix=" kWh"
-                      suffixStyle={styles.metricUnit}
+                      suffixStyle={[styles.metricUnit, { color: palette.textMuted }]}
                     />
                     <RollingNumber
                       prefix="₹"
                       value={lifetimeSaved}
                       suffix={` ${c.savedWord}`}
-                      style={styles.metricSaved}
-                      suffixStyle={styles.metricSaved}
+                      style={[styles.metricSaved, { color: palette.positiveColor }]}
+                      suffixStyle={[styles.metricSaved, { color: palette.positiveColor }]}
                     />
                   </>
                 )}
@@ -388,13 +417,30 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
             {connectedModules.length <= 1 ? (
               <View style={[styles.singleAccountBar, { borderBottomColor: palette.hairline }]}>
                 <View style={{ flex: 1, marginRight: 10 }}>
-                  <Text style={styles.singleAccountText} numberOfLines={1}>
+                  <Text
+                    style={[styles.singleAccountText, { color: palette.textSecondary }]}
+                    numberOfLines={1}
+                  >
                     {c.singleSystemConnected} · @{user.username}
                   </Text>
                 </View>
-                <SpringPressable onPress={onOpenLinkAccount} style={styles.addSecondInlineBtn}>
-                  <Plus size={13} color="#059669" />
-                  <Text style={styles.addSecondInlineText}>
+                <SpringPressable
+                  onPress={onOpenLinkAccount}
+                  style={[
+                    styles.addSecondInlineBtn,
+                    palette.isDark && {
+                      backgroundColor: "rgba(16, 185, 129, 0.16)",
+                      borderColor: "rgba(52, 211, 153, 0.35)",
+                    },
+                  ]}
+                >
+                  <Plus size={13} color={palette.positiveColor} />
+                  <Text
+                    style={[
+                      styles.addSecondInlineText,
+                      palette.isDark && { color: "#6EE7B7" },
+                    ]}
+                  >
                     {c.addSecondShort.replace(/^\+\s*/, "")}
                   </Text>
                 </SpringPressable>
@@ -402,19 +448,27 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
             ) : (
               <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
                 <View style={styles.rowBetween}>
-                  <Text style={styles.sectionHeaderText} numberOfLines={1}>
+                  <Text
+                    style={[styles.sectionHeaderText, { color: palette.textPrimary }]}
+                    numberOfLines={1}
+                  >
                     {c.yourSystems} ({overview?.onlineCount ?? 0}/{connectedModules.length})
                   </Text>
                   <View style={styles.connectedActions}>
                     {!overview?.isCombined ? (
                       <SpringPressable onPress={() => setActiveContext("combined")}>
-                        <Text style={[styles.actionLinkText, { color: "#059669", marginRight: 12 }]}>
+                        <Text
+                          style={[
+                            styles.actionLinkText,
+                            { color: palette.positiveColor, marginRight: 12 },
+                          ]}
+                        >
                           {c.combineAll}
                         </Text>
                       </SpringPressable>
                     ) : null}
                     <SpringPressable onPress={onOpenLinkAccount}>
-                      <Text style={[styles.actionLinkText, { color: "#0F172A" }]}>
+                      <Text style={[styles.actionLinkText, { color: palette.accentColor }]}>
                         {c.addId}
                       </Text>
                     </SpringPressable>
@@ -443,11 +497,15 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                             ]}
                           />
                           <View style={{ flex: 1 }}>
-                            <Text style={styles.fleetName} numberOfLines={1}>
+                            <Text style={[styles.fleetName, { color: palette.textPrimary }]} numberOfLines={1}>
                               {p.plantName}
-                              {isFocused ? <Text style={styles.focusedTag}> · {c.focused}</Text> : null}
+                              {isFocused ? (
+                                <Text style={[styles.focusedTag, { color: palette.positiveColor }]}>
+                                  {" "}· {c.focused}
+                                </Text>
+                              ) : null}
                             </Text>
-                            <Text style={styles.fleetUser} numberOfLines={1}>
+                            <Text style={[styles.fleetUser, { color: palette.textMuted }]} numberOfLines={1}>
                               @{p.username || user.username} · {p.capacityKwp.toFixed(1)} kWp
                             </Text>
                           </View>
@@ -457,10 +515,10 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                             prefix={!p.isOnline && isEstimatedDay && p.liveKw > 0.01 ? "~" : ""}
                             value={p.liveKw.toFixed(2)}
                             suffix=" kW"
-                            style={styles.fleetKw}
-                            suffixStyle={styles.fleetKwUnit}
+                            style={[styles.fleetKw, { color: palette.textPrimary }]}
+                            suffixStyle={[styles.fleetKwUnit, { color: palette.textMuted }]}
                           />
-                          <Text style={[styles.fleetKwh, TABULAR_NUMS]}>
+                          <Text style={[styles.fleetKwh, { color: palette.textMuted }, TABULAR_NUMS]}>
                             {!p.isOnline && isEstimatedDay && p.todayKwh > 0 ? "~" : ""}
                             {p.todayKwh < 10 && p.todayKwh > 0 ? p.todayKwh.toFixed(2) : p.todayKwh.toFixed(1)}{" "}
                             {c.todayKwhUnit}
@@ -476,11 +534,15 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
             {/* Clean Panel Cleaning Section — strictly 1 clean status line, zero wrapped contradiction */}
             <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
               <View style={styles.rowBetween}>
-                <Text style={styles.sectionHeaderText}>{c.panelsTitle}</Text>
+                <Text style={[styles.sectionHeaderText, { color: palette.textPrimary }]}>
+                  {c.panelsTitle}
+                </Text>
                 <SpringPressable
                   onPress={handleLogClean}
                   disabled={cleaningSaving}
-                  style={styles.washBtn}
+                  hitSlop={10}
+                  accessibilityLabel={c.logWash}
+                  style={[styles.washBtn, { backgroundColor: palette.accentColor }]}
                 >
                   <Text style={styles.washBtnText}>
                     {cleaningSaving ? c.savingWash : c.logWash}
@@ -499,10 +561,10 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                     <RollingNumber
                       value={String(overview.panelHygiene.cleanlinessScorePct)}
                       suffix={c.pctClean}
-                      style={styles.panelScore}
-                      suffixStyle={styles.panelScoreUnit}
+                      style={[styles.panelScore, { color: palette.textPrimary }]}
+                      suffixStyle={[styles.panelScoreUnit, { color: palette.positiveColor }]}
                     />
-                    <Text style={[styles.panelWashed, TABULAR_NUMS]} numberOfLines={1}>
+                    <Text style={[styles.panelWashed, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
                       {c.dustLossPrefix} -{Math.round(powerLossPct)}% (~₹
                       {Math.round(weeklyLossInr).toLocaleString("en-IN")}
                       {c.wkUnit})
@@ -515,7 +577,7 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                 progress={(overview?.panelHygiene.cleanlinessScorePct ?? 0) / 100}
                 height={6}
                 borderRadius={3}
-                trackColor="rgba(15, 23, 42, 0.07)"
+                trackColor={palette.isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(15, 23, 42, 0.07)"}
                 colors={rainHold ? ["#0EA5E9", "#0284C7"] : ["#10B981", "#059669"]}
                 style={{ marginBottom: 7 }}
               />
@@ -523,7 +585,7 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
               {isBootstrapping ? (
                 <SkeletonBox width="65%" height={13} borderRadius={5} />
               ) : (
-                <Text style={[styles.subCaption, TABULAR_NUMS]} numberOfLines={1}>
+                <Text style={[styles.subCaption, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
                   {washSummaryLine}
                 </Text>
               )}
@@ -532,23 +594,32 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
             {/* Next 3 Days Forecast (1 symmetrical unified white strip) */}
             <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
               <View style={[styles.rowBetween, { marginBottom: 10 }]}>
-                <Text style={styles.sectionHeaderText}>{c.next3Days}</Text>
-                <Text style={styles.sectionSubText}>{c.expectedPower}</Text>
+                <Text style={[styles.sectionHeaderText, { color: palette.textPrimary }]}>
+                  {c.next3Days}
+                </Text>
+                <Text style={[styles.sectionSubText, { color: palette.textMuted }]}>
+                  {c.expectedPower}
+                </Text>
               </View>
 
               {isBootstrapping ? (
                 <SkeletonBox width="100%" height={74} borderRadius={16} />
               ) : (
-                <View style={styles.horizonUnifiedRail}>
+                <View
+                  style={[
+                    styles.horizonUnifiedRail,
+                    { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
+                  ]}
+                >
                   {threeDayItems.map((dayItem, idx) => {
                     const showRainWarn = (dayItem.rainProbPct ?? 0) >= 35;
                     const condText = formatShortCondition(dayItem.condition, lang);
                     return (
                       <React.Fragment key={`${dayItem.date}_${idx}`}>
-                        {idx > 0 && <View style={styles.horizonSep} />}
+                        {idx > 0 && <View style={[styles.horizonSep, { backgroundColor: palette.hairline }]} />}
                         <View style={styles.horizonCell}>
                           <View style={styles.horizonTop}>
-                            <Text style={styles.horizonDate} numberOfLines={1}>
+                            <Text style={[styles.horizonDate, { color: palette.textSecondary }]} numberOfLines={1}>
                               {idx === 0 ? c.tomorrow : localizeCleanLabel(dayItem.date, lang)}
                             </Text>
                             {renderHorizonIcon(dayItem, palette.solarGoldColor)}
@@ -558,14 +629,20 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                             prefix="~"
                             value={dayItem.expectedKwh.toFixed(1)}
                             suffix=" kWh"
-                            style={styles.horizonKwh}
-                            suffixStyle={styles.horizonUnit}
+                            style={[styles.horizonKwh, { color: palette.textPrimary }]}
+                            suffixStyle={[styles.horizonUnit, { color: palette.textMuted }]}
                           />
 
                           <Text
                             style={[
                               styles.horizonCond,
-                              { color: showRainWarn ? "#0369A1" : "#64748B" },
+                              {
+                                color: showRainWarn
+                                  ? palette.isDark
+                                    ? "#38BDF8"
+                                    : "#0369A1"
+                                  : palette.textMuted,
+                              },
                             ]}
                             numberOfLines={1}
                           >
@@ -582,12 +659,14 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
             {/* Concise Single-Line History Shortcut */}
             <SpringPressable style={styles.curveJumpRow} onPress={onNavigateHistory}>
               <View style={{ flex: 1, marginRight: 10 }}>
-                <Text style={styles.sectionHeaderText}>{c.graphCardTitle}</Text>
-                <Text style={styles.subCaption} numberOfLines={1}>
+                <Text style={[styles.sectionHeaderText, { color: palette.textPrimary }]}>
+                  {c.graphCardTitle}
+                </Text>
+                <Text style={[styles.subCaption, { color: palette.textMuted }]} numberOfLines={1}>
                   {c.graphCardSub}
                 </Text>
               </View>
-            <ChevronRight size={18} color="#64748B" />
+            <ChevronRight size={18} color={palette.textMuted} />
           </SpringPressable>
         </ShimmerHost>
       </ScrollView>

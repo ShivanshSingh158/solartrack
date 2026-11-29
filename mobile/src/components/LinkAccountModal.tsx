@@ -1,29 +1,31 @@
 import React, { useState, useCallback } from "react";
 import {
   View,
-  Text,
   TextInput,
-  TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
-  Platform,
 } from "react-native";
+import { Text } from "./SolarText";
 import { LinearGradient } from "expo-linear-gradient";
-import { Eye, EyeOff, X } from "lucide-react-native";
+import { X } from "lucide-react-native";
 import { solarClient, UserProfile } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { AnimatedBottomSheet } from "./AnimatedBottomSheet";
 import { configureNextEase, SpringPressable } from "./AppleMotion";
+import { PasswordInputField } from "./PasswordInputField";
+import { AtmospherePalette, FONT_FAMILY } from "../theme/solarTheme";
 
 interface LinkAccountModalProps {
   visible: boolean;
+  isDark?: boolean;
+  palette?: AtmospherePalette;
   onClose: () => void;
   onLinked: (updatedUser: UserProfile) => void;
 }
 
 export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
-  ({ visible, onClose, onLinked }) => {
+  ({ visible, isDark = false, palette, onClose, onLinked }) => {
     const { copy } = useAppLanguage();
     const mc = copy.modals;
     const [username, setUsername] = useState("");
@@ -62,27 +64,40 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
       }
     }, [loading, onClose]);
 
+    const ink = palette?.textPrimary || (isDark ? "#F8FAFC" : "#111827");
+    const mutedInk = palette?.textMuted || (isDark ? "#94A3B8" : "#6B7280");
+    const labelInk = palette?.textSecondary || (isDark ? "#CBD5E1" : "#374151");
+    const boxBg = palette?.cardBg || (isDark ? "#111B2E" : "rgba(255, 255, 255, 0.9)");
+    const boxBorder = palette?.cardBorder || (isDark ? "rgba(255,255,255,0.12)" : "rgba(17, 24, 39, 0.07)");
+    const divBg = palette?.hairline || (isDark ? "rgba(255,255,255,0.09)" : "rgba(17, 24, 39, 0.08)");
+    const btnGrad = palette?.accentGradient || (["#111827", "#064E3B"] as const);
+
     return (
-      <AnimatedBottomSheet visible={visible} onClose={handleClose} keyboardAvoiding>
+      <AnimatedBottomSheet visible={visible} isDark={isDark} onClose={handleClose} keyboardAvoiding>
         <View style={styles.headerRow}>
           <View style={{ flex: 1, marginRight: 10 }}>
-            <Text style={styles.title}>{mc.linkModalTitle}</Text>
-            <Text style={styles.subtitle}>{mc.linkModalSub}</Text>
+            <Text style={[styles.title, { color: ink }]}>{mc.linkModalTitle}</Text>
+            <Text style={[styles.subtitle, { color: mutedInk }]}>{mc.linkModalSub}</Text>
           </View>
-          <SpringPressable onPress={handleClose} style={styles.closeBtn}>
-            <X size={18} color="#374151" />
+          <SpringPressable
+            onPress={handleClose}
+            hitSlop={10}
+            accessibilityLabel={copy.common.close}
+            style={[styles.closeBtn, isDark && { backgroundColor: "rgba(255,255,255,0.1)" }]}
+          >
+            <X size={18} color={isDark ? "#CBD5E1" : "#374151"} />
           </SpringPressable>
         </View>
 
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
-        <View style={styles.groupedBox}>
+        <View style={[styles.groupedBox, { backgroundColor: boxBg, borderColor: boxBorder }]}>
           <View style={styles.insetRow}>
-            <Text style={styles.insetLabel}>{mc.accLabel}</Text>
+            <Text style={[styles.insetLabel, { color: labelInk }]}>{mc.accLabel}</Text>
             <TextInput
-              style={styles.input}
+              style={[styles.input, { color: ink, fontFamily: FONT_FAMILY.en.medium }]}
               placeholder={mc.accPh}
-              placeholderTextColor="#9CA3AF"
+              placeholderTextColor={isDark ? "#64748B" : "#9CA3AF"}
               cursorColor="#059669"
               selectionColor="rgba(5, 150, 105, 0.22)"
               value={username}
@@ -96,45 +111,22 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
             />
           </View>
 
-          <View style={styles.divider} />
+          <View style={[styles.divider, { backgroundColor: divBg }]} />
 
           <View style={styles.insetRow}>
-            <Text style={styles.insetLabel}>{mc.passLabel}</Text>
-            <View style={styles.passInputBox}>
-              {!showPass && password.length > 0 && (
-                <Text style={styles.maskedOverlay} numberOfLines={1} pointerEvents="none">
-                  {"*".repeat(password.length)}
-                </Text>
-              )}
-              <TextInput
-                style={[
-                  styles.passInput,
-                  { color: showPass || password.length === 0 ? "#111827" : "transparent" },
-                ]}
-                placeholder={mc.passPh}
-                placeholderTextColor="#9CA3AF"
-                cursorColor="#059669"
-                selectionColor="rgba(5, 150, 105, 0.22)"
-                value={password}
-                onChangeText={setPassword}
-                secureTextEntry={false}
-                autoComplete="off"
-                importantForAutofill="no"
-                textContentType="none"
-                spellCheck={false}
-                autoCapitalize="none"
-                autoCorrect={false}
-                returnKeyType="done"
-                onSubmitEditing={handleSubmit}
-              />
-            </View>
-            <TouchableOpacity onPress={() => setShowPass((v) => !v)} hitSlop={8}>
-              {showPass ? (
-                <EyeOff size={18} color="#6B7280" />
-              ) : (
-                <Eye size={18} color="#6B7280" />
-              )}
-            </TouchableOpacity>
+            <Text style={[styles.insetLabel, { color: labelInk }]}>{mc.passLabel}</Text>
+            <PasswordInputField
+              value={password}
+              onChangeText={setPassword}
+              placeholder={mc.passPh}
+              placeholderTextColor={isDark ? "#64748B" : "#9CA3AF"}
+              textColor={ink}
+              iconColor={mutedInk}
+              showPassword={showPass}
+              onToggleShowPassword={() => setShowPass((v) => !v)}
+              onSubmitEditing={handleSubmit}
+              returnKeyType="done"
+            />
           </View>
         </View>
 
@@ -145,7 +137,7 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
           style={styles.btnShadow}
         >
           <LinearGradient
-            colors={["#111827", "#064E3B"]}
+            colors={btnGrad}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 0 }}
             style={styles.submitBtn}
@@ -222,36 +214,12 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: "#111827",
     paddingVertical: 10,
+    includeFontPadding: false,
   },
   divider: {
     height: StyleSheet.hairlineWidth,
     marginLeft: 16,
     backgroundColor: "rgba(17, 24, 39, 0.08)",
-  },
-  passInputBox: {
-    flex: 1,
-    justifyContent: "center",
-    height: 48,
-    marginRight: 8,
-    overflow: "hidden",
-  },
-  maskedOverlay: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    fontFamily: Platform.OS === "ios" ? "Courier" : "monospace",
-    fontSize: 14.5,
-    includeFontPadding: false,
-    color: "#111827",
-  },
-  passInput: {
-    flex: 1,
-    fontFamily: Platform.OS === "ios" ? "Courier" : "monospace",
-    fontSize: 14.5,
-    paddingHorizontal: 0,
-    paddingVertical: 0,
-    includeFontPadding: false,
-    color: "#111827",
   },
   btnShadow: {
     marginTop: 20,

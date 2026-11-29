@@ -562,8 +562,14 @@ test("Tab 2 (Generation History: Day, Yesterday, 7 Days, Month, Year) matches We
     surfaceLossPct: Number(yestLedger?.particleSurfaceLossPct ?? webSnapshot.soiling.surfaceLossPct ?? 0),
   });
   const webYestModelKwh = +yestModel.targetDailyModelKwh.toFixed(1);
-  recordComparison("2-History-Yesterday", "actualKwh", +webSnapshot.yesterday.displayKwh.toFixed(1), histYesterday.daySummary.actualKwh, { tolerance: 0.2 });
+  const webYestBufKwh = +(webSnapshot.reconciledBufferByYmd?.[webState.yesterdayYmd] ?? 0);
+  const webYestTotalWithBuf = +(webSnapshot.yesterday.displayKwh + webYestBufKwh).toFixed(2);
+  assert.ok(recordComparison("2-History-Yesterday", "actualKwh", webYestTotalWithBuf, histYesterday.daySummary.actualKwh, { tolerance: 0.2 }));
   recordComparison("2-History-Yesterday", "expectedKwh", webYestModelKwh, histYesterday.daySummary.expectedKwh, { tolerance: 0.3 });
+  if (webYestBufKwh > 0.05) {
+    assert.ok(recordComparison("2-History-Yesterday", "bufferKwh", +webYestBufKwh.toFixed(2), +(histYesterday.daySummary.bufferKwh ?? 0).toFixed(2), { tolerance: 0.2 }));
+    assert.ok((histYesterday.daySummary.outageZones || []).length > 0, "Buffered outage day must emit outageZones for Website-matched shading");
+  }
 
   // Shaded past-day parity check (2026-11-25 against Website /api/day-comparison)
   if (webState.nov25Dc?.weather) {
@@ -594,7 +600,7 @@ test("Tab 2 (Generation History: Day, Yesterday, 7 Days, Month, Year) matches We
     if (pt1600) assert.ok(recordComparison("2-History-Nov25", "expectedKw@16:00", +m25.lookupAtMinute(960).kw.toFixed(2), pt1600.expectedKw, { tolerance: 0.02 }));
   }
 
-  // 7 Days parity (note Web PerformanceTab may show cloud vs buffered kWh)
+  // 7 Days parity (matches Website PerformanceTab cloud + reconciled outage buffer)
   const webMonthMap = new Map(webState.monthDays.map((d) => [Number(d.index), Number(d.value) || 0]));
   const webPrevMap = new Map(webState.prevMonthDays.map((d) => [Number(d.index), Number(d.value) || 0]));
   const web7Dates = [];
@@ -602,12 +608,17 @@ test("Tab 2 (Generation History: Day, Yesterday, 7 Days, Month, Year) matches We
     const ymd = shiftYmdDays(webState.istNow.ymd, off);
     const ym = ymd.slice(0, 7);
     const day = Number(ymd.slice(8, 10));
-    const kwh =
+    const baseKwh =
       ymd === webState.istNow.ymd
         ? +webSnapshot.today.displayKwh.toFixed(1)
         : ym === webState.istNow.ym
-        ? +(webMonthMap.get(day) || 0).toFixed(1)
-        : +(webPrevMap.get(day) || 0).toFixed(1);
+        ? +(webMonthMap.get(day) || 0)
+        : +(webPrevMap.get(day) || 0);
+    const dayBuf =
+      ymd === webState.istNow.ymd
+        ? 0
+        : +(webSnapshot.reconciledBufferByYmd?.[ymd] ?? 0);
+    const kwh = +(baseKwh + dayBuf).toFixed(1);
     web7Dates.push({ ymd, kwh });
   }
   const web7Total = +web7Dates.reduce((s, x) => s + x.kwh, 0).toFixed(1);

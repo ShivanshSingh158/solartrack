@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef } from "react";
 import { Animated, Easing, DimensionValue, View, ViewStyle } from "react-native";
+import { useIsTabActive } from "../context/TabActiveContext";
 
 interface ShimmerContextValue {
   opacity: Animated.Value;
@@ -18,14 +19,16 @@ interface ShimmerHostProps {
 /**
  * Synchronized native-driver shimmer phase host (ZenFit pattern).
  * Shares a single Animated.loop clock across child SkeletonBox placeholders,
- * and stops completely when active=false so hidden/hydrated tabs use zero GPU ticks.
+ * and stops completely when active=false or enclosing tab is backgrounded.
  */
 export const ShimmerHost: React.FC<ShimmerHostProps> = React.memo(
   ({ isDark = false, active = true, children, style }) => {
+    const isTabActive = useIsTabActive();
+    const effectiveActive = active && isTabActive;
     const opacity = useRef(new Animated.Value(isDark ? 0.35 : 0.45)).current;
 
     useEffect(() => {
-      if (!active) {
+      if (!effectiveActive) {
         opacity.setValue(isDark ? 0.52 : 0.65);
         return;
       }
@@ -47,7 +50,7 @@ export const ShimmerHost: React.FC<ShimmerHostProps> = React.memo(
       );
       anim.start();
       return () => anim.stop();
-    }, [isDark, active, opacity]);
+    }, [isDark, effectiveActive, opacity]);
 
     const ctx = useMemo(() => ({ opacity, isDark }), [opacity, isDark]);
 

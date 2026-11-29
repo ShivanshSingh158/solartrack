@@ -180,6 +180,8 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
   const [atmosphereOverride, setAtmosphereOverride] = useState<EffectiveAtmosphereMode | null>(null);
 
   const lastFetchRef = useRef<number>(0);
+  const lastYieldSigRef = useRef<string>("");
+  const sseSigRef = useRef<Map<string, string>>(new Map());
   const prefetchedCtxRef = useRef<string>("");
   const isForegroundRef = useRef<boolean>(true);
   const backInterceptorsRef = useRef<Set<() => boolean>>(new Set());
@@ -187,6 +189,15 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
   const activeContextRef = useRef<string>(initialCtx);
   const overviewRef = useRef<OverviewPayload | null>(overview);
   overviewRef.current = overview;
+
+  const computeOverviewSig = (ov: OverviewPayload | null | undefined) => {
+    if (!ov) return "";
+    return `${ov.energy?.todayKwh ?? 0}|${ov.energy?.yesterdayKwh ?? 0}|${ov.energy?.monthKwh ?? 0}|${ov.liveDial?.currentPowerKw ?? 0}|${ov.meta?.lastUpdateDate ?? ""}`;
+  };
+
+  if (overview && !lastYieldSigRef.current) {
+    lastYieldSigRef.current = computeOverviewSig(overview);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -229,11 +240,20 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       setIsSyncing(false);
 
       if (fresh) {
+        const nextSig = computeOverviewSig(fresh);
+        const changed = Boolean(lastYieldSigRef.current && nextSig !== lastYieldSigRef.current);
+        lastYieldSigRef.current = nextSig;
+
         setOverview(fresh);
         setIsOffline(false);
         const now = Date.now();
         setLastSyncedAtMs(now);
         lastFetchRef.current = now;
+
+        if (changed) {
+          await solarClient.clearHistorySwrCache().catch(() => {});
+          if (mountedRef.current) setDataVersion((v) => v + 1);
+        }
 
         // Background-prefetch History, Health, Savings, Settings & sibling plant overviews
         if (prefetchedCtxRef.current !== ctx) {
@@ -284,6 +304,48 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       if (timer) clearTimeout(timer);
     };
   }, [activeContext, overview?.systemStatus?.isNight, hydrateFromSwrAndServer]);
+
+  // Live Foreground SSE Stream: instant refresh when Website receives new Waaree / backfill data
+  useEffect(() => {
+    if (!isForeground || isOffline || !user?.stationId) return;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let settled = true;
+    const warmTimer = setTimeout(() => {
+      settled = false;
+    }, 1500);
+
+    const scheduleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(async () => {
+        if (!mountedRef.current || !isForegroundRef.current) return;
+        await solarClient.clearHistorySwrCache().catch(() => {});
+        await hydrateFromSwrAndServer(activeContextRef.current, false);
+        if (mountedRef.current) setDataVersion((v) => v + 1);
+      }, 650);
+    };
+
+    const unsub = solarClient.subscribeV2Stream(activeContext, {
+      onSnapshot: (snap) => {
+        const sid = String(snap?.stationId || "default");
+        const sum = snap?.waaree?.summary || {};
+        const sig = `${sum.generationToday ?? 0}|${sum.generationMonth ?? 0}|${sum.lastUpdateDate ?? ""}|${snap?.waaree?.todayRaw?.length ?? 0}|${snap?.waaree?.yesterdayRaw?.length ?? 0}`;
+        const prev = sseSigRef.current.get(sid);
+        sseSigRef.current.set(sid, sig);
+        if (settled && !prev) return; // Initial cached replay on SSE connect
+        if (prev && prev === sig) return;
+        scheduleRefresh();
+      },
+      onSettingsUpdated: () => {
+        scheduleRefresh();
+      },
+    });
+
+    return () => {
+      clearTimeout(warmTimer);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsub();
+    };
+  }, [activeContext, isForeground, isOffline, user?.stationId, hydrateFromSwrAndServer]);
 
   // AppState foreground/background & live NetInfo listener
   useEffect(() => {

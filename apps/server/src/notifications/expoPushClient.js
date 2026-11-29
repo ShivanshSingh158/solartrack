@@ -44,18 +44,25 @@ function buildExpoHeaders() {
  */
 async function sendExpoPushMessages(messages, options = {}) {
   if (!Array.isArray(messages) || messages.length === 0) {
-    return { sentCount: 0, errorCount: 0, tickets: [], deadTokens: [] };
+    return { sentCount: 0, errorCount: 0, tickets: [], deadTokens: [], errors: [] };
   }
 
   const fetchFn = options.fetchImpl || globalThis.fetch;
   if (typeof fetchFn !== "function") {
-    return { sentCount: 0, errorCount: messages.length, tickets: [], deadTokens: [] };
+    return {
+      sentCount: 0,
+      errorCount: messages.length,
+      tickets: [],
+      deadTokens: [],
+      errors: [{ error: "FetchUnavailable", message: "HTTP fetch unavailable on server" }],
+    };
   }
 
   const headers = buildExpoHeaders();
   const chunks = chunkArray(messages, 100);
   const tickets = [];
   const deadTokens = [];
+  const errors = [];
   let sentCount = 0;
   let errorCount = 0;
 
@@ -67,6 +74,13 @@ async function sendExpoPushMessages(messages, options = {}) {
         body: JSON.stringify(chunk),
       });
       const json = await res.json().catch(() => null);
+      if (!res.ok || (Array.isArray(json?.errors) && json.errors.length > 0)) {
+        const topErr = json?.errors?.[0];
+        errors.push({
+          error: topErr?.code || `HTTP_${res.status}`,
+          message: topErr?.message || `Expo Push returned HTTP ${res.status}`,
+        });
+      }
       const dataList = Array.isArray(json?.data) ? json.data : [];
 
       for (let i = 0; i < chunk.length; i++) {
@@ -74,6 +88,13 @@ async function sendExpoPushMessages(messages, options = {}) {
         const ticket = dataList[i];
         if (!ticket) {
           errorCount += 1;
+          if (errors.length === 0) {
+            errors.push({
+              token: msg.to,
+              error: `HTTP_${res.status}`,
+              message: `No Expo push ticket returned (HTTP ${res.status})`,
+            });
+          }
           continue;
         }
         if (ticket.status === "ok" && ticket.id) {
@@ -85,13 +106,24 @@ async function sendExpoPushMessages(messages, options = {}) {
           });
         } else {
           errorCount += 1;
-          if (ticket.details?.error === "DeviceNotRegistered" && msg.to) {
+          const errCode = ticket.details?.error || "TicketError";
+          const errMsg = ticket.message || errCode;
+          errors.push({
+            token: msg.to,
+            error: errCode,
+            message: errMsg,
+          });
+          if (errCode === "DeviceNotRegistered" && msg.to) {
             deadTokens.push(msg.to);
           }
         }
       }
     } catch (err) {
       errorCount += chunk.length;
+      errors.push({
+        error: "NetworkError",
+        message: err?.message || "Expo Push request failed",
+      });
       console.warn("[ExpoPush] Send batch warning:", err.message);
     }
   }
@@ -100,7 +132,7 @@ async function sendExpoPushMessages(messages, options = {}) {
     pruneDeadPushTokens(deadTokens);
   }
 
-  return { sentCount, errorCount, tickets, deadTokens };
+  return { sentCount, errorCount, tickets, deadTokens, errors };
 }
 
 /**
@@ -171,12 +203,33 @@ async function checkPendingExpoReceipts(nowMs = Date.now(), options = {}) {
       const json = await res.json().catch(() => null);
       const receipts = json?.data && typeof json.data === "object" ? json.data : {};
       for (const [ticketId, receipt] of Object.entries(receipts)) {
-        if (
-          receipt?.status === "error" &&
-          receipt?.details?.error === "DeviceNotRegistered"
-        ) {
-          const tok = tokenByTicket.get(ticketId);
-          if (tok) deadTokens.push(tok);
+        const matchedHistories = Array.isArray(state.history)
+          ? state.history.filter(
+              (h) => Array.isArray(h.ticketIds) && h.ticketIds.includes(ticketId)
+            )
+          : [];
+        if (receipt?.status === "ok") {
+          for (const h of matchedHistories) {
+            if (h.receiptStatus !== "failed") {
+              h.receiptStatus = "delivered";
+            }
+          }
+        } else if (receipt?.status === "error") {
+          const errCode = receipt?.details?.error || "ReceiptError";
+          const errMsg = receipt?.message || errCode;
+          state.lastPushError = {
+            atIso: new Date(nowMs).toISOString(),
+            error: errCode,
+            message: errMsg,
+          };
+          for (const h of matchedHistories) {
+            h.receiptStatus = "failed";
+            h.errorMessage = errMsg;
+          }
+          if (errCode === "DeviceNotRegistered") {
+            const tok = tokenByTicket.get(ticketId);
+            if (tok) deadTokens.push(tok);
+          }
         }
       }
     } catch (err) {
@@ -226,8 +279,20 @@ async function dispatchAlertNotifications({
   const enCopy = alert.copyEn;
   const telegramSent = await sendOptionalTelegramAlert(enCopy.title, enCopy.body, { fetchImpl });
 
-  if (alertStateRef && pushOutcome.tickets.length > 0) {
-    enqueuePendingTickets(alertStateRef, pushOutcome.tickets);
+  if (alertStateRef) {
+    if (pushOutcome.tickets.length > 0) {
+      enqueuePendingTickets(alertStateRef, pushOutcome.tickets);
+    }
+    if (pushOutcome.errors.length > 0) {
+      const firstErr = pushOutcome.errors[0];
+      alertStateRef.lastPushError = {
+        atIso: new Date().toISOString(),
+        error: firstErr.error || "PushError",
+        message: firstErr.message || "Push delivery failed",
+      };
+    } else if (pushOutcome.sentCount > 0) {
+      alertStateRef.lastPushError = null;
+    }
   }
 
   return {
@@ -235,6 +300,8 @@ async function dispatchAlertNotifications({
     sentCount: pushOutcome.sentCount,
     errorCount: pushOutcome.errorCount,
     telegramSent,
+    ticketIds: pushOutcome.tickets.map((t) => t.ticketId),
+    errors: pushOutcome.errors,
   };
 }
 

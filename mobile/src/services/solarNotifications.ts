@@ -14,16 +14,18 @@ const STORAGE_KEYS = {
   ALERTS_ENABLED: "solartrack_notifications_enabled_v1",
 };
 
-// Suppress OS popup banner & chime when user already has the app open in foreground;
-// server-driven FCM/Expo push delivers system alerts whenever the app is in background or closed.
+// Show banner & sound in foreground for explicit test alerts;
+// regular background alerts stay quiet while app is open and show OS banner when minimized/closed.
 Notifications.setNotificationHandler({
-  handleNotification: async () => {
-    const isForeground = AppState.currentState === "active";
+  handleNotification: async (notification) => {
+    const type = String(notification?.request?.content?.data?.type || "");
+    const isTest = type === "TEST_PUSH_ALERT" || type === "LOCAL_TEST_ALERT";
+    const show = isTest || AppState.currentState !== "active";
     return {
-      shouldShowAlert: !isForeground,
-      shouldPlaySound: !isForeground,
+      shouldShowAlert: show,
+      shouldPlaySound: show,
       shouldSetBadge: false,
-      shouldShowBanner: !isForeground,
+      shouldShowBanner: show,
       shouldShowList: true,
     };
   },
@@ -250,15 +252,39 @@ export async function syncSolarAlertSchedules(_params?: {
   await Notifications.cancelAllScheduledNotificationsAsync().catch(() => {});
 }
 
+export async function getNotificationDiagnostics(): Promise<{
+  permissionGranted: boolean;
+  isExpoGo: boolean;
+  hasSavedToken: boolean;
+}> {
+  const inExpoGo = isRunningInExpoGo();
+  try {
+    const [perm, tok] = await Promise.all([
+      Notifications.getPermissionsAsync(),
+      AsyncStorage.getItem(STORAGE_KEYS.PUSH_TOKEN),
+    ]);
+    return {
+      permissionGranted: perm.status === "granted",
+      isExpoGo: inExpoGo,
+      hasSavedToken: Boolean(tok && tok.startsWith("ExponentPushToken[")),
+    };
+  } catch {
+    return { permissionGranted: false, isExpoGo: inExpoGo, hasSavedToken: false };
+  }
+}
+
 /**
- * Requests the backend server to dispatch an immediate push notification to verify the full pipeline.
+ * Requests the backend server to dispatch an immediate or delayed push notification to verify the full pipeline.
  */
 export async function sendTestSolarNotification(opts?: {
   lang?: "en" | "hi";
   context?: string;
+  delaySec?: number;
 }): Promise<{
   ok: boolean;
   isExpoGo: boolean;
+  scheduled?: boolean;
+  delaySec?: number;
   serverResult?: TestPushResponse | null;
   error?: string;
 }> {
@@ -273,17 +299,29 @@ export async function sendTestSolarNotification(opts?: {
     deviceLabel: Device.modelName || Device.deviceName || "SolarTrack Mobile",
     lang: opts?.lang === "hi" ? "hi" : "en",
     context: opts?.context || "combined",
+    delaySec: opts?.delaySec,
   });
+
+  if (serverRes?.scheduled && (opts?.delaySec ?? 0) > 0) {
+    return {
+      ok: true,
+      isExpoGo: reg.isExpoGo,
+      scheduled: true,
+      delaySec: serverRes.delaySec ?? opts?.delaySec,
+      serverResult: serverRes,
+    };
+  }
 
   if (serverRes && ((serverRes.sentCount ?? 0) > 0 || serverRes.telegramSent)) {
     return { ok: true, isExpoGo: reg.isExpoGo, serverResult: serverRes };
   }
 
+  const ticketErr = serverRes?.errors?.[0]?.message || serverRes?.errors?.[0]?.error;
   return {
     ok: false,
     isExpoGo: reg.isExpoGo,
     serverResult: serverRes,
-    error: reg.error || serverRes?.error,
+    error: ticketErr || reg.error || serverRes?.error,
   };
 }
 

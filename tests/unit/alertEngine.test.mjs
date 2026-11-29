@@ -677,3 +677,253 @@ test("ExpoPushClient prunes DeviceNotRegistered tokens both immediately and via 
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0].expoPushToken, "ExponentPushToken[live-token]");
 });
+
+test("Night, stale Wi-Fi outage, and grid-cut state=3 never trigger false INVERTER_FAULT; confirmed daytime state=3 does", () => {
+  const settings = defaultSettings();
+  const state = alertStateStore.createEmptyAlertState();
+  const profiles = [{ profileId: "p-fault", plants: [{ stationId: "st-fault", plantName: "Rooftop" }] }];
+
+  // 1. Pre-sunrise 05:56 AM with deviceState: 3 -> must NOT fire INVERTER_FAULT
+  const c1 = makeIstClock(5, 56, "2026-11-29");
+  const preDawnSnap = makeSnapshot({
+    stationId: "st-fault",
+    lastUpdateDate: "2026-11-29 05:55:00",
+    deviceState: 3,
+    liveKw: 0,
+    realTodayKwh: 0,
+    nowMs: c1.nowMs,
+  });
+  const nightRes = alertEngine.evaluateAlertsFromState({
+    profiles,
+    snapshotsByStation: new Map([["st-fault", preDawnSnap]]),
+    settings,
+    state,
+    istClock: c1.istClock,
+    nowMs: c1.nowMs,
+  });
+  assert.deepEqual(nightRes.alertsByProfile, []);
+
+  // 2. Daytime Wi-Fi outage (stale packet 65 min old, deviceState: 3) -> must NOT fire INVERTER_FAULT
+  const c2 = makeIstClock(11, 25, "2026-11-29");
+  const staleSnap = makeSnapshot({
+    stationId: "st-fault",
+    lastUpdateDate: "2026-11-29 10:20:00",
+    deviceState: 3,
+    liveKw: 0,
+    realTodayKwh: 3.2,
+    nowMs: c2.nowMs,
+  });
+  const staleRes = alertEngine.evaluateAlertsFromState({
+    profiles,
+    snapshotsByStation: new Map([["st-fault", staleSnap]]),
+    settings,
+    state,
+    istClock: c2.istClock,
+    nowMs: c2.nowMs,
+  });
+  const staleTypes = staleRes.alertsByProfile.flatMap((g) => g.alerts.map((a) => a.type));
+  assert.ok(!staleTypes.includes("INVERTER_FAULT"));
+
+  // 3. Confirmed fresh daytime state=3 (live packet <= 5 min, no power, no grid cut) for 3 ticks -> fires INVERTER_FAULT
+  const faultTypes = [];
+  for (let i = 0; i < 3; i++) {
+    const min = 10 + i * 5;
+    const c3 = makeIstClock(12, min, "2026-11-29");
+    const freshFaultSnap = makeSnapshot({
+      stationId: "st-fault",
+      lastUpdateDate: `2026-11-29 12:${String(min).padStart(2, "0")}:00`,
+      deviceState: 3,
+      liveKw: 0,
+      realTodayKwh: 3.2,
+      rVolt: 232,
+      nowMs: c3.nowMs,
+    });
+    const r = alertEngine.evaluateAlertsFromState({
+      profiles,
+      snapshotsByStation: new Map([["st-fault", freshFaultSnap]]),
+      settings,
+      state,
+      istClock: c3.istClock,
+      nowMs: c3.nowMs,
+    });
+    if (r.alertsByProfile.length > 0) {
+      faultTypes.push(...r.alertsByProfile.flatMap((g) => g.alerts.map((a) => a.type)));
+    }
+  }
+  assert.ok(faultTypes.includes("INVERTER_FAULT"));
+});
+
+test("Wi-Fi restored and Grid restored notifications fire cleanly after confirmed outages without spam", () => {
+  const settings = defaultSettings();
+  const state = alertStateStore.createEmptyAlertState();
+  const profiles = [{ profileId: "p1", plants: [{ stationId: "st-rec", plantName: "Roof Solar" }] }];
+
+  // 1. Trigger WIFI_OUTAGE across 2 suspect ticks (11:00 -> 11:04 IST)
+  for (const min of [0, 4]) {
+    const tk = makeIstClock(11, min);
+    alertEngine.evaluateAlertsFromState({
+      profiles,
+      snapshotsByStation: new Map([
+        [
+          "st-rec",
+          makeSnapshot({
+            stationId: "st-rec",
+            nowMs: tk.nowMs,
+            deviceState: 1,
+            lastUpdateDate: `${YMD} 10:15:00`,
+            expectedKw: 2.1,
+            liveKw: 0,
+            realTodayKwh: 4.1,
+          }),
+        ],
+      ]),
+      settings,
+      state,
+      istClock: tk.istClock,
+      nowMs: tk.nowMs,
+    });
+  }
+  assert.equal(state.stations["st-rec"].wifiAwaitingRestore, true);
+
+  // Tick at 11:46: First healthy reading -> waits for 2-tick hysteresis
+  const rTick1 = makeIstClock(11, 46);
+  const resW1 = alertEngine.evaluateAlertsFromState({
+    profiles,
+    snapshotsByStation: new Map([
+      [
+        "st-rec",
+        makeSnapshot({
+          stationId: "st-rec",
+          nowMs: rTick1.nowMs,
+          deviceState: 1,
+          lastUpdateDate: `${YMD} 11:45:00`,
+          expectedKw: 2.2,
+          liveKw: 1.95,
+          realTodayKwh: 5.8,
+        }),
+      ],
+    ]),
+    settings,
+    state,
+    istClock: rTick1.istClock,
+    nowMs: rTick1.nowMs,
+  });
+  assert.equal(resW1.alertsByProfile.length, 0);
+
+  // Tick at 11:50: Second healthy reading -> emits WIFI_RESTORED once with duration & synced kWh
+  const rTick2 = makeIstClock(11, 50);
+  const resW2 = alertEngine.evaluateAlertsFromState({
+    profiles,
+    snapshotsByStation: new Map([
+      [
+        "st-rec",
+        makeSnapshot({
+          stationId: "st-rec",
+          nowMs: rTick2.nowMs,
+          deviceState: 1,
+          lastUpdateDate: `${YMD} 11:49:00`,
+          expectedKw: 2.2,
+          liveKw: 2.05,
+          realTodayKwh: 6.2,
+        }),
+      ],
+    ]),
+    settings,
+    state,
+    istClock: rTick2.istClock,
+    nowMs: rTick2.nowMs,
+  });
+  const wifiAlert = resW2.alertsByProfile[0]?.alerts?.[0];
+  assert.equal(wifiAlert?.type, "WIFI_RESTORED");
+  assert.match(wifiAlert?.copyEn.body || "", /46 min/);
+  assert.match(wifiAlert?.copyEn.body || "", /6\.20 kWh synced/);
+  assert.equal(state.stations["st-rec"].wifiAwaitingRestore, false);
+
+  // Next healthy tick (11:55): zero duplicate WIFI_RESTORED
+  const rTick3 = makeIstClock(11, 55);
+  const resW3 = alertEngine.evaluateAlertsFromState({
+    profiles,
+    snapshotsByStation: new Map([
+      [
+        "st-rec",
+        makeSnapshot({
+          stationId: "st-rec",
+          nowMs: rTick3.nowMs,
+          deviceState: 1,
+          lastUpdateDate: `${YMD} 11:54:00`,
+          expectedKw: 2.2,
+          liveKw: 2.1,
+          realTodayKwh: 6.5,
+        }),
+      ],
+    ]),
+    settings,
+    state,
+    istClock: rTick3.istClock,
+    nowMs: rTick3.nowMs,
+  });
+  assert.equal(resW3.alertsByProfile.length, 0);
+
+  // 2. Trigger GRID_ABNORMALITY then restore grid power
+  for (const min of [10, 15]) {
+    const gk = makeIstClock(13, min);
+    alertEngine.evaluateAlertsFromState({
+      profiles,
+      snapshotsByStation: new Map([
+        [
+          "st-rec",
+          makeSnapshot({
+            stationId: "st-rec",
+            nowMs: gk.nowMs,
+            deviceState: 1,
+            lastUpdateDate: `${YMD} 13:${min}:00`,
+            expectedKw: 2.3,
+            rVolt: 145,
+            liveKw: 0,
+            realTodayKwh: 8.1,
+          }),
+        ],
+      ]),
+      settings,
+      state,
+      istClock: gk.istClock,
+      nowMs: gk.nowMs,
+    });
+  }
+  assert.equal(state.stations["st-rec"].gridActive, true);
+
+  let gridRestoredAlert = null;
+  for (const min of [30, 35, 40]) {
+    const rk = makeIstClock(13, min);
+    const out = alertEngine.evaluateAlertsFromState({
+      profiles,
+      snapshotsByStation: new Map([
+        [
+          "st-rec",
+          makeSnapshot({
+            stationId: "st-rec",
+            nowMs: rk.nowMs,
+            deviceState: 1,
+            lastUpdateDate: `${YMD} 13:${min}:00`,
+            expectedKw: 2.3,
+            rVolt: 234,
+            liveKw: 1.88,
+            realTodayKwh: 8.5,
+          }),
+        ],
+      ]),
+      settings,
+      state,
+      istClock: rk.istClock,
+      nowMs: rk.nowMs,
+    });
+    const hit = (out.alertsByProfile[0]?.alerts || []).find((a) => a.type === "GRID_RESTORED");
+    if (hit) {
+      assert.equal(gridRestoredAlert, null, "GRID_RESTORED must fire only once");
+      gridRestoredAlert = hit;
+    }
+  }
+  assert.ok(gridRestoredAlert, "Expected GRID_RESTORED notification");
+  assert.match(gridRestoredAlert.copyEn.body, /234V/);
+  assert.match(gridRestoredAlert.copyEn.body, /1\.88 kW/);
+});

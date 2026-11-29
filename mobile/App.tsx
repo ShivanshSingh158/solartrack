@@ -1,12 +1,30 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, startTransition } from "react";
-import { Animated, BackHandler, Easing, StyleSheet, View } from "react-native";
+import { Alert, Animated, BackHandler, Easing, Pressable, StyleSheet, Text as RNText, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
 import * as SystemUI from "expo-system-ui";
+import * as Updates from "expo-updates";
+import { useFonts } from "expo-font";
+import {
+  PlusJakartaSans_400Regular,
+  PlusJakartaSans_500Medium,
+  PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold,
+  PlusJakartaSans_800ExtraBold,
+} from "@expo-google-fonts/plus-jakarta-sans";
+import {
+  NotoSansDevanagari_400Regular,
+  NotoSansDevanagari_500Medium,
+  NotoSansDevanagari_600SemiBold,
+  NotoSansDevanagari_700Bold,
+} from "@expo-google-fonts/noto-sans-devanagari";
 import { Sun, TrendingUp, Activity, IndianRupee, Settings } from "lucide-react-native";
 import "./src/services/backgroundSolarTask";
-import { registerDeferredOtaSync } from "./src/services/otaUpdateService";
+import {
+  registerDeferredOtaSync,
+  subscribePendingOtaUpdate,
+} from "./src/services/otaUpdateService";
 import {
   ensureSolarNotificationChannels,
   subscribeNotificationTapDeepLink,
@@ -24,7 +42,7 @@ import { DiagnosticsScreen } from "./src/screens/DiagnosticsScreen";
 import { SavingsScreen } from "./src/screens/SavingsScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { AtmosphericBackground } from "./src/components/AtmosphericBackground";
-import { enableAndroidLayoutAnimations } from "./src/components/AppleMotion";
+import { enableAndroidLayoutAnimations, TAB_SWITCH_SPRING_CONFIG } from "./src/components/AppleMotion";
 import { ContextSwitcherModal } from "./src/components/ContextSwitcherModal";
 import { LinkAccountModal } from "./src/components/LinkAccountModal";
 import { FloatingPillTabBar, TabId, TabItemDef } from "./src/components/FloatingPillTabBar";
@@ -45,72 +63,103 @@ const TAB_ICONS: Array<{ id: TabId; Icon: TabItemDef["Icon"] }> = [
 
 const STAGGERED_BG_TABS: TabId[] = ["history", "savings", "diagnostics", "settings"];
 
+const TAB_ORDER: Record<TabId, number> = {
+  cockpit: 0,
+  history: 1,
+  diagnostics: 2,
+  savings: 3,
+  settings: 4,
+};
+
 const TabSceneContainer: React.FC<{
   active: boolean;
+  outgoing: boolean;
+  dir: 1 | -1;
   mounted: boolean;
+  switchAnim: Animated.Value;
   children: React.ReactNode;
-}> = React.memo(({ active, mounted, children }) => {
-  const fadeAnim = useRef(new Animated.Value(active ? 1 : 0.25)).current;
-  const liftAnim = useRef(new Animated.Value(0)).current;
-  const prevActiveRef = useRef<boolean>(active);
-
-  useEffect(() => {
-    if (active && !prevActiveRef.current) {
-      fadeAnim.setValue(0.25);
-      liftAnim.setValue(6);
-      Animated.parallel([
-        Animated.timing(fadeAnim, {
-          toValue: 1,
-          duration: 145,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.spring(liftAnim, {
-          toValue: 0,
-          stiffness: 400,
-          damping: 32,
-          useNativeDriver: true,
-        }),
-      ]).start();
-    } else if (!active && prevActiveRef.current) {
-      fadeAnim.setValue(0.25);
+}> = React.memo(({ active, outgoing, dir, mounted, switchAnim, children }) => {
+  const animatedSceneStyle = useMemo(() => {
+    if (active) {
+      return [
+        styles.tabScreen,
+        styles.tabScreenActive,
+        {
+          opacity: switchAnim.interpolate({
+            inputRange: [0, 0.35, 1],
+            outputRange: [0.4, 0.94, 1],
+          }),
+          transform: [
+            {
+              translateX: switchAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [20 * dir, 0],
+              }),
+            },
+          ],
+        },
+      ];
     }
-    prevActiveRef.current = active;
-  }, [active, fadeAnim, liftAnim]);
+    if (outgoing) {
+      return [
+        styles.tabScreen,
+        styles.tabScreenOutgoing,
+        {
+          opacity: switchAnim.interpolate({
+            inputRange: [0, 0.65, 1],
+            outputRange: [1, 0.25, 0],
+          }),
+          transform: [
+            {
+              translateX: switchAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0, -14 * dir],
+              }),
+            },
+          ],
+        },
+      ];
+    }
+    return [styles.tabScreen, styles.tabScreenInactive];
+  }, [active, outgoing, dir, switchAnim]);
 
   if (!mounted && !active) return null;
 
   return (
     <TabActiveContext.Provider value={active}>
-      <View
+      <Animated.View
         collapsable={false}
-        style={[
-          styles.tabScreen,
-          active ? styles.tabScreenActive : styles.tabScreenInactive,
-        ]}
+        renderToHardwareTextureAndroid={outgoing}
+        shouldRasterizeIOS={outgoing}
+        style={animatedSceneStyle}
         pointerEvents={active ? "auto" : "none"}
+        accessibilityElementsHidden={!active}
         importantForAccessibility={active ? "auto" : "no-hide-descendants"}
       >
-        <Animated.View
-          collapsable={false}
-          style={{
-            flex: 1,
-            opacity: fadeAnim,
-            transform: [{ translateY: liftAnim }],
-          }}
-        >
-          {children}
-        </Animated.View>
-      </View>
+        {children}
+      </Animated.View>
     </TabActiveContext.Provider>
   );
 });
 
 const MainShell: React.FC = React.memo(() => {
-  const { user, activeContext, setActiveContext, updateUserProfile, atmosphereMode, dispatchBackPress } =
+  const { user, activeContext, setActiveContext, updateUserProfile, atmosphereMode, isForeground, dispatchBackPress } =
     useSolarApp();
   const { lang, copy } = useAppLanguage();
-  const [activeTab, setActiveTab] = useState<TabId>("cockpit");
+  const [navState, setNavState] = useState<{
+    active: TabId;
+    prev: TabId | null;
+    dir: 1 | -1;
+  }>({
+    active: "cockpit",
+    prev: null,
+    dir: 1,
+  });
+  const activeTab = navState.active;
+  const navStateRef = useRef(navState);
+  navStateRef.current = navState;
+  const switchAnim = useRef(new Animated.Value(1)).current;
+  const switchCompositeRef = useRef<Animated.CompositeAnimation | null>(null);
   const [mountedTabs, setMountedTabs] = useState<Record<TabId, boolean>>({
     cockpit: true,
     history: false,
@@ -150,10 +199,47 @@ const MainShell: React.FC = React.memo(() => {
     [copy]
   );
 
-  const handleSelectTab = useCallback((tab: TabId) => {
-    setMountedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
-    setActiveTab(tab);
-  }, []);
+  const handleSelectTab = useCallback(
+    (nextTab: TabId) => {
+      const curr = navStateRef.current;
+      if (nextTab === curr.active) return;
+      setMountedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
+      const dir: 1 | -1 = TAB_ORDER[nextTab] >= TAB_ORDER[curr.active] ? 1 : -1;
+      if (switchCompositeRef.current) {
+        switchCompositeRef.current.stop();
+        switchCompositeRef.current = null;
+      }
+      // Reset synchronously before commit so frame 0 of the incoming scene starts offset without flashing
+      switchAnim.setValue(0);
+      setNavState({ active: nextTab, prev: curr.active, dir });
+    },
+    [switchAnim]
+  );
+
+  useEffect(() => {
+    if (!navState.prev) return;
+    const composite = Animated.spring(switchAnim, {
+      toValue: 1,
+      ...TAB_SWITCH_SPRING_CONFIG,
+    });
+    switchCompositeRef.current = composite;
+    composite.start(({ finished }) => {
+      if (switchCompositeRef.current === composite) {
+        switchCompositeRef.current = null;
+      }
+      if (finished) {
+        setNavState((s) =>
+          s.prev === navState.prev && s.active === navState.active ? { ...s, prev: null } : s
+        );
+      }
+    });
+    return () => {
+      composite.stop();
+      if (switchCompositeRef.current === composite) {
+        switchCompositeRef.current = null;
+      }
+    };
+  }, [navState.active, navState.prev, switchAnim]);
 
   useEffect(() => {
     syncPushDeviceWithServer({
@@ -223,28 +309,88 @@ const MainShell: React.FC = React.memo(() => {
 
   const palette = getAtmospherePalette(atmosphereMode);
 
+  useEffect(() => {
+    SystemUI.setBackgroundColorAsync(
+      palette.isDark ? "#070B14" : palette.canvasGradient[0]
+    ).catch(() => {});
+  }, [palette.isDark, palette.canvasGradient]);
+
+  useEffect(() => {
+    let promptShown = false;
+    return subscribePendingOtaUpdate(() => {
+      if (promptShown) return;
+      promptShown = true;
+      const isHi = lang === "hi";
+      Alert.alert(
+        isHi ? "नया अपडेट तैयार है" : "Update Downloaded",
+        isHi
+          ? "SolarTrack का नया वर्जन डाउनलोड हो गया है। अभी लागू करने के लिए रीस्टार्ट करें?"
+          : "A new update was downloaded in the background. Restart SolarTrack to apply it?",
+        [
+          { text: isHi ? "बाद में" : "Later", style: "cancel" },
+          {
+            text: isHi ? "रीस्टार्ट करें" : "Restart Now",
+            onPress: () => {
+              Updates.reloadAsync().catch(() => {});
+            },
+          },
+        ]
+      );
+    });
+  }, [lang]);
+
   return (
     <View style={[styles.root, { backgroundColor: palette.canvasGradient[0] }]}>
-      <ExpoStatusBar style="dark" />
-      <AtmosphericBackground mode={atmosphereMode}>
+      <ExpoStatusBar style={palette.isDark ? "light" : "dark"} />
+      <AtmosphericBackground mode={atmosphereMode} isForeground={isForeground}>
         <View style={styles.screenArea}>
-          <TabSceneContainer active={activeTab === "cockpit"} mounted={mountedTabs.cockpit}>
+          <TabSceneContainer
+            active={activeTab === "cockpit"}
+            outgoing={navState.prev === "cockpit"}
+            dir={activeTab === "cockpit" || navState.prev === "cockpit" ? navState.dir : 1}
+            mounted={mountedTabs.cockpit}
+            switchAnim={switchAnim}
+          >
             {cockpitScene}
           </TabSceneContainer>
 
-          <TabSceneContainer active={activeTab === "history"} mounted={mountedTabs.history}>
+          <TabSceneContainer
+            active={activeTab === "history"}
+            outgoing={navState.prev === "history"}
+            dir={activeTab === "history" || navState.prev === "history" ? navState.dir : 1}
+            mounted={mountedTabs.history}
+            switchAnim={switchAnim}
+          >
             {historyScene}
           </TabSceneContainer>
 
-          <TabSceneContainer active={activeTab === "diagnostics"} mounted={mountedTabs.diagnostics}>
+          <TabSceneContainer
+            active={activeTab === "diagnostics"}
+            outgoing={navState.prev === "diagnostics"}
+            dir={activeTab === "diagnostics" || navState.prev === "diagnostics" ? navState.dir : 1}
+            mounted={mountedTabs.diagnostics}
+            switchAnim={switchAnim}
+          >
             {diagnosticsScene}
           </TabSceneContainer>
 
-          <TabSceneContainer active={activeTab === "savings"} mounted={mountedTabs.savings}>
+          <TabSceneContainer
+            active={activeTab === "savings"}
+            outgoing={navState.prev === "savings"}
+            dir={activeTab === "savings" || navState.prev === "savings" ? navState.dir : 1}
+            mounted={mountedTabs.savings}
+            switchAnim={switchAnim}
+          >
             {savingsScene}
           </TabSceneContainer>
 
-          <TabSceneContainer active={activeTab === "settings"} mounted={mountedTabs.settings}>
+          <TabSceneContainer
+            active={activeTab === "settings"}
+            outgoing={navState.prev === "settings"}
+            dir={activeTab === "settings" || navState.prev === "settings" ? navState.dir : 1}
+            mounted={mountedTabs.settings}
+            switchAnim={switchAnim}
+          >
             {settingsScene}
           </TabSceneContainer>
         </View>
@@ -261,6 +407,8 @@ const MainShell: React.FC = React.memo(() => {
         visible={switcherOpen}
         plants={user.plants || []}
         activeContext={activeContext}
+        isDark={palette.isDark}
+        palette={palette}
         onSelect={setActiveContext}
         onAddAccount={handleOpenLink}
         onClose={handleCloseSwitcher}
@@ -268,6 +416,8 @@ const MainShell: React.FC = React.memo(() => {
 
       <LinkAccountModal
         visible={linkOpen}
+        isDark={palette.isDark}
+        palette={palette}
         onClose={handleCloseLink}
         onLinked={updateUserProfile}
       />
@@ -275,9 +425,87 @@ const MainShell: React.FC = React.memo(() => {
   );
 });
 
+interface ErrorBoundaryState {
+  hasError: boolean;
+  errorMsg: string;
+}
+
+class SolarErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  state: ErrorBoundaryState = { hasError: false, errorMsg: "" };
+
+  static getDerivedStateFromError(err: Error): ErrorBoundaryState {
+    return { hasError: true, errorMsg: err?.message || "Unexpected render error" };
+  }
+
+  handleReload = async () => {
+    try {
+      if (Updates.isEnabled) {
+        await Updates.reloadAsync();
+        return;
+      }
+    } catch {}
+    this.setState({ hasError: false, errorMsg: "" });
+  };
+
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <View style={styles.errorContainer}>
+        <RNText style={styles.errorTitle}>SolarTrack</RNText>
+        <RNText style={styles.errorSub}>
+          Something hit an unexpected snag. Tap below to reload safely without losing your saved login.
+        </RNText>
+        {this.state.errorMsg ? (
+          <RNText style={styles.errorDetail} numberOfLines={3}>
+            {this.state.errorMsg}
+          </RNText>
+        ) : null}
+        <Pressable onPress={this.handleReload} style={styles.errorBtn}>
+          <RNText style={styles.errorBtnText}>Reload SolarTrack</RNText>
+        </Pressable>
+      </View>
+    );
+  }
+}
+
 export default function App() {
+  const [fontsLoaded, fontError] = useFonts({
+    PlusJakartaSans_400Regular,
+    PlusJakartaSans_500Medium,
+    PlusJakartaSans_600SemiBold,
+    PlusJakartaSans_700Bold,
+    PlusJakartaSans_800ExtraBold,
+    NotoSansDevanagari_400Regular,
+    NotoSansDevanagari_500Medium,
+    NotoSansDevanagari_600SemiBold,
+    NotoSansDevanagari_700Bold,
+  });
+  const [fontTimedOut, setFontTimedOut] = useState(false);
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<UserProfile | null>(null);
+  const bootFade = useRef(new Animated.Value(0)).current;
+
+  const fontsReady = fontsLoaded || Boolean(fontError) || fontTimedOut;
+
+  useEffect(() => {
+    const t = setTimeout(() => setFontTimedOut(true), 1600);
+    return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    if (!loading && fontsReady) {
+      SplashScreen.hideAsync().catch(() => {});
+      Animated.timing(bootFade, {
+        toValue: 1,
+        duration: 240,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [loading, fontsReady, bootFade]);
 
   useEffect(() => {
     const cleanupOta = registerDeferredOtaSync();
@@ -291,7 +519,6 @@ export default function App() {
         await solarClient.preloadSwrCache();
         setUser(savedUser);
         setLoading(false);
-        SplashScreen.hideAsync().catch(() => {});
 
         // Non-blocking background verification & auto-heal (never blanks screen when offline/slow)
         const status = await solarClient.getStatus();
@@ -309,7 +536,6 @@ export default function App() {
         return;
       }
       setLoading(false);
-      SplashScreen.hideAsync().catch(() => {});
     })();
 
     return cleanupOta;
@@ -324,7 +550,7 @@ export default function App() {
     setUser(null);
   }, []);
 
-  if (loading) {
+  if (loading || !fontsReady) {
     return (
       <SafeAreaProvider>
         <View style={[styles.bootScreen, { backgroundColor: "#F6F6F3" }]} />
@@ -334,18 +560,22 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <LanguageProvider>
-        {!user ? (
-          <View style={[styles.root, { backgroundColor: "#F6F6F3" }]}>
-            <ExpoStatusBar style="dark" />
-            <LoginScreen onLoginSuccess={handleLoginSuccess} />
-          </View>
-        ) : (
-          <SolarAppProvider initialUser={user} onLogoutComplete={handleLogoutComplete}>
-            <MainShell />
-          </SolarAppProvider>
-        )}
-      </LanguageProvider>
+      <SolarErrorBoundary>
+        <LanguageProvider>
+          <Animated.View style={[styles.root, { opacity: bootFade }]}>
+            {!user ? (
+              <View style={[styles.root, { backgroundColor: "#F6F6F3" }]}>
+                <ExpoStatusBar style="dark" />
+                <LoginScreen onLoginSuccess={handleLoginSuccess} />
+              </View>
+            ) : (
+              <SolarAppProvider initialUser={user} onLogoutComplete={handleLogoutComplete}>
+                <MainShell />
+              </SolarAppProvider>
+            )}
+          </Animated.View>
+        </LanguageProvider>
+      </SolarErrorBoundary>
     </SafeAreaProvider>
   );
 }
@@ -356,6 +586,43 @@ const styles = StyleSheet.create({
   },
   bootScreen: {
     flex: 1,
+  },
+  errorContainer: {
+    flex: 1,
+    backgroundColor: "#FAF9F4",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 28,
+  },
+  errorTitle: {
+    fontSize: 22,
+    fontWeight: "800",
+    color: "#0F172A",
+    marginBottom: 8,
+  },
+  errorSub: {
+    fontSize: 14,
+    color: "#475569",
+    textAlign: "center",
+    lineHeight: 20,
+    marginBottom: 12,
+  },
+  errorDetail: {
+    fontSize: 12,
+    color: "#DC2626",
+    textAlign: "center",
+    marginBottom: 18,
+  },
+  errorBtn: {
+    backgroundColor: "#0F172A",
+    paddingHorizontal: 22,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  errorBtnText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "700",
   },
   screenArea: {
     flex: 1,
@@ -370,11 +637,14 @@ const styles = StyleSheet.create({
     left: 0,
   },
   tabScreenActive: {
-    display: "flex",
+    opacity: 1,
     zIndex: 2,
   },
+  tabScreenOutgoing: {
+    zIndex: 1,
+  },
   tabScreenInactive: {
-    display: "none",
+    opacity: 0,
     zIndex: 0,
   },
 });

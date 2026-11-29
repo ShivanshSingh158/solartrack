@@ -25,6 +25,18 @@ function formatKwh(kwh) {
   return n >= 100 ? n.toFixed(1) : n.toFixed(2);
 }
 
+function formatOutageDuration(ms, isHi = false) {
+  const mins = Math.max(1, Math.round((Number(ms) || 0) / 60000));
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  if (isHi) {
+    if (hrs >= 1) return rem > 0 ? `${hrs} घंटे ${rem} मि` : `${hrs} घंटे`;
+    return `${mins} मिनट`;
+  }
+  if (hrs >= 1) return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+  return `${mins} min`;
+}
+
 /**
  * Resolve dongle upload freshness deterministically against `nowMs` and `istClock`.
  */
@@ -134,10 +146,11 @@ function evaluateStationAnomalies({
   const nowMin = istClock.minutesSinceMidnight;
 
   // Midnight reset for daily streak flags
-  if (nowMin < 240 && st.wifiOutageYmd && st.wifiOutageYmd !== istYmd && st.wifiState === "ALERTED") {
+  if (nowMin < 240 && st.wifiOutageYmd && st.wifiOutageYmd !== istYmd && (st.wifiState === "ALERTED" || st.wifiAwaitingRestore)) {
     st.wifiState = "ONLINE";
     st.wifiSuspectSinceMs = 0;
     st.wifiHealthyStreak = 0;
+    st.wifiAwaitingRestore = false;
   }
 
   const sunriseMin = parseClockMins(snap?.weather?.todayForecast?.sunrise, 384);
@@ -221,36 +234,25 @@ function evaluateStationAnomalies({
   }
   st.authFailStreak = 0;
 
-  // 2. Hardware Operating Faults (deviceState === 3 or active non-grid alarm)
-  for (const a of alarmsList) {
-    if (!a || a.isGridDrop || !a.isRecent) continue;
-    const alarmKey = `${stationId}:${a.code ?? 0}:${a.time || ""}`;
-    if (st.seenAlarmKeys.includes(alarmKey)) continue;
-    st.seenAlarmKeys.push(alarmKey);
-    if (st.seenAlarmKeys.length > 40) st.seenAlarmKeys = st.seenAlarmKeys.slice(-40);
-    st.lastFaultAlertAtMs = nowMs;
-    alerts.push({
-      type: "INVERTER_FAULT",
-      severity: "critical",
-      channelId: "solar-hardware",
-      priority: "high",
-      screen: "diagnostics",
-      stationId,
-      ymd: istYmd,
-      copyEn: {
-        title: `Inverter Alert — ${plantName}`,
-        body: `${a.content || `Hardware Code ${a.code}`} (${a.time || istClock.clockLabel}). Check isolator & System Check.`,
-      },
-      copyHi: {
-        title: `इन्वर्टर अलर्ट — ${plantName}`,
-        body: `${a.content || `कोड ${a.code}`} (${a.time || istClock.clockLabel})। सिस्टम जांच में देखें।`,
-      },
-    });
-  }
+  // 2. Determine daytime & grid cut truth BEFORE evaluating hardware faults (prevents night/offline/grid-cut false faults)
+  const isNightWindow = nowMin < sunriseMin + 10 || nowMin > sunsetMin + 15;
+  const isDaytimeGridWindow = nowMin >= sunriseMin + 15 && nowMin <= sunsetMin + 15;
+  const rawGridDrop =
+    isDaytimeGridWindow &&
+    isElecFresh &&
+    rVolt !== null &&
+    ((rVolt > 0 && rVolt < 180) || (rVolt === 0 && deviceState !== 0 && expectedKw >= 0.3)) &&
+    liveKw <= 0.02;
+  const isGridCutNow = Boolean(activeGridDrop) || rawGridDrop;
 
-  if (deviceState === 3) {
-    st.faultStreak += 1;
-    if (st.faultStreak >= 2 && nowMs - st.lastFaultAlertAtMs > 60 * 60 * 1000) {
+  // Hardware Operating Faults (official Waaree alarms OR sustained fresh daytime State 3)
+  if (settings.alertVoltageSpike !== false) {
+    for (const a of alarmsList) {
+      if (!a || a.isGridDrop || !a.isRecent) continue;
+      const alarmKey = `${stationId}:${a.code ?? 0}:${a.time || ""}`;
+      if (st.seenAlarmKeys.includes(alarmKey)) continue;
+      st.seenAlarmKeys.push(alarmKey);
+      if (st.seenAlarmKeys.length > 40) st.seenAlarmKeys = st.seenAlarmKeys.slice(-40);
       st.lastFaultAlertAtMs = nowMs;
       alerts.push({
         type: "INVERTER_FAULT",
@@ -261,29 +263,55 @@ function evaluateStationAnomalies({
         stationId,
         ymd: istYmd,
         copyEn: {
-          title: `Inverter Fault Detected (${plantName})`,
-          body: "Inverter reported a hardware fault state. Check AC/DC switches and System Check.",
+          title: `Waaree Fault (${plantName})`,
+          body: `${a.content || `Code ${a.code}`}${a.time ? ` · ${a.time}` : ""}`,
         },
         copyHi: {
-          title: `इन्वर्टर में खराबी (${plantName})`,
-          body: "इन्वर्टर ने फॉल्ट स्टेट दिखाया है। AC/DC स्विच और सिस्टम जांच देखें।",
+          title: `इन्वर्टर फॉल्ट (${plantName})`,
+          body: `${a.content || `कोड ${a.code}`}${a.time ? ` · ${a.time}` : ""}`,
         },
       });
+    }
+
+    const canTrustDeviceStateFault =
+      !isNightWindow &&
+      !upstreamNetworkError &&
+      !isGridCutNow &&
+      freshness.isFromToday &&
+      freshness.diffMinutes !== null &&
+      freshness.diffMinutes <= 20 &&
+      liveKw <= 0.05;
+
+    if (deviceState === 3 && canTrustDeviceStateFault) {
+      st.faultStreak += 1;
+      if (st.faultStreak >= 3 && nowMs - st.lastFaultAlertAtMs > 60 * 60 * 1000) {
+        st.lastFaultAlertAtMs = nowMs;
+        alerts.push({
+          type: "INVERTER_FAULT",
+          severity: "critical",
+          channelId: "solar-hardware",
+          priority: "high",
+          screen: "diagnostics",
+          stationId,
+          ymd: istYmd,
+          copyEn: {
+            title: `Hardware Fault (${plantName})`,
+            body: "Inverter reported hardware fault state while online.",
+          },
+          copyHi: {
+            title: `इन्वर्टर में खराबी (${plantName})`,
+            body: "ऑनलाइन रहते समय इन्वर्टर ने हार्डवेयर फॉल्ट दिखाया है।",
+          },
+        });
+      }
+    } else {
+      st.faultStreak = 0;
     }
   } else {
     st.faultStreak = 0;
   }
 
   // 3. Grid Outage & Electrical / Thermal Abnormalities
-  const isDaytimeGridWindow = nowMin >= sunriseMin + 15 && nowMin <= sunsetMin + 15;
-  const rawGridDrop =
-    isDaytimeGridWindow &&
-    isElecFresh &&
-    rVolt !== null &&
-    ((rVolt > 0 && rVolt < 180) || (rVolt === 0 && deviceState !== 0 && expectedKw >= 0.3)) &&
-    liveKw <= 0.02;
-  const isGridCutNow = Boolean(activeGridDrop) || rawGridDrop;
-
   if (settings.alertVoltageSpike !== false) {
     if (activeGridDrop) {
       const gridKey = `${stationId}:grid:${activeGridDrop.code || 3009}:${activeGridDrop.time || ""}`;
@@ -302,12 +330,12 @@ function evaluateStationAnomalies({
           stationId,
           ymd: istYmd,
           copyEn: {
-            title: `Power Cut / Grid Outage (${plantName})`,
-            body: `Utility grid power is off (Code ${activeGridDrop.code || 3009}). Solar paused safely for anti-islanding.`,
+            title: `Grid Outage (${plantName})`,
+            body: `${activeGridDrop.content || `Grid power off (Code ${activeGridDrop.code || 3009})`}`,
           },
           copyHi: {
-            title: `बिजली कट / ग्रिड बंद (${plantName})`,
-            body: `मेन बिजली गुल है (कोड ${activeGridDrop.code || 3009})। सोलर मशीन सुरक्षित रूप से रुकी है।`,
+            title: `ग्रिड बंद (${plantName})`,
+            body: `मेन बिजली बंद है (कोड ${activeGridDrop.code || 3009})।`,
           },
         });
       }
@@ -330,22 +358,56 @@ function evaluateStationAnomalies({
           stationId,
           ymd: istYmd,
           copyEn: {
-            title: `Grid Power Cut (${plantName})`,
-            body: `Main grid voltage dropped (${Math.round(rVolt || 0)}V). Inverter paused safely until power stabilizes.`,
+            title: `Grid Outage (${plantName})`,
+            body: `Grid voltage dropped to ${Math.round(rVolt || 0)}V.`,
           },
           copyHi: {
             title: `मेन बिजली गुल (${plantName})`,
-            body: `ग्रिड वोल्टेज कम है (${Math.round(rVolt || 0)}V)। बिजली आने पर मशीन अपने आप चालू होगी।`,
+            body: `ग्रिड वोल्टेज कम है (${Math.round(rVolt || 0)}V)।`,
           },
         });
       }
     } else {
       st.gridStreak = 0;
-      if (rVolt === null || rVolt >= 185) {
+      const gridVoltageHealthy = rVolt === null ? !isGridCutNow : rVolt >= 185 && rVolt <= 265;
+      const loggerFreshForGrid = freshness.isFromToday && freshness.diffMinutes <= 20 && deviceState !== 0;
+      if (gridVoltageHealthy) {
         st.gridHealthyStreak += 1;
-        if (st.gridHealthyStreak >= 2) {
+        if (st.gridHealthyStreak >= 2 && st.gridActive) {
           st.gridActive = false;
+          if (
+            isDaytimeGridWindow &&
+            loggerFreshForGrid &&
+            !upstreamNetworkError &&
+            nowMs - (st.lastGridRestoredAtMs || 0) > 30 * 60 * 1000
+          ) {
+            st.lastGridRestoredAtMs = nowMs;
+            const voltLabel = rVolt != null ? `${Math.round(rVolt)}V` : null;
+            const genSuffixEn =
+              liveKw > 0.05 ? ` · Generating ${liveKw.toFixed(2)} kW` : " · Inverter restarting";
+            const genSuffixHi =
+              liveKw > 0.05 ? ` · ${liveKw.toFixed(2)} kW बन रही है` : " · इन्वर्टर चालू हो रहा है";
+            alerts.push({
+              type: "GRID_RESTORED",
+              severity: "info",
+              channelId: "solar-alerts",
+              priority: "default",
+              screen: "diagnostics",
+              stationId,
+              ymd: istYmd,
+              copyEn: {
+                title: `Grid Power Restored (${plantName})`,
+                body: `Main supply is back${voltLabel ? ` (${voltLabel})` : ""}${genSuffixEn}.`,
+              },
+              copyHi: {
+                title: `मेन बिजली वापस आ गई (${plantName})`,
+                body: `ग्रिड सप्लाई चालू है${voltLabel ? ` (${voltLabel})` : ""}${genSuffixHi}।`,
+              },
+            });
+          }
         }
+      } else {
+        st.gridHealthyStreak = 0;
       }
     }
 
@@ -439,6 +501,47 @@ function evaluateStationAnomalies({
     (freshness.diffMinutes >= delayMin || deviceState === 0 || !freshness.isFromToday);
 
   if (settings.alertOfflineDelay !== false) {
+    const isLoggerFreshNow =
+      freshness.isFromToday &&
+      !freshness.isOffline &&
+      freshness.diffMinutes < Math.min(15, delayMin) &&
+      deviceState !== 0;
+
+    const pushWifiRestoredAlert = () => {
+      st.wifiAwaitingRestore = false;
+      st.lastWifiRestoredAtMs = nowMs;
+      const outageStartMs =
+        st.wifiAlertedAtMs && st.wifiAlertedAtMs > 0 && st.wifiOutageYmd === istYmd
+          ? st.wifiAlertedAtMs
+          : 0;
+      const outageDurEn = outageStartMs
+        ? ` after ${formatOutageDuration(nowMs - outageStartMs, false)}`
+        : "";
+      const outageDurHi = outageStartMs
+        ? `${formatOutageDuration(nowMs - outageStartMs, true)} बाद `
+        : "";
+      const liveEn = liveKw > 0.05 ? `Live ${liveKw.toFixed(2)} kW · ` : "";
+      const liveHi = liveKw > 0.05 ? `अभी ${liveKw.toFixed(2)} kW चालू · ` : "";
+
+      alerts.push({
+        type: "WIFI_RESTORED",
+        severity: "info",
+        channelId: "solar-alerts",
+        priority: "default",
+        screen: "diagnostics",
+        stationId,
+        ymd: istYmd,
+        copyEn: {
+          title: `Wi-Fi Back Online (${plantName})`,
+          body: `Logger reconnected${outageDurEn}. ${liveEn}${formatKwh(realTodayKwh)} kWh synced today.`,
+        },
+        copyHi: {
+          title: `सोलर Wi-Fi वापस चालू (${plantName})`,
+          body: `${outageDurHi}लॉगर जुड़ गया। ${liveHi}आज ${formatKwh(realTodayKwh)} kWh सिंक हुआ।`,
+        },
+      });
+    };
+
     if (isWifiStaleNow) {
       st.wifiHealthyStreak = 0;
       if (st.wifiState === "ONLINE") {
@@ -448,6 +551,7 @@ function evaluateStationAnomalies({
         st.wifiState = "ALERTED";
         st.wifiAlertedAtMs = nowMs;
         st.wifiOutageYmd = istYmd;
+        st.wifiAwaitingRestore = true;
         alerts.push({
           type: "WIFI_OUTAGE",
           severity: "warning",
@@ -457,31 +561,43 @@ function evaluateStationAnomalies({
           stationId,
           ymd: istYmd,
           copyEn: {
-            title: `Solar Wi-Fi Logger Offline (${plantName})`,
-            body: `No inverter updates for ${freshness.diffMinutes >= 1440 ? "over 1 day" : `${freshness.diffMinutes} min`} during sunlight. Panels still generate locally — check home Wi-Fi box.`,
+            title: `Wi-Fi / Logger Offline (${plantName})`,
+            body: `No Waaree updates for ${freshness.diffMinutes >= 1440 ? "over 1 day" : `${freshness.diffMinutes} min`} during sunlight.`,
           },
           copyHi: {
             title: `सोलर वाई-फाई ऑफलाइन (${plantName})`,
-            body: `तेज धूप में ${freshness.diffMinutes >= 1440 ? "1 दिन से ज्यादा" : `${freshness.diffMinutes} मिनट`} से डेटा नहीं आया। छत पर बिजली बन रही है — घर का Wi-Fi बॉक्स चेक करें।`,
+            body: `तेज धूप में ${freshness.diffMinutes >= 1440 ? "1 दिन से ज्यादा" : `${freshness.diffMinutes} मिनट`} से डेटा नहीं आया।`,
           },
         });
       }
-    } else if (
-      isDaylightOutageWindow &&
-      freshness.isFromToday &&
-      freshness.diffMinutes < Math.min(15, delayMin) &&
-      deviceState !== 0
-    ) {
+    } else if (isDaylightOutageWindow && isLoggerFreshNow) {
       st.wifiHealthyStreak += 1;
       if (st.wifiHealthyStreak >= 2) {
+        if (
+          st.wifiAwaitingRestore &&
+          nowMs - (st.lastWifiRestoredAtMs || 0) > 30 * 60 * 1000
+        ) {
+          pushWifiRestoredAlert();
+        }
         st.wifiState = "ONLINE";
         st.wifiSuspectSinceMs = 0;
       }
     } else if (!isDaylightOutageWindow) {
-      st.wifiHealthyStreak = 0;
-      if (st.wifiState === "SUSPECT") {
+      if (
+        isLoggerFreshNow &&
+        st.wifiAwaitingRestore &&
+        nowMs - (st.lastWifiRestoredAtMs || 0) > 30 * 60 * 1000
+      ) {
+        pushWifiRestoredAlert();
         st.wifiState = "ONLINE";
         st.wifiSuspectSinceMs = 0;
+        st.wifiHealthyStreak = 2;
+      } else {
+        st.wifiHealthyStreak = 0;
+        if (st.wifiState === "SUSPECT") {
+          st.wifiState = "ONLINE";
+          st.wifiSuspectSinceMs = 0;
+        }
       }
     }
 
@@ -495,6 +611,11 @@ function evaluateStationAnomalies({
       (!freshness.isFromToday || deviceState === 0 || st.wifiOutageYmd === istYmd)
     ) {
       st.preMidnightWarnYmd = istYmd;
+      st.wifiAwaitingRestore = true;
+      if (!st.wifiAlertedAtMs || st.wifiOutageYmd !== istYmd) {
+        st.wifiOutageYmd = istYmd;
+        st.wifiAlertedAtMs = nowMs;
+      }
       alerts.push({
         type: "PRE_MIDNIGHT_WIFI_WARN",
         severity: "warning",
@@ -586,7 +707,7 @@ function evaluateStationAnomalies({
           body: `Generating ${liveKw.toFixed(2)} kW vs ~${expectedKw.toFixed(2)} kW clear-sky model (${pctNow}%) for 30+ min.`,
         },
         copyHi: {
-          title: `कम सोलर उत्पादन चेतावनी (${plantName})`,
+          title: `कम सोलर बिजली अलर्ट (${plantName})`,
           body: `साफ आसमान में उम्मीद ~${expectedKw.toFixed(2)} kW के मुकाबले ${liveKw.toFixed(2)} kW (${pctNow}%) बन रही है।`,
         },
       });
@@ -659,8 +780,8 @@ function evaluateProfileSunsetSummary({
   const breakdownText = isMulti
     ? ` (${confirmedMetas.map((m) => `${m.plantName} ${formatKwh(m.realTodayKwh)}`).join(" + ")})`
     : "";
-  const pctSuffixEn = modelPct !== null ? ` · ${modelPct}% of sky model` : "";
-  const pctSuffixHi = modelPct !== null ? ` · ${modelPct}% लक्ष्य` : "";
+  const pctSuffixEn = modelPct !== null ? ` · ${modelPct}% of target` : "";
+  const pctSuffixHi = modelPct !== null ? ` · ${modelPct}% Target` : "";
 
   return {
     type: "POST_SUNSET_REAL_GENERATION",
@@ -772,6 +893,7 @@ async function evaluateAndDispatchFleetAlerts({
   const istClock = istClockOverride || getISTDateParts(new Date(nowMs));
   const profiles = buildProfilesToEvaluate();
   const state = loadAlertState();
+  const prevTickMs = Number(state.lastAutoTickMs) || 0;
 
   const resolvedSnapshots = snapshotsByStation || new Map();
   if (!snapshotsByStation) {
@@ -821,12 +943,23 @@ async function evaluateAndDispatchFleetAlerts({
             : devices.length === 0
             ? "no_devices"
             : "failed",
+        receiptStatus:
+          result.sentCount > 0
+            ? "pending"
+            : devices.length === 0
+            ? "no_devices"
+            : "failed",
+        ticketIds: result.ticketIds || [],
+        errorMessage: result.errors?.[0]?.message || null,
       });
       historyOrTicketsChanged = true;
     }
   }
 
-  if (stateChanged || historyOrTicketsChanged) {
+  state.lastAutoTickMs = nowMs;
+  state.lastAutoTickIso = new Date(nowMs).toISOString();
+
+  if (stateChanged || historyOrTicketsChanged || nowMs - prevTickMs >= 60 * 1000) {
     saveAlertState(state);
   }
 

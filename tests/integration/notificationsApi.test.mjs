@@ -136,6 +136,7 @@ test("v2 push endpoints require auth, validate tokens, register, dispatch Hindi 
   assert.equal(histRes1.status, 200);
   const histJson1 = await histRes1.json();
   assert.equal(histJson1.activeDevicesCount, 1);
+  assert.ok(Array.isArray(histJson1.devices) && histJson1.devices.length === 1);
   assert.deepEqual(histJson1.history, []);
 
   // Test push endpoint while intercepting outbound call to exp.host
@@ -164,11 +165,26 @@ test("v2 push endpoints require auth, validate tokens, register, dispatch Hindi 
     assert.equal(testRes.status, 200);
     const testJson = await testRes.json();
     assert.equal(testJson.sentCount, 1);
+    assert.equal(testJson.scheduled, false);
     assert.equal(testJson.activeDevicesCount, 1);
     assert.ok(Array.isArray(capturedPushPayload) && capturedPushPayload.length === 1);
     assert.equal(capturedPushPayload[0].to, "ExponentPushToken[pixel-8-test]");
     assert.equal(capturedPushPayload[0].channelId, "solar-alerts");
     assert.match(capturedPushPayload[0].title, /SolarTrack/);
+
+    // Delayed background test push scheduling
+    const delayedRes = await fetch(`${baseUrl}/api/app/v2/notifications/test`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${sessionToken}`,
+      },
+      body: JSON.stringify({ delaySec: 2 }),
+    });
+    assert.equal(delayedRes.status, 200);
+    const delayedJson = await delayedRes.json();
+    assert.equal(delayedJson.scheduled, true);
+    assert.equal(delayedJson.delaySec, 2);
   } finally {
     globalThis.fetch = origFetch;
   }
