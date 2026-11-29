@@ -1,5 +1,5 @@
 const { sseSubscribers, stationSyncState } = require("../storage/memoryCaches");
-const { getPrimaryStationAndToken } = require("../waaree/accountsStore");
+const { loadAccounts, getPrimaryStationAndToken } = require("../waaree/accountsStore");
 
 /**
  * Push an SSE named event to every active subscriber registered for a station.
@@ -18,12 +18,37 @@ function broadcastSseEvent(stationId, eventName, payload) {
 }
 
 /**
- * Broadcast `settings_updated` across all active station SSE streams.
+ * Broadcast an event once per unique connected SSE socket across all stations.
+ */
+function broadcastAllSseClients(eventName, payload) {
+  const seenClients = new Set();
+  const serialized = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const subs of sseSubscribers.values()) {
+    for (const clientRes of Array.from(subs)) {
+      if (seenClients.has(clientRes)) continue;
+      seenClients.add(clientRes);
+      try {
+        clientRes.write(serialized);
+      } catch {
+        subs.delete(clientRes);
+      }
+    }
+  }
+}
+
+/**
+ * Broadcast `settings_updated` across all connected SSE clients (deduplicated per socket).
  */
 function broadcastSettingsUpdated(settings, extra = {}) {
-  for (const sid of sseSubscribers.keys()) {
-    broadcastSseEvent(sid, "settings_updated", { settings, ...extra });
-  }
+  broadcastAllSseClients("settings_updated", { settings, ...extra });
+}
+
+function broadcastFleetUpdated(extra = {}) {
+  broadcastAllSseClients("fleet_updated", { atIso: new Date().toISOString(), ...extra });
+}
+
+function broadcastIncidentEvent(eventName, payload) {
+  broadcastAllSseClients(eventName, payload);
 }
 
 /**
@@ -37,9 +62,24 @@ function handleSseStream(req, res, reqUrl, onConnectSync, stationIdsOverride = n
 
   let targetStationIds = overrideIds;
   if (targetStationIds.length === 0) {
-    const requestedStationId = reqUrl.searchParams.get("stationID");
-    const { stationId } = getPrimaryStationAndToken(requestedStationId);
-    if (stationId) targetStationIds = [stationId];
+    const contextParam = reqUrl.searchParams.get("context") || "";
+    const requestedStationId = reqUrl.searchParams.get("stationID") || "";
+    if (contextParam === "combined" || requestedStationId === "combined") {
+      const fleetIds = [];
+      for (const acc of loadAccounts()) {
+        for (const p of Array.isArray(acc.plants) ? acc.plants : []) {
+          const sid = p?.stationID || p?.id;
+          if (sid) fleetIds.push(sid);
+        }
+      }
+      targetStationIds = [...new Set(fleetIds)];
+    }
+    if (targetStationIds.length === 0) {
+      const { stationId } = getPrimaryStationAndToken(
+        requestedStationId && requestedStationId !== "combined" ? requestedStationId : null
+      );
+      if (stationId) targetStationIds = [stationId];
+    }
   }
 
   if (targetStationIds.length === 0) {
@@ -92,6 +132,9 @@ function handleSseStream(req, res, reqUrl, onConnectSync, stationIdsOverride = n
 
 module.exports = {
   broadcastSseEvent,
+  broadcastAllSseClients,
   broadcastSettingsUpdated,
+  broadcastFleetUpdated,
+  broadcastIncidentEvent,
   handleSseStream,
 };

@@ -21,10 +21,11 @@ import {
   AlertHistoryEntry,
   AppSettingsPayload,
   HistoryPayload,
+  OverviewPayload,
   SavingsPayload,
 } from "../api/solarClient";
 import { secureVault, triggerHaptic } from "../api/secureVault";
-import { useSolarApp } from "../context/SolarAppContext";
+import { useSolarActions, useSolarMeta } from "../context/SolarAppContext";
 import { TabBackInterceptorGate, TabFocusObserver } from "../context/TabActiveContext";
 import { OtaManualStatus, checkAndApplyOTAUpdate, getOTAUpdateInfo } from "../services/otaUpdateService";
 import {
@@ -35,9 +36,10 @@ import {
   sendTestSolarNotification,
   syncPushDeviceWithServer,
 } from "../services/solarNotifications";
-import { exportSolarPdfWithPrompt, SolarReportPeriod } from "../services/solarPdfService";
+import type { SolarReportPeriod } from "../services/solarPdfService";
 import { useAppLanguage } from "../context/LanguageContext";
 import {
+  AppleSegmentedControl,
   AppleSwitch,
   afterTabTransition,
   configureNextEase,
@@ -118,15 +120,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   const {
     user,
     activeContext,
-    overview,
+    hasOverview,
     atmosphereMode,
     dataVersion,
     isForeground,
+  } = useSolarMeta();
+  const {
     updateUserProfile,
     invalidateAndSyncAll,
     onLogout,
     registerBackInterceptor,
-  } = useSolarApp();
+  } = useSolarActions();
+  const cachedOverviewMeta = useMemo(
+    () => solarClient.readMemCache<OverviewPayload>(`overview_${activeContext}`)?.meta ?? null,
+    [activeContext, hasOverview]
+  );
   const { lang, copy } = useAppLanguage();
   const isHi = lang === "hi";
   const sc = copy.settings;
@@ -178,11 +186,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   const [delayCountdownSec, setDelayCountdownSec] = useState<number | null>(null);
   const [openGroup, setOpenGroup] = useState<SettingsGroupKey | null>(null);
   const lastMetaFetchRef = useRef<number>(0);
+  const lastSyncedVersionRef = useRef<number>(-1);
+  const dataVersionRef = useRef<number>(dataVersion);
+  dataVersionRef.current = dataVersion;
   const [otaStatus, setOtaStatus] = useState<OtaManualStatus>("idle");
   const [otaMsg, setOtaMsg] = useState<string | null>(null);
   const otaInfo = useMemo(() => getOTAUpdateInfo(), []);
   const [testingConn, setTestingConn] = useState(false);
   const [connResult, setConnResult] = useState<string | null>(null);
+  const isMultiPlant = (user.plants?.length || 0) >= 2;
+  const [editScopeSid, setEditScopeSid] = useState<string>(() =>
+    activeContext && activeContext !== "combined" ? activeContext : "global"
+  );
+  const [renamingSid, setRenamingSid] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string>("");
+  const [renamingBusy, setRenamingBusy] = useState<boolean>(false);
   const [exportingPdfPeriod, setExportingPdfPeriod] = useState<SolarReportPeriod | null>(null);
 
   const syncDraftsFromSettings = useCallback((s: AppSettingsPayload) => {
@@ -195,8 +213,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
 
     setTariffDraft(String(s.tariffPerKwh));
     setBillingDayDraft(s.billingCycleDay || 1);
-    setSysCostDraft(String(s.systemCost ?? 185000));
-    setSubsidyDraft(String(s.govtSubsidyInr ?? 0));
+    const hasFin = s.financialsConfigured !== false && s.systemCost != null;
+    setSysCostDraft(hasFin ? String(s.systemCost) : "");
+    setSubsidyDraft(hasFin ? String(s.govtSubsidyInr ?? 0) : "");
     setWashCostDraft(String(s.panelWashCostInr ?? 0));
     setEscalationDraft(String(s.tariffEscalationPct ?? 0));
     setCo2FactorDraft(String(s.co2KgPerKwh ?? 0.85));
@@ -205,30 +224,49 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     setOfflineDelayDraft(Number(s.offlineDelayMinutes ?? 30));
   }, []);
 
-  const refreshSettingsMeta = useCallback(() => {
-    lastMetaFetchRef.current = Date.now();
-    solarClient.getSettings().then((s) => {
-      if (s) setSettings(s);
-    });
-    Promise.all([
-      secureVault.canUseBiometrics(),
-      secureVault.isBiometricsEnabled(),
-      getNotificationsPreference(),
-      getNotificationDiagnostics(),
-      solarClient.getNotificationHistory(12),
-    ]).then(([avail, enabled, notifPref, diag, histRes]) => {
-      setBiometricsAvailable(avail);
-      setBiometricsEnabled(enabled);
-      setAlertsEnabled(notifPref);
-      setNotifDiag(diag);
-      if (histRes) {
-        setAlertHistory(histRes.history);
-        setServerDevicesCount(histRes.activeDevicesCount);
-        setLastAutoTickIso(histRes.lastAutoTickIso || null);
-        setLastPushError(histRes.lastPushError || null);
-      }
-    });
-  }, []);
+  const refreshSettingsMeta = useCallback(
+    (scopeOverride?: string) => {
+      const scope = scopeOverride ?? editScopeSid;
+      const targetSid = scope && scope !== "global" ? scope : undefined;
+      lastMetaFetchRef.current = Date.now();
+      lastSyncedVersionRef.current = dataVersionRef.current;
+      solarClient.getSettings(targetSid).then((s) => {
+        if (s) {
+          setSettings(s);
+          if (editingSection === null) syncDraftsFromSettings(s);
+        }
+      });
+      Promise.all([
+        secureVault.canUseBiometrics(),
+        secureVault.isBiometricsEnabled(),
+        getNotificationsPreference(),
+        getNotificationDiagnostics(),
+        solarClient.getNotificationHistory(12),
+      ]).then(([avail, enabled, notifPref, diag, histRes]) => {
+        setBiometricsAvailable(avail);
+        setBiometricsEnabled(enabled);
+        setAlertsEnabled(notifPref);
+        setNotifDiag(diag);
+        if (histRes) {
+          setAlertHistory(histRes.history);
+          setServerDevicesCount(histRes.activeDevicesCount);
+          setLastAutoTickIso(histRes.lastAutoTickIso || null);
+          setLastPushError(histRes.lastPushError || null);
+        }
+      });
+    },
+    [editScopeSid, editingSection, syncDraftsFromSettings]
+  );
+
+  const handleSelectEditScope = useCallback(
+    (nextScope: string) => {
+      triggerHaptic("light");
+      setEditingSection(null);
+      setEditScopeSid(nextScope);
+      refreshSettingsMeta(nextScope);
+    },
+    [refreshSettingsMeta]
+  );
 
   useEffect(() => {
     const task = afterTabTransition(() => {
@@ -243,10 +281,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   }, [dataVersion, refreshSettingsMeta]);
 
   const handleTabFocus = useCallback(() => {
-    if (Date.now() - lastMetaFetchRef.current > 35000) {
+    if (isMultiPlant && activeContext && activeContext !== "combined" && activeContext !== editScopeSid) {
+      setEditScopeSid(activeContext);
+      refreshSettingsMeta(activeContext);
+      return;
+    }
+    const versionBehind = lastSyncedVersionRef.current !== dataVersion;
+    if (versionBehind || Date.now() - lastMetaFetchRef.current > 35000) {
       refreshSettingsMeta();
     }
-  }, [refreshSettingsMeta]);
+  }, [isMultiPlant, activeContext, editScopeSid, dataVersion, refreshSettingsMeta]);
 
   const markSectionSaved = useCallback((sec: EditableSectionKey) => {
     configureNextEase("snappy");
@@ -282,7 +326,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   const commitPartialSettings = useCallback(
     async (sec: Exclude<EditableSectionKey, null>, partial: Partial<AppSettingsPayload>) => {
       setSavingSection(sec);
-      const updated = await solarClient.updateSettings(partial);
+      const targetSid = isMultiPlant && editScopeSid !== "global" ? editScopeSid : undefined;
+      const updated = await solarClient.updateSettings(partial, targetSid);
       setSavingSection(null);
       if (updated) {
         configureNextEase("spring");
@@ -300,7 +345,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
       );
       return null;
     },
-    [syncDraftsFromSettings, markSectionSaved, invalidateAndSyncAll, copy.common.syncError, isHi]
+    [
+      isMultiPlant,
+      editScopeSid,
+      syncDraftsFromSettings,
+      markSectionSaved,
+      invalidateAndSyncAll,
+      copy.common.syncError,
+      isHi,
+    ]
   );
 
   const handleLookupAndSaveLocation = useCallback(async () => {
@@ -588,16 +641,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           return solarClient.getSavings(activeContext);
         };
 
-        const [historyPayload, savingsPayload] = await Promise.all([
+        const [historyPayload, savingsPayload, overviewPayload] = await Promise.all([
           fetchPeriodHistory(),
           fetchSavingsIfNeeded(),
+          Promise.resolve(
+            solarClient.readMemCache<OverviewPayload>(`overview_${activeContext}`) ||
+              solarClient.getOverview(activeContext, false)
+          ),
         ]);
 
+        const { exportSolarPdfWithPrompt } = await import("../services/solarPdfService");
         await exportSolarPdfWithPrompt(
           {
             period,
             lang,
-            overview,
+            overview: overviewPayload,
             history: historyPayload,
             savings: savingsPayload,
           },
@@ -611,7 +669,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
         setExportingPdfPeriod(null);
       }
     },
-    [activeContext, exportingPdfPeriod, lang, overview]
+    [activeContext, exportingPdfPeriod, lang]
   );
 
   const handleCheckUpdates = useCallback(async () => {
@@ -696,6 +754,25 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     [updateUserProfile, isHi, copy.common.cancel]
   );
 
+  const handleSaveRename = useCallback(
+    async (sid: string) => {
+      const trimmed = renameDraft.trim();
+      if (!trimmed || renamingBusy) return;
+      setRenamingBusy(true);
+      const res = await solarClient.renamePlant(sid, trimmed);
+      setRenamingBusy(false);
+      if (res.ok) {
+        triggerHaptic("success");
+        setRenamingSid(null);
+        if (res.user) updateUserProfile(res.user);
+        refreshSettingsMeta();
+      } else {
+        Alert.alert(copy.common.syncError, res.error || "Could not rename.");
+      }
+    },
+    [renameDraft, renamingBusy, updateUserProfile, refreshSettingsMeta, copy.common.syncError]
+  );
+
   const toggleGroup = useCallback((group: SettingsGroupKey) => {
     triggerHaptic("light");
     configureNextEase("spring");
@@ -734,13 +811,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
 
   const accounts = user.accounts || [];
 
-  const savedNetCapex = settings
-    ? Math.max(0, Math.round((settings.systemCost || 185000) - (settings.govtSubsidyInr || 0)))
-    : 0;
-  const draftNetCapex = Math.max(
-    0,
-    Math.round((parseFloat(sysCostDraft) || 0) - (parseFloat(subsidyDraft) || 0))
-  );
+  const savedFinancialsOk =
+    settings != null && settings.financialsConfigured !== false && settings.systemCost != null;
+  const savedNetCapex = savedFinancialsOk
+    ? Math.max(0, Math.round((settings!.systemCost || 0) - (settings!.govtSubsidyInr || 0)))
+    : null;
+  const draftCostParsed = parseFloat(sysCostDraft);
+  const draftNetCapex = Number.isFinite(draftCostParsed) && draftCostParsed > 0
+    ? Math.max(0, Math.round(draftCostParsed - (parseFloat(subsidyDraft) || 0)))
+    : null;
 
   return (
     <ScrollView
@@ -776,12 +855,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           <View style={styles.heroCard}>
             <View style={styles.heroTopRow}>
               <Text style={styles.heroPlantName} numberOfLines={1}>
-                {settings?.plantDisplayName || overview?.meta.plantName || user.plantName}
+                {settings?.plantDisplayName || cachedOverviewMeta?.plantName || user.plantName}
               </Text>
               <View style={styles.heroLocBadge}>
                 <MapPin size={11} color={palette.positiveColor} />
                 <Text style={styles.heroLocText} numberOfLines={1}>
-                  {settings?.plantLocation?.name || overview?.meta.location || "India"}
+                  {settings?.plantLocation?.name || cachedOverviewMeta?.location || "India"}
                 </Text>
               </View>
             </View>
@@ -825,7 +904,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                     adjustsFontSizeToFit
                     minimumFontScale={0.85}
                   >
-                    ₹{savedNetCapex.toLocaleString("en-IN")}
+                    {savedNetCapex != null ? `₹${savedNetCapex.toLocaleString("en-IN")}` : sc.costNotSet}
                   </Text>
                 )}
               </View>
@@ -871,6 +950,28 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
 
             {openGroup === "system" ? (
               <View style={[styles.groupBody, { borderTopColor: palette.hairline }]}>
+                {isMultiPlant && user.plants && (
+                  <View style={{ paddingTop: 12, paddingBottom: 6 }}>
+                    <Text style={styles.eyebrow}>{sc.editScopeTitle}</Text>
+                    <AppleSegmentedControl
+                      options={[
+                        { id: "global", label: sc.globalScope },
+                        ...user.plants.slice(0, 3).map((pl, idx) => ({
+                          id: pl.stationId,
+                          label: `ID ${idx + 1}: ${pl.plantName}${pl.setupStatus && !pl.setupStatus.isFullyConfigured ? " · Setup" : ""}`,
+                        })),
+                      ]}
+                      selectedId={editScopeSid}
+                      onSelect={handleSelectEditScope}
+                      isDark={palette.isDark}
+                    />
+                    {editScopeSid === "global" ? (
+                      <Text style={[styles.subCaption, { color: palette.textMuted, marginTop: 6 }]}>
+                        {sc.globalScopeHint}
+                      </Text>
+                    ) : null}
+                  </View>
+                )}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
             <SectionLockBar
               title={sc.savingOptsCap}
@@ -933,6 +1034,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                     <TextInput
                       style={[styles.input, TABULAR_NUMS]}
                       keyboardType="number-pad"
+                      placeholder={sc.costPh}
+                      placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
                       value={sysCostDraft}
                       onChangeText={setSysCostDraft}
                     />
@@ -993,7 +1096,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                     </Text>
                     <View style={[styles.readonlyBox, { justifyContent: "center" }]}>
                       <Text style={[styles.readonlyBoxText, TABULAR_NUMS]}>
-                        ₹{draftNetCapex.toLocaleString("en-IN")}
+                        {draftNetCapex != null ? `₹${draftNetCapex.toLocaleString("en-IN")}` : sc.costNotSet}
                       </Text>
                     </View>
                   </View>
@@ -1032,7 +1135,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                     {sc.sysCostLabel}
                   </Text>
                   <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    ₹{settings.systemCost.toLocaleString("en-IN")}
+                    {savedFinancialsOk ? `₹${settings.systemCost!.toLocaleString("en-IN")}` : sc.costNotSet}
                   </Text>
                 </View>
                 <View style={styles.quadCell}>
@@ -1040,7 +1143,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                     {sc.subsidyLabel}
                   </Text>
                   <Text style={[styles.kvVal, TABULAR_NUMS, { color: palette.positiveColor }]} numberOfLines={1}>
-                    -₹{settings.govtSubsidyInr.toLocaleString("en-IN")}
+                    {savedFinancialsOk ? `-₹${settings.govtSubsidyInr.toLocaleString("en-IN")}` : "--"}
                   </Text>
                 </View>
                 <View style={styles.quadCell}>
@@ -1072,7 +1175,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                     {sc.netInvLabel}
                   </Text>
                   <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    ₹{savedNetCapex.toLocaleString("en-IN")}
+                    {savedNetCapex != null ? `₹${savedNetCapex.toLocaleString("en-IN")}` : sc.costNotSet}
                   </Text>
                 </View>
               </View>
@@ -1282,6 +1385,28 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                 </View>
                 {locStatus ? (
                   <Text style={[styles.subCaption, { color: palette.positiveColor }]}>{locStatus}</Text>
+                ) : null}
+              </View>
+            ) : settings.locationConfigured === false ? (
+              <View style={{ gap: 8 }}>
+                <Text style={[styles.subCaption, { color: palette.isDark ? "#FCD34D" : "#B45309" }]}>
+                  {sc.locNotSet}
+                </Text>
+                {settings.plantLocation?.name && settings.plantLocation.name !== "Solar Site" ? (
+                  <SpringPressable
+                    onPress={() => void commitPartialSettings("location", { plantLocation: settings.plantLocation })}
+                    style={{
+                      alignSelf: "flex-start",
+                      paddingHorizontal: 12,
+                      paddingVertical: 6,
+                      borderRadius: 999,
+                      backgroundColor: palette.isDark ? "rgba(16, 185, 129, 0.16)" : "#ECFDF5",
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: "700", color: palette.positiveColor }}>
+                      {sc.copyId1Loc} ({settings.plantLocation.name})
+                    </Text>
+                  </SpringPressable>
                 ) : null}
               </View>
             ) : (
@@ -1713,21 +1838,72 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
                   accounts.map((acc) => (
                     <View
                       key={acc.id}
-                      style={[styles.accountRow, { borderBottomColor: palette.hairline }]}
+                      style={[
+                        styles.accountRow,
+                        { borderBottomColor: palette.hairline, flexDirection: "column", alignItems: "stretch" },
+                      ]}
                     >
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={styles.accUser} numberOfLines={1}>
+                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                        <Text style={[styles.accUser, { flex: 1 }]} numberOfLines={1}>
                           @{acc.username}
                         </Text>
-                        <Text style={[styles.accPlants, TABULAR_NUMS]} numberOfLines={2}>
-                          {acc.plants.map((p) => `${p.plantName} (${p.capacityKwp} kWp)`).join(" · ")}
-                        </Text>
+                        {accounts.length > 1 && (
+                          <SpringPressable onPress={() => handleUnlink(acc.id, acc.username)}>
+                            <Text style={styles.unlinkText}>{sc.unlink}</Text>
+                          </SpringPressable>
+                        )}
                       </View>
-                      {accounts.length > 1 && (
-                        <SpringPressable onPress={() => handleUnlink(acc.id, acc.username)}>
-                          <Text style={styles.unlinkText}>{sc.unlink}</Text>
-                        </SpringPressable>
-                      )}
+                      {acc.plants.map((pl) => {
+                        const isEditingName = renamingSid === pl.stationId;
+                        return (
+                          <View key={pl.stationId} style={{ marginTop: 6 }}>
+                            {isEditingName ? (
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                                <TextInput
+                                  style={[styles.input, { flex: 1, height: 36, paddingVertical: 6 }]}
+                                  value={renameDraft}
+                                  onChangeText={setRenameDraft}
+                                  placeholder={pl.plantName}
+                                />
+                                <SpringPressable
+                                  onPress={() => void handleSaveRename(pl.stationId)}
+                                  disabled={renamingBusy}
+                                  style={[
+                                    styles.lockActionPill,
+                                    { backgroundColor: palette.accentColor, borderColor: palette.accentColor },
+                                  ]}
+                                >
+                                  <Text style={[styles.editActionText, { color: palette.pillText }]}>
+                                    {copy.common.save}
+                                  </Text>
+                                </SpringPressable>
+                                <SpringPressable
+                                  onPress={() => setRenamingSid(null)}
+                                  style={styles.lockActionPill}
+                                >
+                                  <Text style={styles.lockCancelText}>{copy.common.cancel}</Text>
+                                </SpringPressable>
+                              </View>
+                            ) : (
+                              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                                <Text style={[styles.accPlants, TABULAR_NUMS, { flex: 1 }]} numberOfLines={1}>
+                                  {pl.plantName} ({pl.capacityKwp} kWp)
+                                </Text>
+                                <SpringPressable
+                                  onPress={() => {
+                                    setRenamingSid(pl.stationId);
+                                    setRenameDraft(pl.plantName);
+                                  }}
+                                >
+                                  <Text style={[styles.actionLink, { color: palette.accentColor, fontSize: 12 }]}>
+                                    {sc.renameBtn}
+                                  </Text>
+                                </SpringPressable>
+                              </View>
+                            )}
+                          </View>
+                        );
+                      })}
                     </View>
                   ))
                 ) : (

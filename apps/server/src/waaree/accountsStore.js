@@ -1,7 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const { ACCOUNTS_FILE, TOKEN_FILE } = require("../config/env");
-const { loadSettings } = require("../config/settingsStore");
+const { loadSettings, getStationSettings } = require("../config/settingsStore");
 const { scheduleRemoteWrite } = require("../storage/upstashStore");
 
 /**
@@ -80,7 +80,14 @@ function getTokenForStation(stationId) {
  */
 function getPrimaryStationAndToken(stationIdOverride = null) {
   const accounts = ensureDefaultAccount();
-  const settings = loadSettings();
+  const rawSettings = loadSettings();
+  let firstStationId = null;
+  for (const a of accounts) {
+    if (a.plants?.length > 0) {
+      firstStationId = a.plants[0].stationID;
+      break;
+    }
+  }
   let stationId = stationIdOverride;
   let token = stationId ? getTokenForStation(stationId) : null;
   let capacity = "3.00";
@@ -113,10 +120,17 @@ function getPrimaryStationAndToken(stationIdOverride = null) {
   if (!token && fs.existsSync(TOKEN_FILE)) {
     token = fs.readFileSync(TOKEN_FILE, "utf8").trim();
   }
+  const isPrimary = Boolean(!stationId || !firstStationId || stationId === firstStationId);
+  const stationSettings = getStationSettings(rawSettings, stationId, {
+    plantName,
+    capacity,
+    createdDate,
+    isPrimary,
+  });
   const parsedCreated = String(createdDate || "").slice(0, 10);
   const overrideComm =
-    typeof settings.commissioningDateOverride === "string"
-      ? settings.commissioningDateOverride.trim()
+    typeof stationSettings.commissioningDateOverride === "string"
+      ? stationSettings.commissioningDateOverride.trim()
       : "";
   const commissioningYmd = /^\d{4}-\d{2}-\d{2}$/.test(overrideComm)
     ? overrideComm
@@ -126,6 +140,7 @@ function getPrimaryStationAndToken(stationIdOverride = null) {
 
   return {
     stationId,
+    isPrimary,
     token,
     capacity,
     country,

@@ -3,7 +3,6 @@ import {
   View,
   StyleSheet,
   ScrollView,
-  RefreshControl,
   Pressable,
   useWindowDimensions,
   PanResponder,
@@ -25,11 +24,16 @@ import Svg, {
   Text as SvgText,
 } from "react-native-svg";
 import { ChevronLeft, ChevronRight, Download } from "lucide-react-native";
-import { exportSolarPdfWithPrompt, SolarReportPeriod } from "../services/solarPdfService";
+import type { SolarReportPeriod } from "../services/solarPdfService";
 import { solarClient, HistoryCurvePoint, HistoryPayload, SavingsPayload } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
-import { useSolarApp } from "../context/SolarAppContext";
+import {
+  useSolarActions,
+  useSolarMeta,
+  useSolarOverview,
+  useSolarSyncStatus,
+} from "../context/SolarAppContext";
 import { TabBackInterceptorGate, TabFocusObserver, useIsTabActive } from "../context/TabActiveContext";
 import {
   AnimatedSubTabPane,
@@ -55,6 +59,7 @@ const EN_MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", 
 const HI_MONTH_SHORT = ["जन.", "फ़र.", "मार्च", "अप्रै.", "मई", "जून", "जुल.", "अग.", "सित.", "अक्टू.", "नव.", "दिस."];
 const EN_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const HI_WEEKDAYS = ["रवि", "सोम", "मंगल", "बुध", "गुरु", "शुक्र", "शनि"];
+const PLANT_LINE_COLORS = ["#0284C7", "#10B981", "#F59E0B", "#8B5CF6"];
 
 function formatClock12h(hhmm: string): string {
   const [hStr, mStr] = hhmm.split(":");
@@ -963,6 +968,7 @@ interface BarItemView {
   dataStatus?: string;
   ymd?: string;
   isToday: boolean;
+  perPlant?: Record<string, { kwh: number; realKwh?: number; bufferKwh?: number; expectedKwh?: number }>;
 }
 
 const HistoryBarColumn = React.memo<{
@@ -975,6 +981,7 @@ const HistoryBarColumn = React.memo<{
   isBest: boolean;
   isSelected: boolean;
   showTopValue: boolean;
+  comparePlantIds?: string[];
   isDark?: boolean;
   onTap: (idx: number) => void;
   onHoldDay: (ymd?: string) => void;
@@ -989,6 +996,7 @@ const HistoryBarColumn = React.memo<{
     isBest,
     isSelected,
     showTopValue,
+    comparePlantIds = [],
     isDark = false,
     onTap,
     onHoldDay,
@@ -1115,12 +1123,42 @@ const HistoryBarColumn = React.memo<{
             style={[
               styles.barTrack,
               {
-                width: barWidth,
+                width: comparePlantIds.length >= 2 ? Math.max(barWidth, comparePlantIds.length * 7 + 4) : barWidth,
                 borderRadius: 999,
                 backgroundColor: isDark ? "rgba(255,255,255,0.08)" : "#F1F5F9",
               },
             ]}
           >
+            {comparePlantIds.length >= 2 && item.perPlant ? (
+              <Animated.View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "flex-end",
+                  justifyContent: "center",
+                  gap: 2,
+                  height: 124,
+                  transform: [{ scaleY: growAnim }],
+                }}
+              >
+                {comparePlantIds.slice(0, 3).map((sid, pIdx) => {
+                  const pVal = Math.max(0, Number(item.perPlant?.[sid]?.kwh ?? 0));
+                  const pFrac = pVal <= 0 ? 0.03 : Math.max(0.06, Math.min(1, pVal / maxBarValue));
+                  const pH = Math.max(3, Math.round(pFrac * 124));
+                  const subW = Math.max(4, Math.floor((barWidth + 4) / Math.min(3, comparePlantIds.length)) - 1);
+                  return (
+                    <View
+                      key={sid}
+                      style={{
+                        width: subW,
+                        height: pH,
+                        borderRadius: 999,
+                        backgroundColor: PLANT_LINE_COLORS[pIdx % PLANT_LINE_COLORS.length],
+                      }}
+                    />
+                  );
+                })}
+              </Animated.View>
+            ) : (
             <Animated.View
               style={{
                 width: barWidth,
@@ -1160,6 +1198,7 @@ const HistoryBarColumn = React.memo<{
                 />
               )}
             </Animated.View>
+            )}
           </View>
 
           <Text
@@ -1210,9 +1249,463 @@ const HistoryMinuteTicker = React.memo<{
   return null;
 });
 
+const DayScoreRightBox = React.memo<{
+  matchPct: number;
+  label: string;
+}>(({ matchPct, label }) => {
+  const color = matchPct >= 90 ? "#059669" : matchPct >= 70 ? "#0284C7" : "#D97706";
+  return (
+    <View style={styles.scoreRightBox}>
+      <Text style={styles.matchLabel}>{label}</Text>
+      <RollingNumber
+        value={matchPct}
+        suffix="%"
+        style={[styles.matchPct, { color }]}
+        suffixStyle={[styles.matchPct, { color }]}
+      />
+    </View>
+  );
+});
+
+interface DayInteractiveChartStageProps {
+  chartW: number;
+  chartH: number;
+  padLeft: number;
+  padRight: number;
+  padTop: number;
+  plotW: number;
+  plotH: number;
+  baselineY: number;
+  curveGeometry: CurveGeometry;
+  isHydrating: boolean;
+  loadError: boolean;
+  matchPct: number | null | undefined;
+  isMixed: boolean;
+  overviewTodayEst: boolean;
+  overviewLiveKw: number;
+  nowMinuteOfDay: number;
+  showDcOverlay: boolean;
+  showPrevDayOverlay: boolean;
+  comparePlants: boolean;
+  sunriseAxis: string;
+  sunsetAxis: string;
+  palette: ReturnType<typeof getAtmospherePalette>;
+  hc: ReturnType<typeof useAppLanguage>["copy"]["history"];
+  yesterdayLabel: string;
+  loadFailedHint: string;
+  syncStatusHint: string;
+  isForeground: boolean;
+  resetToken: number;
+  onScrubActiveChange: (active: boolean) => void;
+}
+
+const DayInteractiveChartStage = React.memo<DayInteractiveChartStageProps>(
+  ({
+    chartW,
+    chartH,
+    padLeft,
+    padRight,
+    padTop,
+    plotW,
+    plotH,
+    baselineY,
+    curveGeometry,
+    isHydrating,
+    loadError,
+    matchPct,
+    isMixed,
+    overviewTodayEst,
+    overviewLiveKw,
+    nowMinuteOfDay,
+    showDcOverlay,
+    showPrevDayOverlay,
+    comparePlants,
+    sunriseAxis,
+    sunsetAxis,
+    palette,
+    hc,
+    yesterdayLabel,
+    loadFailedHint,
+    syncStatusHint,
+    isForeground,
+    resetToken,
+    onScrubActiveChange,
+  }) => {
+    const [scrubIdx, setScrubIdx] = useState<number | null>(null);
+    const coordsLengthRef = useRef(0);
+    coordsLengthRef.current = curveGeometry.coords.length;
+    const lastScrubIdxRef = useRef<number | null>(null);
+    const lastHapticIdxRef = useRef<number>(-1);
+    const lastReportedActiveRef = useRef<boolean>(false);
+    const onScrubActiveChangeRef = useRef(onScrubActiveChange);
+    onScrubActiveChangeRef.current = onScrubActiveChange;
+
+    const applyScrub = useCallback((nextIdx: number | null) => {
+      if (lastScrubIdxRef.current !== nextIdx) {
+        lastScrubIdxRef.current = nextIdx;
+        setScrubIdx(nextIdx);
+      }
+      const nextActive = nextIdx !== null;
+      if (lastReportedActiveRef.current !== nextActive) {
+        lastReportedActiveRef.current = nextActive;
+        onScrubActiveChangeRef.current(nextActive);
+      }
+    }, []);
+
+    useEffect(() => {
+      applyScrub(null);
+    }, [resetToken, applyScrub]);
+
+    const panResponder = useMemo(
+      () =>
+        PanResponder.create({
+          onStartShouldSetPanResponder: () => true,
+          onMoveShouldSetPanResponder: () => true,
+          onPanResponderTerminationRequest: () => false,
+          onPanResponderGrant: (evt) => {
+            const len = coordsLengthRef.current;
+            if (len <= 1) return;
+            const x = evt.nativeEvent.locationX - padLeft;
+            const idx = Math.max(0, Math.min(len - 1, Math.round((x / plotW) * (len - 1))));
+            applyScrub(idx);
+            lastHapticIdxRef.current = idx;
+            triggerHaptic("light");
+          },
+          onPanResponderMove: (evt) => {
+            const len = coordsLengthRef.current;
+            if (len <= 1) return;
+            const x = evt.nativeEvent.locationX - padLeft;
+            const idx = Math.max(0, Math.min(len - 1, Math.round((x / plotW) * (len - 1))));
+            applyScrub(idx);
+            if (Math.abs(idx - lastHapticIdxRef.current) >= 8) {
+              lastHapticIdxRef.current = idx;
+              triggerHaptic("light");
+            }
+          },
+          onPanResponderRelease: () => {},
+        }),
+      [plotW, padLeft, applyScrub]
+    );
+
+    const activePoint = useMemo(() => {
+      if (curveGeometry.coords.length === 0) return null;
+      if (scrubIdx != null && curveGeometry.coords[scrubIdx]) {
+        return curveGeometry.coords[scrubIdx];
+      }
+      if (curveGeometry.lastActualIdx >= 0 && curveGeometry.coords[curveGeometry.lastActualIdx]) {
+        const lastPt = curveGeometry.coords[curveGeometry.lastActualIdx];
+        if (
+          curveGeometry.sunInfo &&
+          Math.abs(curveGeometry.coords[curveGeometry.sunInfo.nowIdx]?.minute - lastPt.minute) > 25
+        ) {
+          return curveGeometry.coords[curveGeometry.sunInfo.nowIdx];
+        }
+        return lastPt;
+      }
+      if (curveGeometry.sunInfo && curveGeometry.coords[curveGeometry.sunInfo.nowIdx]) {
+        return curveGeometry.coords[curveGeometry.sunInfo.nowIdx];
+      }
+      for (let i = curveGeometry.coords.length - 1; i >= 0; i--) {
+        if (curveGeometry.coords[i].estimatedKw != null && curveGeometry.coords[i].estimatedKw! > 0.02) {
+          return curveGeometry.coords[i];
+        }
+      }
+      return curveGeometry.coords[Math.floor(curveGeometry.coords.length / 2)];
+    }, [curveGeometry, scrubIdx]);
+
+    const isScrubbing = scrubIdx != null;
+    const isOfflineFallbackEstPt =
+      activePoint != null &&
+      activePoint.actualKw == null &&
+      activePoint.estimatedKw == null &&
+      overviewTodayEst &&
+      activePoint.minute <= nowMinuteOfDay &&
+      activePoint.expectedKw > 0.01;
+    const fallbackEstKw = isOfflineFallbackEstPt
+      ? Math.abs(activePoint!.minute - nowMinuteOfDay) <= 10 && overviewLiveKw > 0.02
+        ? overviewLiveKw
+        : activePoint!.expectedKw
+      : null;
+    const isRealPt = activePoint?.actualKw != null;
+    const isEstPt = !isRealPt && (activePoint?.estimatedKw != null || fallbackEstKw != null);
+    const displayKw = isRealPt
+      ? activePoint!.actualKw!
+      : isEstPt
+      ? activePoint!.estimatedKw ?? fallbackEstKw!
+      : null;
+    const kwStr = displayKw != null ? `${isEstPt ? "~" : ""}${displayKw.toFixed(2)}` : "--";
+
+    return (
+      <>
+        {/* Aligned Scrubbing Telemetry Header */}
+        <View style={styles.scrubRow}>
+          <Pressable
+            onPress={() => {
+              if (scrubIdx != null) {
+                triggerHaptic("light");
+                applyScrub(null);
+              }
+            }}
+            style={styles.scrubLeftCol}
+          >
+            <Text style={[styles.scrubTime, TABULAR_NUMS]}>
+              {activePoint ? formatClock12h(activePoint.time) : isHydrating ? "..." : "--"}
+              {" · "}
+              <Text style={isScrubbing ? styles.scrubModeSelected : undefined}>
+                {isScrubbing ? hc.scrubSelected : hc.scrubLatest}
+              </Text>
+            </Text>
+
+            {isHydrating ? (
+              <SkeletonBox width={190} height={24} borderRadius={6} style={{ marginTop: 4 }} />
+            ) : (
+              <View style={styles.scrubValues}>
+                {isScrubbing ? (
+                  <Text
+                    style={[
+                      styles.scrubActual,
+                      { color: palette.textPrimary },
+                      TABULAR_NUMS,
+                      isEstPt && { color: palette.isDark ? "#FBBF24" : "#B45309" },
+                    ]}
+                  >
+                    {kwStr} <Text style={[styles.scrubUnitInline, { color: palette.textMuted }]}>kW</Text>
+                  </Text>
+                ) : (
+                  <RollingNumber
+                    value={kwStr}
+                    suffix=" kW"
+                    style={[
+                      styles.scrubActual,
+                      { color: palette.textPrimary },
+                      isEstPt && { color: palette.isDark ? "#FBBF24" : "#B45309" },
+                    ]}
+                    suffixStyle={[styles.scrubUnitInline, { color: palette.textMuted }]}
+                  />
+                )}
+
+                {isRealPt || isEstPt ? (
+                  <View
+                    style={
+                      isEstPt
+                        ? [
+                            styles.sourceBadgeEst,
+                            palette.isDark && {
+                              backgroundColor: "rgba(245,158,11,0.16)",
+                              borderColor: "rgba(251,191,36,0.35)",
+                            },
+                          ]
+                        : [
+                            styles.sourceBadgeReal,
+                            palette.isDark && {
+                              backgroundColor: "rgba(16,185,129,0.16)",
+                              borderColor: "rgba(52,211,153,0.35)",
+                            },
+                          ]
+                    }
+                  >
+                    <Text
+                      style={[
+                        styles.sourceBadgeText,
+                        {
+                          color: isEstPt
+                            ? palette.isDark
+                              ? "#FCD34D"
+                              : "#B45309"
+                            : palette.isDark
+                            ? "#6EE7B7"
+                            : "#047857",
+                        },
+                      ]}
+                    >
+                      {isEstPt ? (isMixed ? hc.outageBufTag : hc.estimatedTag) : hc.realTag}
+                    </Text>
+                  </View>
+                ) : null}
+
+                <View
+                  style={[
+                    styles.expectedChip,
+                    palette.isDark && {
+                      backgroundColor: "rgba(245,158,11,0.14)",
+                      borderColor: "rgba(251,191,36,0.28)",
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.expectedChipText,
+                      { color: palette.isDark ? "#FCD34D" : "#B45309" },
+                      TABULAR_NUMS,
+                    ]}
+                  >
+                    {hc.legSky} {activePoint ? activePoint.expectedKw.toFixed(2) : "--"} kW
+                  </Text>
+                </View>
+
+                {showDcOverlay && activePoint?.dcKw != null ? (
+                  <Text style={[styles.overlayVal, TABULAR_NUMS, { color: "#4F46E5" }]}>
+                    {hc.btnPanelPower} {activePoint.dcKw.toFixed(2)}
+                  </Text>
+                ) : null}
+                {showPrevDayOverlay && activePoint?.prevDayKw != null ? (
+                  <Text style={[styles.overlayVal, TABULAR_NUMS, { color: "#475569" }]}>
+                    {yesterdayLabel} {activePoint.prevDayKw.toFixed(2)}
+                  </Text>
+                ) : null}
+              </View>
+            )}
+          </Pressable>
+
+          {isHydrating ? (
+            <SkeletonBox width={54} height={30} borderRadius={8} />
+          ) : matchPct != null ? (
+            <DayScoreRightBox matchPct={matchPct} label={hc.dayScore} />
+          ) : null}
+        </View>
+
+        {/* Two-Layer Memoized Chart (static spline + lightweight crosshair overlay) */}
+        {isHydrating ? (
+          loadError ? (
+            <View style={styles.retryBox}>
+              <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
+                {loadFailedHint} {syncStatusHint}
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.chartSkeletonWrap}>
+              <SkeletonBox width="100%" height={182} borderRadius={14} />
+            </View>
+          )
+        ) : (
+          <View style={{ width: chartW, height: chartH }} {...panResponder.panHandlers}>
+            <DayCurveStaticSvg
+              chartW={chartW}
+              chartH={chartH}
+              padLeft={padLeft}
+              padRight={padRight}
+              padTop={padTop}
+              plotW={plotW}
+              plotH={plotH}
+              baselineY={baselineY}
+              geometry={curveGeometry}
+              showDcOverlay={showDcOverlay}
+              showPrevDayOverlay={showPrevDayOverlay}
+              comparePlants={comparePlants}
+              isScrubbing={isScrubbing}
+              sunriseText={sunriseAxis}
+              sunsetText={sunsetAxis}
+              positiveColor={palette.positiveColor}
+              solarGoldColor={palette.solarGoldColor}
+              isDark={palette.isDark}
+            />
+            {curveGeometry.sunInfo ? (
+              <LiveSunBeacon
+                sun={curveGeometry.sunInfo}
+                dimmed={isScrubbing}
+                active={!isScrubbing && isForeground}
+              />
+            ) : null}
+            <DayScrubOverlaySvg
+              chartW={chartW}
+              chartH={chartH}
+              padTop={padTop}
+              baselineY={baselineY}
+              activePoint={activePoint}
+              visible={isScrubbing || !curveGeometry.sunInfo}
+              showDcOverlay={showDcOverlay}
+              showPrevDayOverlay={showPrevDayOverlay}
+            />
+            {isScrubbing && activePoint
+              ? (() => {
+                  const pillW = 160;
+                  const pillLeft = Math.max(
+                    6,
+                    Math.min(chartW - pillW - 6, activePoint.x - pillW / 2)
+                  );
+                  const anchorY = activePoint.actY ?? activePoint.estY ?? activePoint.expY;
+                  const pillTop = Math.max(4, Math.min(baselineY - 48, anchorY - 48));
+                  const floatEstPt =
+                    activePoint.actualKw == null && activePoint.estimatedKw != null;
+                  const floatRealPt = activePoint.actualKw != null;
+                  const valText = floatRealPt
+                    ? `${activePoint.actualKw!.toFixed(2)} kW`
+                    : floatEstPt
+                    ? `~${activePoint.estimatedKw!.toFixed(2)} kW`
+                    : "--";
+                  return (
+                    <View
+                      pointerEvents="none"
+                      style={[
+                        styles.scrubFloatPill,
+                        {
+                          width: pillW,
+                          left: pillLeft,
+                          top: pillTop,
+                          backgroundColor: palette.isDark
+                            ? "rgba(15, 23, 42, 0.94)"
+                            : "rgba(255, 255, 255, 0.96)",
+                          borderColor: palette.cardBorder,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.scrubFloatTime,
+                          { color: palette.textMuted },
+                          TABULAR_NUMS,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {formatClock12h(activePoint.time)}
+                        {floatEstPt
+                          ? ` · ${isMixed ? hc.outageBufTag : hc.estimatedTag}`
+                          : floatRealPt
+                          ? ` · ${hc.realTag}`
+                          : ""}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.scrubFloatVals,
+                          { color: palette.textPrimary },
+                          TABULAR_NUMS,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        <Text
+                          style={{
+                            color: floatEstPt
+                              ? palette.isDark
+                                ? "#FB923C"
+                                : "#EA580C"
+                              : palette.positiveColor,
+                          }}
+                        >
+                          {valText}
+                        </Text>
+                        {" · "}
+                        <Text style={{ color: palette.solarGoldColor }}>
+                          ~{activePoint.expectedKw.toFixed(2)}
+                        </Text>
+                      </Text>
+                    </View>
+                  );
+                })()
+              : null}
+          </View>
+        )}
+      </>
+    );
+  }
+);
+
 export const HistoryScreen: React.FC = React.memo(() => {
-  const { user, activeContext, atmosphereMode, overview, dataVersion, isForeground, registerBackInterceptor } =
-    useSolarApp();
+  const { user, activeContext, atmosphereMode, dataVersion, isForeground, istYmd } =
+    useSolarMeta();
+  const { isOffline, isDeviceOffline } = useSolarSyncStatus();
+  const isTabActive = useIsTabActive();
+  const overview = useSolarOverview();
+  const { registerBackInterceptor } = useSolarActions();
   const { lang, copy } = useAppLanguage();
   const hc = copy.history;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
@@ -1229,16 +1722,28 @@ export const HistoryScreen: React.FC = React.memo(() => {
     [hc.modes]
   );
 
-  const todayParts = useMemo(() => getTodayIstParts(), []);
-  const todayYmd = todayParts.ymd;
+  const todayYmd = istYmd;
   const currentYm = todayYmd.slice(0, 7);
   const currentYear = parseInt(todayYmd.slice(0, 4), 10) || 2026;
+  const prevTodayYmdRef = useRef<string>(todayYmd);
 
   const [mode, setMode] = useState<HistoryMode>("day");
   const [selectedDate, setSelectedDate] = useState<string>(todayYmd);
   const [selectedWeekEnd, setSelectedWeekEnd] = useState<string>(todayYmd);
   const [selectedYm, setSelectedYm] = useState<string>(currentYm);
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
+
+  useEffect(() => {
+    const prevToday = prevTodayYmdRef.current;
+    if (prevToday === todayYmd) return;
+    prevTodayYmdRef.current = todayYmd;
+    const prevYm = prevToday.slice(0, 7);
+    const prevYr = parseInt(prevToday.slice(0, 4), 10) || currentYear;
+    setSelectedDate((d) => (d === prevToday ? todayYmd : d));
+    setSelectedWeekEnd((w) => (w === prevToday ? todayYmd : w));
+    setSelectedYm((ym) => (ym === prevYm ? currentYm : ym));
+    setSelectedYear((y) => (y === prevYr ? currentYear : y));
+  }, [todayYmd, currentYm, currentYear]);
 
   const getHistoryCacheKey = useCallback(
     (ctx: string, m: HistoryMode, d: string, weekEnd: string, ym: string, yr: number) => {
@@ -1253,9 +1758,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const [data, setData] = useState<HistoryPayload | null>(() =>
     solarClient.readMemCache<HistoryPayload>(initialCacheKey)
   );
-  const [refreshing, setRefreshing] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<boolean>(false);
-  const [scrubIdx, setScrubIdx] = useState<number | null>(null);
+  const [isScrubActive, setIsScrubActive] = useState<boolean>(false);
+  const [scrubResetToken, setScrubResetToken] = useState<number>(0);
   const [comparePlants, setComparePlants] = useState<boolean>(false);
   const [showDcOverlay, setShowDcOverlay] = useState<boolean>(false);
   const [showPrevDayOverlay, setShowPrevDayOverlay] = useState<boolean>(false);
@@ -1263,10 +1768,13 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
 
   const requestSeqRef = useRef<number>(0);
+  const lastFetchedVersionRef = useRef<number>(-1);
+  const dataVersionRef = useRef<number>(dataVersion);
+  dataVersionRef.current = dataVersion;
   const hasOverview = Boolean(overview);
   const monthScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const didAutoScrollMonthRef = useRef<string>("");
-  const [nowMinuteOfDay, setNowMinuteOfDay] = useState<number>(() => todayParts.minuteOfDay);
+  const [nowMinuteOfDay, setNowMinuteOfDay] = useState<number>(() => getTodayIstParts().minuteOfDay);
 
   const dataRef = useRef<HistoryPayload | null>(data);
   dataRef.current = data;
@@ -1290,7 +1798,8 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
   const handleSelectMode = useCallback(
     (nextMode: HistoryMode) => {
-      setScrubIdx(null);
+      setScrubResetToken((n) => n + 1);
+      setIsScrubActive(false);
       setSelectedBarIdx(null);
       if (nextMode === "month") didAutoScrollMonthRef.current = "";
       hydrateInstant(activeContext, nextMode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
@@ -1301,7 +1810,8 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
   const handleSelectDate = useCallback(
     (nextDate: string) => {
-      setScrubIdx(null);
+      setScrubResetToken((n) => n + 1);
+      setIsScrubActive(false);
       hydrateInstant(activeContext, "day", nextDate, selectedWeekEnd, selectedYm, selectedYear);
       setSelectedDate(nextDate);
     },
@@ -1386,7 +1896,8 @@ export const HistoryScreen: React.FC = React.memo(() => {
         return solarClient.getSavings(activeContext);
       };
 
-      const [historyPayload, savingsPayload] = await Promise.all([
+      const [{ exportSolarPdfWithPrompt }, historyPayload, savingsPayload] = await Promise.all([
+        import("../services/solarPdfService"),
         resolveHistory(),
         resolveSavings(),
       ]);
@@ -1455,6 +1966,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
           if (lastYmd && lastYmd !== weekEnd) return;
         }
         setLoadError(false);
+        lastFetchedVersionRef.current = dataVersionRef.current;
         setData(fresh);
       } else if (!hasLocal && !dataRef.current) {
         setLoadError(true);
@@ -1464,12 +1976,16 @@ export const HistoryScreen: React.FC = React.memo(() => {
   );
 
   useEffect(() => {
-    setScrubIdx(null);
+    setScrubResetToken((n) => n + 1);
+    setIsScrubActive(false);
     setSelectedBarIdx(null);
     hydrateInstant(activeContext, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
-    if (hasOverview) {
-      loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
-    }
+  }, [mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear, activeContext, hydrateInstant]);
+
+  useEffect(() => {
+    if (!hasOverview) return;
+    if (!isTabActive && dataRef.current) return;
+    loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
   }, [
     mode,
     selectedDate,
@@ -1479,7 +1995,27 @@ export const HistoryScreen: React.FC = React.memo(() => {
     activeContext,
     dataVersion,
     hasOverview,
-    hydrateInstant,
+    isTabActive,
+    isOffline,
+    loadHistory,
+  ]);
+
+  useEffect(() => {
+    if (!loadError || !isForeground || !isTabActive || isDeviceOffline) return;
+    const retryTimer = setTimeout(() => {
+      loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
+    }, 6000);
+    return () => clearTimeout(retryTimer);
+  }, [
+    loadError,
+    isForeground,
+    isTabActive,
+    isDeviceOffline,
+    mode,
+    selectedDate,
+    selectedWeekEnd,
+    selectedYm,
+    selectedYear,
     loadHistory,
   ]);
 
@@ -1487,16 +2023,22 @@ export const HistoryScreen: React.FC = React.memo(() => {
     const key = getHistoryCacheKey(activeContext, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
     const swrTs = solarClient.readSwrUpdatedAt(key) || 0;
     const stale = Date.now() - swrTs > 45000;
-    if (!dataRef.current || loadError || stale) {
+    const versionBehind = lastFetchedVersionRef.current !== dataVersion;
+    if (!dataRef.current || loadError || stale || versionBehind) {
       loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
     }
-  }, [loadError, activeContext, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear, getHistoryCacheKey, loadHistory]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
-    setRefreshing(false);
-  }, [mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear, loadHistory]);
+  }, [
+    loadError,
+    activeContext,
+    mode,
+    selectedDate,
+    selectedWeekEnd,
+    selectedYm,
+    selectedYear,
+    dataVersion,
+    getHistoryCacheKey,
+    loadHistory,
+  ]);
 
   // 5-minute plot dimensions
   const chartW = Math.max(280, screenWidth - 38);
@@ -1883,73 +2425,6 @@ export const HistoryScreen: React.FC = React.memo(() => {
     hc,
   ]);
 
-  const coordsLengthRef = useRef(0);
-  coordsLengthRef.current = curveGeometry.coords.length;
-  const lastScrubIdxRef = useRef<number | null>(null);
-  const lastHapticIdxRef = useRef<number>(-1);
-
-  const panResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
-        onPanResponderTerminationRequest: () => false,
-        onPanResponderGrant: (evt) => {
-          const len = coordsLengthRef.current;
-          if (len <= 1) return;
-          const x = evt.nativeEvent.locationX - padLeft;
-          const idx = Math.max(0, Math.min(len - 1, Math.round((x / plotW) * (len - 1))));
-          lastScrubIdxRef.current = idx;
-          setScrubIdx(idx);
-          lastHapticIdxRef.current = idx;
-          triggerHaptic("light");
-        },
-        onPanResponderMove: (evt) => {
-          const len = coordsLengthRef.current;
-          if (len <= 1) return;
-          const x = evt.nativeEvent.locationX - padLeft;
-          const idx = Math.max(0, Math.min(len - 1, Math.round((x / plotW) * (len - 1))));
-          if (lastScrubIdxRef.current !== idx) {
-            lastScrubIdxRef.current = idx;
-            setScrubIdx(idx);
-          }
-          if (Math.abs(idx - lastHapticIdxRef.current) >= 8) {
-            lastHapticIdxRef.current = idx;
-            triggerHaptic("light");
-          }
-        },
-        onPanResponderRelease: () => {},
-      }),
-    [plotW]
-  );
-
-  const activePoint = useMemo(() => {
-    if (curveGeometry.coords.length === 0) return null;
-    if (scrubIdx != null && curveGeometry.coords[scrubIdx]) {
-      return curveGeometry.coords[scrubIdx];
-    }
-    if (curveGeometry.lastActualIdx >= 0 && curveGeometry.coords[curveGeometry.lastActualIdx]) {
-      const lastPt = curveGeometry.coords[curveGeometry.lastActualIdx];
-      // If inverter stopped hours earlier during Today daylight, show current IST time instead of stale point
-      if (
-        curveGeometry.sunInfo &&
-        Math.abs(curveGeometry.coords[curveGeometry.sunInfo.nowIdx]?.minute - lastPt.minute) > 25
-      ) {
-        return curveGeometry.coords[curveGeometry.sunInfo.nowIdx];
-      }
-      return lastPt;
-    }
-    if (curveGeometry.sunInfo && curveGeometry.coords[curveGeometry.sunInfo.nowIdx]) {
-      return curveGeometry.coords[curveGeometry.sunInfo.nowIdx];
-    }
-    for (let i = curveGeometry.coords.length - 1; i >= 0; i--) {
-      if (curveGeometry.coords[i].estimatedKw != null && curveGeometry.coords[i].estimatedKw! > 0.02) {
-        return curveGeometry.coords[i];
-      }
-    }
-    return curveGeometry.coords[Math.floor(curveGeometry.coords.length / 2)];
-  }, [curveGeometry, scrubIdx]);
-
   const dayTruth = useMemo(() => {
     const ds = data?.daySummary;
     const hasRealSamples = curveGeometry.lastActualIdx >= 0;
@@ -2041,6 +2516,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
           dataStatus: d.dataStatus,
           ymd: d.ymd,
           isToday: d.ymd === todayYmd,
+          perPlant: d.perPlant,
         };
       });
     }
@@ -2060,6 +2536,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
         dataStatus: d.dataStatus,
         ymd: d.ymd,
         isToday: d.ymd === todayYmd,
+        perPlant: d.perPlant,
       }));
     }
     if (mode === "year") {
@@ -2074,6 +2551,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
           value: m.kwh,
           ymd: undefined,
           isToday: (data?.selectedYear || selectedYear) === currentYear && m.month === activeMonthNum,
+          perPlant: m.perPlant,
         };
       });
     }
@@ -2109,8 +2587,8 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
   const handleClearSelectionBack = useCallback(() => {
     configureNextEase("snappy");
-    lastScrubIdxRef.current = null;
-    setScrubIdx(null);
+    setScrubResetToken((n) => n + 1);
+    setIsScrubActive(false);
     setSelectedBarIdx(null);
     return true;
   }, []);
@@ -2148,7 +2626,6 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const attribution = data?.attribution || null;
   const hasDcCurve = Boolean(data?.daySummary?.hasDcCurve);
   const hasPrevDayCurve = Boolean(data?.daySummary?.hasPrevDayCurve);
-  const isScrubbing = scrubIdx != null;
   const hasTwoLineBarLabels = mode === "week";
   const axisBottomOffset = hasTwoLineBarLabels ? 36 : 23;
   const barsContainerHeight = hasTwoLineBarLabels ? 186 : 173;
@@ -2159,14 +2636,11 @@ export const HistoryScreen: React.FC = React.memo(() => {
     <ScrollView
       style={styles.container}
       contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
-      refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
-      }
       showsVerticalScrollIndicator={false}
     >
       <TabFocusObserver onFocus={handleTabFocus} />
       <TabBackInterceptorGate
-        enabled={scrubIdx !== null || selectedBarIdx !== null}
+        enabled={isScrubActive || selectedBarIdx !== null}
         register={registerBackInterceptor}
         onBack={handleClearSelectionBack}
       />
@@ -2179,6 +2653,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
           </Text>
           <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
             {overview?.meta.plantName || user.plantName || "Solar"} · {hc.subtitle}
+            {isOffline && data
+              ? ` · ${isDeviceOffline ? copy.common.offlineSaved : copy.common.reconnecting}`
+              : ""}
           </Text>
         </View>
         <View style={styles.headerActions}>
@@ -2272,324 +2749,39 @@ export const HistoryScreen: React.FC = React.memo(() => {
                 { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
               ]}
             >
-              {/* Aligned Scrubbing Telemetry Header */}
-              <View style={styles.scrubRow}>
-                <Pressable
-                  onPress={() => {
-                    if (scrubIdx != null) {
-                      triggerHaptic("light");
-                      lastScrubIdxRef.current = null;
-                      setScrubIdx(null);
-                    }
-                  }}
-                  style={styles.scrubLeftCol}
-                >
-                  <Text style={[styles.scrubTime, TABULAR_NUMS]}>
-                    {activePoint ? formatClock12h(activePoint.time) : isHydrating ? "..." : "--"}
-                    {" · "}
-                    <Text style={isScrubbing ? styles.scrubModeSelected : undefined}>
-                      {isScrubbing ? hc.scrubSelected : hc.scrubLatest}
-                    </Text>
-                  </Text>
-
-                  {isHydrating ? (
-                    <SkeletonBox width={190} height={24} borderRadius={6} style={{ marginTop: 4 }} />
-                  ) : (() => {
-                    const isOfflineFallbackEstPt =
-                      activePoint != null &&
-                      activePoint.actualKw == null &&
-                      activePoint.estimatedKw == null &&
-                      dayTruth.overviewTodayEst &&
-                      activePoint.minute <= nowMinuteOfDay &&
-                      activePoint.expectedKw > 0.01;
-                    const fallbackEstKw = isOfflineFallbackEstPt
-                      ? Math.abs(activePoint!.minute - nowMinuteOfDay) <= 10 &&
-                        (overview?.liveDial?.currentPowerKw ?? 0) > 0.02
-                        ? overview!.liveDial.currentPowerKw
-                        : activePoint!.expectedKw
-                      : null;
-                    const isRealPt = activePoint?.actualKw != null;
-                    const isEstPt =
-                      !isRealPt && (activePoint?.estimatedKw != null || fallbackEstKw != null);
-                    const displayKw = isRealPt
-                      ? activePoint!.actualKw!
-                      : isEstPt
-                      ? activePoint!.estimatedKw ?? fallbackEstKw!
-                      : null;
-                    const kwStr =
-                      displayKw != null ? `${isEstPt ? "~" : ""}${displayKw.toFixed(2)}` : "--";
-                    return (
-                      <View style={styles.scrubValues}>
-                        {isScrubbing ? (
-                          <Text
-                            style={[
-                              styles.scrubActual,
-                              { color: palette.textPrimary },
-                              TABULAR_NUMS,
-                              isEstPt && { color: palette.isDark ? "#FBBF24" : "#B45309" },
-                            ]}
-                          >
-                            {kwStr} <Text style={[styles.scrubUnitInline, { color: palette.textMuted }]}>kW</Text>
-                          </Text>
-                        ) : (
-                          <RollingNumber
-                            value={kwStr}
-                            suffix=" kW"
-                            style={[
-                              styles.scrubActual,
-                              { color: palette.textPrimary },
-                              isEstPt && { color: palette.isDark ? "#FBBF24" : "#B45309" },
-                            ]}
-                            suffixStyle={[styles.scrubUnitInline, { color: palette.textMuted }]}
-                          />
-                        )}
-
-                        {(isRealPt || isEstPt) ? (
-                          <View
-                            style={
-                              isEstPt
-                                ? [
-                                    styles.sourceBadgeEst,
-                                    palette.isDark && {
-                                      backgroundColor: "rgba(245,158,11,0.16)",
-                                      borderColor: "rgba(251,191,36,0.35)",
-                                    },
-                                  ]
-                                : [
-                                    styles.sourceBadgeReal,
-                                    palette.isDark && {
-                                      backgroundColor: "rgba(16,185,129,0.16)",
-                                      borderColor: "rgba(52,211,153,0.35)",
-                                    },
-                                  ]
-                            }
-                          >
-                            <Text
-                              style={[
-                                styles.sourceBadgeText,
-                                {
-                                  color: isEstPt
-                                    ? palette.isDark
-                                      ? "#FCD34D"
-                                      : "#B45309"
-                                    : palette.isDark
-                                    ? "#6EE7B7"
-                                    : "#047857",
-                                },
-                              ]}
-                            >
-                              {isEstPt
-                                ? dayTruth.isMixed
-                                  ? hc.outageBufTag
-                                  : hc.estimatedTag
-                                : hc.realTag}
-                            </Text>
-                          </View>
-                        ) : null}
-
-                        <View
-                          style={[
-                            styles.expectedChip,
-                            palette.isDark && {
-                              backgroundColor: "rgba(245,158,11,0.14)",
-                              borderColor: "rgba(251,191,36,0.28)",
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.expectedChipText,
-                              { color: palette.isDark ? "#FCD34D" : "#B45309" },
-                              TABULAR_NUMS,
-                            ]}
-                          >
-                            {hc.legSky} {activePoint ? activePoint.expectedKw.toFixed(2) : "--"} kW
-                          </Text>
-                        </View>
-
-                        {showDcOverlay && activePoint?.dcKw != null ? (
-                          <Text style={[styles.overlayVal, TABULAR_NUMS, { color: "#4F46E5" }]}>
-                            {hc.btnPanelPower} {activePoint.dcKw.toFixed(2)}
-                          </Text>
-                        ) : null}
-                        {showPrevDayOverlay && activePoint?.prevDayKw != null ? (
-                          <Text style={[styles.overlayVal, TABULAR_NUMS, { color: "#475569" }]}>
-                            {copy.common.yesterday} {activePoint.prevDayKw.toFixed(2)}
-                          </Text>
-                        ) : null}
-                      </View>
-                    );
-                  })()}
-                </Pressable>
-
-                {isHydrating ? (
-                  <SkeletonBox width={54} height={30} borderRadius={8} />
-                ) : data.daySummary.matchPct != null ? (
-                  <View style={styles.scoreRightBox}>
-                    <Text style={styles.matchLabel}>{hc.dayScore}</Text>
-                    <RollingNumber
-                      value={data.daySummary.matchPct}
-                      suffix="%"
-                      style={[
-                        styles.matchPct,
-                        {
-                          color:
-                            data.daySummary.matchPct >= 90
-                              ? "#059669"
-                              : data.daySummary.matchPct >= 70
-                              ? "#0284C7"
-                              : "#D97706",
-                        },
-                      ]}
-                      suffixStyle={[
-                        styles.matchPct,
-                        {
-                          color:
-                            data.daySummary.matchPct >= 90
-                              ? "#059669"
-                              : data.daySummary.matchPct >= 70
-                              ? "#0284C7"
-                              : "#D97706",
-                        },
-                      ]}
-                    />
-                  </View>
-                ) : null}
-              </View>
-
-              {/* Two-Layer Memoized Chart (static spline + lightweight crosshair overlay) */}
-              {isHydrating ? (
-                loadError ? (
-                  <View style={styles.retryBox}>
-                    <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
-                      {copy.common.loadFailedHint}
-                    </Text>
-                    <SpringPressable
-                      onPress={() => {
-                        triggerHaptic("light");
-                        loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
-                      }}
-                      style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
-                    >
-                      <Text style={styles.retryPillText}>{copy.common.tapToRetry}</Text>
-                    </SpringPressable>
-                  </View>
-                ) : (
-                  <View style={styles.chartSkeletonWrap}>
-                    <SkeletonBox width="100%" height={182} borderRadius={14} />
-                  </View>
-                )
-              ) : (
-                <View style={{ width: chartW, height: chartH }} {...panResponder.panHandlers}>
-                    <DayCurveStaticSvg
-                    chartW={chartW}
-                    chartH={chartH}
-                    padLeft={padLeft}
-                    padRight={padRight}
-                    padTop={padTop}
-                    plotW={plotW}
-                    plotH={plotH}
-                    baselineY={baselineY}
-                    geometry={curveGeometry}
-                    showDcOverlay={showDcOverlay}
-                    showPrevDayOverlay={showPrevDayOverlay}
-                    comparePlants={comparePlants}
-                    isScrubbing={isScrubbing}
-                    sunriseText={sunriseAxis}
-                    sunsetText={sunsetAxis}
-                    positiveColor={palette.positiveColor}
-                    solarGoldColor={palette.solarGoldColor}
-                    isDark={palette.isDark}
-                  />
-                  {curveGeometry.sunInfo ? (
-                    <LiveSunBeacon
-                      sun={curveGeometry.sunInfo}
-                      dimmed={isScrubbing}
-                      active={!isScrubbing && isForeground}
-                    />
-                  ) : null}
-                  <DayScrubOverlaySvg
-                    chartW={chartW}
-                    chartH={chartH}
-                    padTop={padTop}
-                    baselineY={baselineY}
-                    activePoint={activePoint}
-                    visible={isScrubbing || !curveGeometry.sunInfo}
-                    showDcOverlay={showDcOverlay}
-                    showPrevDayOverlay={showPrevDayOverlay}
-                  />
-                  {isScrubbing && activePoint ? (() => {
-                    const pillW = 160;
-                    const pillLeft = Math.max(6, Math.min(chartW - pillW - 6, activePoint.x - pillW / 2));
-                    const anchorY = activePoint.actY ?? activePoint.estY ?? activePoint.expY;
-                    const pillTop = Math.max(4, Math.min(baselineY - 48, anchorY - 48));
-                    const isEstPt = activePoint.actualKw == null && activePoint.estimatedKw != null;
-                    const isRealPt = activePoint.actualKw != null;
-                    const valText = isRealPt
-                      ? `${activePoint.actualKw!.toFixed(2)} kW`
-                      : isEstPt
-                      ? `~${activePoint.estimatedKw!.toFixed(2)} kW`
-                      : "--";
-                    return (
-                      <View
-                        pointerEvents="none"
-                        style={[
-                          styles.scrubFloatPill,
-                          {
-                            width: pillW,
-                            left: pillLeft,
-                            top: pillTop,
-                            backgroundColor: palette.isDark
-                              ? "rgba(15, 23, 42, 0.94)"
-                              : "rgba(255, 255, 255, 0.96)",
-                            borderColor: palette.cardBorder,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.scrubFloatTime,
-                            { color: palette.textMuted },
-                            TABULAR_NUMS,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {formatClock12h(activePoint.time)}
-                          {isEstPt
-                            ? ` · ${dayTruth.isMixed ? hc.outageBufTag : hc.estimatedTag}`
-                            : isRealPt
-                            ? ` · ${hc.realTag}`
-                            : ""}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.scrubFloatVals,
-                            { color: palette.textPrimary },
-                            TABULAR_NUMS,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          <Text
-                            style={{
-                              color: isEstPt
-                                ? palette.isDark
-                                  ? "#FB923C"
-                                  : "#EA580C"
-                                : palette.positiveColor,
-                            }}
-                          >
-                            {valText}
-                          </Text>
-                          {" · "}
-                          <Text style={{ color: palette.solarGoldColor }}>
-                            ~{activePoint.expectedKw.toFixed(2)}
-                          </Text>
-                        </Text>
-                      </View>
-                    );
-                  })() : null}
-                </View>
-              )}
+              <DayInteractiveChartStage
+                chartW={chartW}
+                chartH={chartH}
+                padLeft={padLeft}
+                padRight={padRight}
+                padTop={padTop}
+                plotW={plotW}
+                plotH={plotH}
+                baselineY={baselineY}
+                curveGeometry={curveGeometry}
+                isHydrating={isHydrating}
+                loadError={loadError}
+                matchPct={data?.daySummary.matchPct}
+                isMixed={dayTruth.isMixed}
+                overviewTodayEst={dayTruth.overviewTodayEst}
+                overviewLiveKw={Number(overview?.liveDial?.currentPowerKw ?? 0)}
+                nowMinuteOfDay={nowMinuteOfDay}
+                showDcOverlay={showDcOverlay}
+                showPrevDayOverlay={showPrevDayOverlay}
+                comparePlants={comparePlants}
+                sunriseAxis={sunriseAxis}
+                sunsetAxis={sunsetAxis}
+                palette={palette}
+                hc={hc}
+                yesterdayLabel={copy.common.yesterday}
+                loadFailedHint={copy.common.loadFailedHint}
+                syncStatusHint={
+                  isDeviceOffline ? copy.common.waitingNetworkHint : copy.common.autoUpdatingHint
+                }
+                isForeground={isForeground}
+                resetToken={scrubResetToken}
+                onScrubActiveChange={setIsScrubActive}
+              />
 
               {!isHydrating && dayTruth.hasAnyEstimated && !dayTruth.isGridOff ? (
                 <View
@@ -2732,7 +2924,9 @@ export const HistoryScreen: React.FC = React.memo(() => {
                     </Text>
                   </SpringPressable>
 
-                  {data?.isCombined && (data.plants?.length || 0) > 1 ? (
+                  {(data?.fleetPlantCount ?? overview?.fleetPlantCount ?? user.plants?.length ?? 1) >= 2 &&
+                  data?.isCombined &&
+                  (data.plants?.length || 0) >= 2 ? (
                     <SpringPressable
                       onPress={() => {
                         configureNextEase("snappy");
@@ -2993,6 +3187,36 @@ export const HistoryScreen: React.FC = React.memo(() => {
                   )}
                 </View>
 
+                {(data?.fleetPlantCount ?? overview?.fleetPlantCount ?? user.plants?.length ?? 1) >= 2 &&
+                data?.isCombined &&
+                (data?.plants?.length || 0) >= 2 ? (
+                  <SpringPressable
+                    onPress={() => {
+                      configureNextEase("snappy");
+                      setComparePlants((v) => !v);
+                    }}
+                    style={[
+                      styles.togglePill,
+                      { backgroundColor: palette.subSurfaceBg, borderColor: palette.cardBorder, marginRight: 6 },
+                      comparePlants &&
+                        (palette.isDark
+                          ? { backgroundColor: "rgba(16,185,129,0.20)", borderColor: "#34D399" }
+                          : styles.togglePillEmerald),
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.togglePillText,
+                        { color: palette.textMuted },
+                        comparePlants && { color: palette.positiveColor },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {hc.btnSystems}
+                    </Text>
+                  </SpringPressable>
+                ) : null}
+
                 {selectedBarIdx != null && activeBars[selectedBarIdx] ? (() => {
                   const selBar = activeBars[selectedBarIdx];
                   const tariff = overview?.energy?.tariffPerKwh ?? 7.35;
@@ -3027,10 +3251,16 @@ export const HistoryScreen: React.FC = React.memo(() => {
                         ]}
                         numberOfLines={1}
                       >
-                        {selBar.subLabel} · {selBar.value.toFixed(1)} kWh
-                        {(selBar.bufferValue ?? 0) > 0.05
-                          ? ` (${(selBar.realValue ?? 0).toFixed(1)} ${hc.realTag} + ${(selBar.bufferValue ?? 0).toFixed(1)} ${hc.estimatedTag})`
-                          : ` · ₹${savedInr.toLocaleString("en-IN")}${pctLabel}`}
+                        {comparePlants && data?.isCombined && (data?.plants?.length || 0) >= 2 && selBar.perPlant
+                          ? `${selBar.subLabel} · ${data.plants
+                              .slice(0, 2)
+                              .map((pl) => `${pl.plantName}: ${Number(selBar.perPlant?.[pl.stationId]?.kwh ?? 0).toFixed(1)}`)
+                              .join(" · ")} kWh`
+                          : `${selBar.subLabel} · ${selBar.value.toFixed(1)} kWh${
+                              (selBar.bufferValue ?? 0) > 0.05
+                                ? ` (${(selBar.realValue ?? 0).toFixed(1)} ${hc.realTag} + ${(selBar.bufferValue ?? 0).toFixed(1)} ${hc.estimatedTag})`
+                                : ` · ₹${savedInr.toLocaleString("en-IN")}${pctLabel}`
+                            }`}
                       </Text>
                     </SpringPressable>
                   );
@@ -3041,17 +3271,11 @@ export const HistoryScreen: React.FC = React.memo(() => {
                 loadError ? (
                   <View style={styles.retryBox}>
                     <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
-                      {copy.common.loadFailedHint}
+                      {copy.common.loadFailedHint}{" "}
+                      {isDeviceOffline
+                        ? copy.common.waitingNetworkHint
+                        : copy.common.autoUpdatingHint}
                     </Text>
-                    <SpringPressable
-                      onPress={() => {
-                        triggerHaptic("light");
-                        loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
-                      }}
-                      style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
-                    >
-                      <Text style={styles.retryPillText}>{copy.common.tapToRetry}</Text>
-                    </SpringPressable>
                   </View>
                 ) : (
                   <View style={styles.barsFit}>
@@ -3141,11 +3365,16 @@ export const HistoryScreen: React.FC = React.memo(() => {
                             idx={idx}
                             maxBarValue={maxBarValue}
                             barWidth={barWidth}
-                            revealKey={`${activeContext}_${mode}_${selectedWeekEnd}_${selectedYm}_${selectedYear}`}
+                            revealKey={`${activeContext}_${mode}_${selectedWeekEnd}_${selectedYm}_${selectedYear}_${comparePlants ? "cmp" : "sum"}`}
                             isMonthScroll={mode === "month"}
                             isBest={isBest}
                             isSelected={isSelected}
                             showTopValue={showTopValue}
+                            comparePlantIds={
+                              comparePlants && data?.isCombined && (data?.plants?.length || 0) >= 2
+                                ? data.plants.map((p) => p.stationId)
+                                : []
+                            }
                             isDark={palette.isDark}
                             onTap={handleTapBar}
                             onHoldDay={handleHoldBarDay}
@@ -3160,32 +3389,50 @@ export const HistoryScreen: React.FC = React.memo(() => {
               {/* Website Palette Legend & Hold Hint */}
               <View style={[styles.barFooterRow, { borderTopColor: palette.hairline }]}>
                 <View style={styles.barLegendGroup}>
-                  <View style={styles.barLegendItem}>
-                    <View style={[styles.legendDot, { backgroundColor: "#10B981" }]} />
-                    <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legHigh}</Text>
-                  </View>
-                  <View style={styles.barLegendItem}>
-                    <View style={[styles.legendDot, { backgroundColor: "#0EA5E9" }]} />
-                    <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legMid}</Text>
-                  </View>
-                  <View style={styles.barLegendItem}>
-                    <View style={[styles.legendDot, { backgroundColor: "#F59E0B" }]} />
-                    <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legLow}</Text>
-                  </View>
-                  {(mode === "week" || mode === "month") &&
-                  activeBars.some((b) => (b.bufferValue ?? 0) > 0.05) ? (
-                    <View style={styles.barLegendItem}>
-                      <View style={[styles.legendDot, { backgroundColor: "#EA580C" }]} />
-                      <Text
-                        style={[
-                          styles.barLegendText,
-                          { color: palette.isDark ? "#FCD34D" : "#B45309" },
-                        ]}
-                      >
-                        {hc.outageBufTag}
-                      </Text>
-                    </View>
-                  ) : null}
+                  {comparePlants && data?.isCombined && (data?.plants?.length || 0) >= 2 ? (
+                    data.plants.map((pl, idx) => (
+                      <View key={pl.stationId} style={styles.barLegendItem}>
+                        <View
+                          style={[
+                            styles.legendDot,
+                            { backgroundColor: PLANT_LINE_COLORS[idx % PLANT_LINE_COLORS.length] },
+                          ]}
+                        />
+                        <Text style={[styles.barLegendText, { color: palette.textPrimary }]}>
+                          {pl.plantName}
+                        </Text>
+                      </View>
+                    ))
+                  ) : (
+                    <>
+                      <View style={styles.barLegendItem}>
+                        <View style={[styles.legendDot, { backgroundColor: "#10B981" }]} />
+                        <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legHigh}</Text>
+                      </View>
+                      <View style={styles.barLegendItem}>
+                        <View style={[styles.legendDot, { backgroundColor: "#0EA5E9" }]} />
+                        <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legMid}</Text>
+                      </View>
+                      <View style={styles.barLegendItem}>
+                        <View style={[styles.legendDot, { backgroundColor: "#F59E0B" }]} />
+                        <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legLow}</Text>
+                      </View>
+                      {(mode === "week" || mode === "month") &&
+                      activeBars.some((b) => (b.bufferValue ?? 0) > 0.05) ? (
+                        <View style={styles.barLegendItem}>
+                          <View style={[styles.legendDot, { backgroundColor: "#EA580C" }]} />
+                          <Text
+                            style={[
+                              styles.barLegendText,
+                              { color: palette.isDark ? "#FCD34D" : "#B45309" },
+                            ]}
+                          >
+                            {hc.outageBufTag}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </>
+                  )}
                 </View>
                 <Text style={[styles.barHintText, { color: palette.textMuted }]} numberOfLines={1}>
                   {mode === "year" ? hc.tapHint : hc.holdHint}
@@ -3259,6 +3506,54 @@ export const HistoryScreen: React.FC = React.memo(() => {
                 )}
               </View>
             </View>
+
+            {/* 2-by-2 Comparison Scorecard (strictly shown when 2+ plants & compare active) */}
+            {comparePlants && data?.compareSummary && data.compareSummary.length >= 2 ? (
+              <View style={styles.attributionBlock}>
+                <Text style={[styles.eyebrow, { color: palette.textMuted, marginBottom: 8 }]}>
+                  {hc.compareSummaryTitle}
+                </Text>
+                <View style={{ flexDirection: "row", gap: 10 }}>
+                  {data.compareSummary.slice(0, 2).map((row, idx) => (
+                    <View
+                      key={row.stationId}
+                      style={[
+                        styles.attribUnifiedBar,
+                        {
+                          flex: 1,
+                          flexDirection: "column",
+                          paddingHorizontal: 12,
+                          paddingVertical: 11,
+                          backgroundColor: palette.cardBg,
+                          borderColor: palette.cardBorder,
+                        },
+                      ]}
+                    >
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <View
+                          style={[
+                            styles.legendDot,
+                            { backgroundColor: PLANT_LINE_COLORS[idx % PLANT_LINE_COLORS.length] },
+                          ]}
+                        />
+                        <Text
+                          style={[styles.attribTitle, { color: palette.textPrimary, flex: 1 }]}
+                          numberOfLines={1}
+                        >
+                          {row.plantName}
+                        </Text>
+                      </View>
+                      <Text style={[styles.attribVal, TABULAR_NUMS, { color: palette.textPrimary, marginTop: 6 }]}>
+                        {row.totalKwh.toFixed(1)} kWh
+                      </Text>
+                      <Text style={[styles.attribSub, TABULAR_NUMS, { color: palette.textMuted }]} numberOfLines={1}>
+                        {row.specificYield.toFixed(2)} kWh/kWp · {row.sharePct}% {hc.fleetShareWord}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : null}
 
             {/* Period Attribution Strip (ONLY for multi-day views) */}
             <View style={styles.attributionBlock}>
@@ -3427,23 +3722,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 20,
-    gap: 10,
   },
   retryHintText: {
     fontSize: 13,
     fontWeight: "600",
     color: "#64748B",
     textAlign: "center",
-  },
-  retryPillBtn: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 999,
-  },
-  retryPillText: {
-    color: "#FFFFFF",
-    fontSize: 12.5,
-    fontWeight: "700",
+    lineHeight: 19,
   },
   sunBeaconWrap: {
     position: "absolute",

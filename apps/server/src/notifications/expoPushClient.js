@@ -265,12 +265,16 @@ async function dispatchAlertNotifications({
       body: copy.body,
       priority: alert.priority === "high" ? "high" : "default",
       channelId: alert.channelId || "solar-alerts",
+      ...(alert.incidentId ? { collapseId: alert.incidentId } : {}),
       data: {
         type: alert.type,
         severity: alert.severity,
         screen: alert.screen || "cockpit",
         stationId: alert.stationId || undefined,
         ymd: alert.ymd || undefined,
+        incidentId: alert.incidentId || undefined,
+        dismissIncidentId: alert.dismissIncidentId || undefined,
+        action: alert.incidentAction || "OPEN",
       },
     });
   }
@@ -305,6 +309,36 @@ async function dispatchAlertNotifications({
   };
 }
 
+async function sendIncidentDismissNotifications({
+  resolvedIncidents = [],
+  devices = [],
+  fetchImpl = null,
+}) {
+  if (!Array.isArray(resolvedIncidents) || resolvedIncidents.length === 0) return { sentCount: 0 };
+  const messages = [];
+  for (const dev of devices || []) {
+    if (!dev?.expoPushToken || dev.enabled === false) continue;
+    for (const inc of resolvedIncidents) {
+      if (!inc?.incidentId) continue;
+      messages.push({
+        to: dev.expoPushToken,
+        priority: "normal",
+        _contentAvailable: true,
+        data: {
+          type: "INCIDENT_RESOLVED",
+          action: "DISMISS",
+          incidentId: inc.incidentId,
+          stationId: inc.stationId || undefined,
+          resolvedAtIso: inc.resolvedAtIso || new Date().toISOString(),
+        },
+      });
+    }
+  }
+  if (messages.length === 0) return { sentCount: 0 };
+  const outcome = await sendExpoPushMessages(messages, { fetchImpl });
+  return { sentCount: outcome.sentCount };
+}
+
 module.exports = {
   EXPO_PUSH_SEND_URL,
   EXPO_PUSH_RECEIPTS_URL,
@@ -312,4 +346,5 @@ module.exports = {
   sendOptionalTelegramAlert,
   checkPendingExpoReceipts,
   dispatchAlertNotifications,
+  sendIncidentDismissNotifications,
 };

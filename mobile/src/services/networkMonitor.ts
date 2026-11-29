@@ -2,6 +2,15 @@ import NetInfo, { NetInfoState } from "@react-native-community/netinfo";
 
 export type NetworkChangeCallback = (isConnected: boolean, state: NetInfoState) => void;
 
+export async function fetchNetworkConnected(): Promise<boolean> {
+  try {
+    const state = await NetInfo.fetch();
+    return Boolean(state.isConnected && state.isInternetReachable !== false);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Real-time OS network listener so Cockpit detects Wi-Fi/5G loss & recovery instantly.
  */

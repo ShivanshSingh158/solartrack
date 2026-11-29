@@ -26,6 +26,7 @@ function createEmptyAlertState() {
     lastPushError: null,
     stations: {},
     profiles: {},
+    activeIncidents: {},
     pendingTickets: [],
     history: [],
   };
@@ -58,6 +59,7 @@ function createDefaultStationState() {
     underperfSentYmd: null,
     authFailStreak: 0,
     lastAuthAlertAtMs: 0,
+    washAlertSentYmd: null,
     seenAlarmKeys: [],
   };
 }
@@ -82,6 +84,10 @@ function loadAlertState() {
           lastPushError: parsed.lastPushError || null,
           stations: parsed.stations && typeof parsed.stations === "object" ? parsed.stations : {},
           profiles: parsed.profiles && typeof parsed.profiles === "object" ? parsed.profiles : {},
+          activeIncidents:
+            parsed.activeIncidents && typeof parsed.activeIncidents === "object"
+              ? parsed.activeIncidents
+              : {},
           pendingTickets: Array.isArray(parsed.pendingTickets) ? parsed.pendingTickets : [],
           history: Array.isArray(parsed.history) ? parsed.history : [],
         };
@@ -154,6 +160,71 @@ function appendAlertHistory(state, entry) {
   }
 }
 
+function upsertActiveIncident(state, incident) {
+  if (!state.activeIncidents || typeof state.activeIncidents !== "object") {
+    state.activeIncidents = {};
+  }
+  const id = String(incident?.incidentId || "").trim();
+  if (!id) return null;
+  const existing = state.activeIncidents[id];
+  const now = Number(incident.nowMs) || Date.now();
+  const next = {
+    incidentId: id,
+    profileId: incident.profileId || "default",
+    stationId: incident.stationId || null,
+    plantName: incident.plantName || "Solar Plant",
+    type: incident.type || "ALERT",
+    severity: incident.severity || "warning",
+    screen: incident.screen || "cockpit",
+    titleEn: incident.titleEn || "",
+    bodyEn: incident.bodyEn || "",
+    titleHi: incident.titleHi || "",
+    bodyHi: incident.bodyHi || "",
+    openedAtMs: existing?.openedAtMs || now,
+    openedAtIso: existing?.openedAtIso || new Date(now).toISOString(),
+    updatedAtMs: now,
+    updatedAtIso: new Date(now).toISOString(),
+    status: "ACTIVE",
+  };
+  state.activeIncidents[id] = next;
+  return next;
+}
+
+function resolveActiveIncident(state, incidentId, { nowMs = Date.now(), reasonEn = "", reasonHi = "" } = {}) {
+  if (!state.activeIncidents || typeof state.activeIncidents !== "object") {
+    return null;
+  }
+  const existing = state.activeIncidents[incidentId];
+  if (!existing) return null;
+  delete state.activeIncidents[incidentId];
+  return {
+    ...existing,
+    status: "RESOLVED",
+    resolvedAtMs: nowMs,
+    resolvedAtIso: new Date(nowMs).toISOString(),
+    durationMs: Math.max(0, nowMs - (existing.openedAtMs || nowMs)),
+    reasonEn,
+    reasonHi,
+  };
+}
+
+function getActiveIncidentsForProfile(profileId = null, stationIds = null) {
+  const state = loadAlertState();
+  const list = Object.values(state.activeIncidents || {});
+  const allowedSet = Array.isArray(stationIds) && stationIds.length > 0 ? new Set(stationIds) : null;
+  return list
+    .filter((item) => {
+      if (profileId && item.profileId && item.profileId !== profileId && item.profileId !== "default") {
+        return false;
+      }
+      if (allowedSet && item.stationId && !allowedSet.has(item.stationId)) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (b.openedAtMs || 0) - (a.openedAtMs || 0));
+}
+
 function getAlertHistoryForProfile(profileId = null, limit = 30) {
   const state = loadAlertState();
   const safeLimit = Math.max(1, Math.min(MAX_HISTORY_ITEMS, Number(limit) || 30));
@@ -187,6 +258,9 @@ module.exports = {
   saveAlertState,
   ensureStationState,
   ensureProfileState,
+  upsertActiveIncident,
+  resolveActiveIncident,
+  getActiveIncidentsForProfile,
   appendAlertHistory,
   getAlertHistoryForProfile,
   enqueuePendingTickets,

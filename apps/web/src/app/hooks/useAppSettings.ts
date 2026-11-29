@@ -105,6 +105,7 @@ export function useAppSettings() {
   const [manualGridOffDates, setManualGridOffDates] = useState<string[]>([]);
   const [cleaningEvents, setCleaningEvents] = useState<NonNullable<PersistedAppSettings['cleaningEvents']>>([]);
   const [lastCleanedDate, setLastCleanedDate] = useState<string | null>(null);
+  const [stationsMap, setStationsMap] = useState<PersistedAppSettings['stations']>({});
 
   const onAfterResetRef = useRef<(() => Promise<void> | void) | null>(null);
   const setAfterResetHandler = useCallback((handler: (() => Promise<void> | void) | null) => {
@@ -246,6 +247,9 @@ export function useAppSettings() {
       setTariffEscalationPct(s.tariffEscalationPct);
       localStorage.setItem('waaree_tariff_escalation', String(s.tariffEscalationPct));
     }
+    if (s.stations && typeof s.stations === 'object') {
+      setStationsMap(s.stations);
+    }
   }, []);
 
   useEffect(() => {
@@ -261,9 +265,9 @@ export function useAppSettings() {
   }, [applyHydratedSettings]);
 
   const syncSettingsToServer = useCallback(
-    async (partial: Partial<PersistedAppSettings>) => {
+    async (partial: Partial<PersistedAppSettings>, targetStationId?: string) => {
       try {
-        const updated = await ApiService.updateSettings(partial);
+        const updated = await ApiService.updateSettings(partial, targetStationId);
         if (updated) applyHydratedSettings(updated);
         return updated;
       } catch (e) {
@@ -275,7 +279,17 @@ export function useAppSettings() {
   );
 
   const handleUpdateSettingsPartial = useCallback(
-    async (partial: Partial<PersistedAppSettings>) => {
+    async (partial: Partial<PersistedAppSettings>, targetStationId?: string) => {
+      if (targetStationId && targetStationId !== 'combined') {
+        setStationsMap((prev) => ({
+          ...(prev || {}),
+          [targetStationId]: {
+            ...((prev || {})[targetStationId] || {}),
+            ...(partial as any),
+          },
+        }));
+        return syncSettingsToServer(partial, targetStationId);
+      }
       applyHydratedSettings(partial);
       return syncSettingsToServer(partial);
     },
@@ -349,59 +363,127 @@ export function useAppSettings() {
   );
 
   const buildFullPersistedSettings = useMemo(
-    () => (resolvedAcDisplayCap: number): PersistedAppSettings => ({
-      billingCycleDay,
-      lastCleanedDate,
-      cleaningEvents,
-      plantDisplayName,
-      commissioningDateOverride,
-      plantLocation: currentLocation,
-      arrayTiltDeg,
-      arrayAzimuthDeg,
-      panelTechPreset,
-      thermalCoeffPerC,
-      basePrAtStc,
-      inverterEfficiency,
-      tariffPerKwh,
-      systemCapacity: resolvedDcDisplayCap,
-      dcCapacityKwp: resolvedDcDisplayCap,
-      acInverterCapacityKw: resolvedAcDisplayCap,
-      mountingType,
-      roofAlbedo,
-      dcCleanFactor,
-      useCalibratedTwin,
-      kSiteOverride,
-      inverterTareKw,
-      inverterLinearLoss,
-      inverterQuadLoss,
-      physicalEtotalKwh,
-      physicalEtotalCloudRefKwh,
-      physicalEtotalSetAtYmd,
-      physicalEtotalSetAtMin,
-      physicalEmonthKwh,
-      physicalEmonthCloudRefKwh,
-      physicalEmonthYm,
-      physicalEmonthSetAtYmd,
-      physicalEmonthSetAtMin,
-      manualGridOffDates,
-      systemCost,
-      govtSubsidyInr,
-      panelWashCostInr,
-      tariffEscalationPct,
-      panelDegradationPctYr,
-      co2KgPerKwh,
-      tempUnit,
-      packetAlertsEnabled: alertsEnabled,
-      alertOfflineDelay,
-      alertMorningYield,
-      alertUnderperformance,
-      alertVoltageSpike,
-      offlineDelayMinutes,
-      underperformanceThresholdPct,
-      washRecommendPct,
-      rainResetDailyMm,
-      weatherCacheTtlMin,
-    }),
+    () =>
+      (
+        resolvedAcDisplayCap: number,
+        targetContextId?: string,
+        isPrimaryContext = true,
+        cloudCapacityKwp?: number,
+      ): PersistedAppSettings => {
+        const base: PersistedAppSettings = {
+          billingCycleDay,
+          lastCleanedDate,
+          cleaningEvents,
+          plantDisplayName,
+          commissioningDateOverride,
+          plantLocation: currentLocation,
+          arrayTiltDeg,
+          arrayAzimuthDeg,
+          panelTechPreset,
+          thermalCoeffPerC,
+          basePrAtStc,
+          inverterEfficiency,
+          tariffPerKwh,
+          systemCapacity: resolvedDcDisplayCap,
+          dcCapacityKwp: resolvedDcDisplayCap,
+          acInverterCapacityKw: resolvedAcDisplayCap,
+          mountingType,
+          roofAlbedo,
+          dcCleanFactor,
+          useCalibratedTwin,
+          kSiteOverride,
+          inverterTareKw,
+          inverterLinearLoss,
+          inverterQuadLoss,
+          physicalEtotalKwh,
+          physicalEtotalCloudRefKwh,
+          physicalEtotalSetAtYmd,
+          physicalEtotalSetAtMin,
+          physicalEmonthKwh,
+          physicalEmonthCloudRefKwh,
+          physicalEmonthYm,
+          physicalEmonthSetAtYmd,
+          physicalEmonthSetAtMin,
+          manualGridOffDates,
+          systemCost,
+          govtSubsidyInr,
+          panelWashCostInr,
+          tariffEscalationPct,
+          panelDegradationPctYr,
+          co2KgPerKwh,
+          tempUnit,
+          packetAlertsEnabled: alertsEnabled,
+          alertOfflineDelay,
+          alertMorningYield,
+          alertUnderperformance,
+          alertVoltageSpike,
+          offlineDelayMinutes,
+          underperformanceThresholdPct,
+          washRecommendPct,
+          rainResetDailyMm,
+          weatherCacheTtlMin,
+          stations: stationsMap,
+        };
+        if (!targetContextId || targetContextId === 'combined') {
+          return base;
+        }
+        const st = stationsMap?.[targetContextId];
+        const fallbackCap =
+          st?.dcCapacityKwp && st.dcCapacityKwp > 0
+            ? st.dcCapacityKwp
+            : !isPrimaryContext && cloudCapacityKwp && cloudCapacityKwp > 0
+              ? cloudCapacityKwp
+              : base.dcCapacityKwp || 3.0;
+        if (isPrimaryContext) {
+          return {
+            ...base,
+            ...(st || {}),
+            dcCapacityKwp: fallbackCap,
+            systemCapacity: fallbackCap,
+            systemCost:
+              st?.financialsConfigured !== false && st?.systemCost != null
+                ? st.systemCost
+                : base.systemCost,
+            tariffPerKwh:
+              st?.tariffPerKwhOverride && st.tariffPerKwhOverride > 0
+                ? st.tariffPerKwhOverride
+                : base.tariffPerKwh,
+            financialsConfigured: st?.financialsConfigured ?? true,
+            locationConfigured: st?.locationConfigured ?? true,
+            tariffConfigured: st?.tariffConfigured ?? true,
+            washConfigured: st?.washConfigured ?? Boolean(st?.lastCleanedDate || lastCleanedDate),
+          };
+        }
+        const financialsOk = Boolean(st?.financialsConfigured && st?.systemCost != null && st.systemCost > 0);
+        const locationOk = Boolean(st?.locationConfigured && st?.plantLocation);
+        const tariffOk = Boolean(st?.tariffConfigured || (st?.tariffPerKwhOverride && st.tariffPerKwhOverride > 0));
+        const washOk = Boolean(
+          st?.washConfigured || (Array.isArray(st?.cleaningEvents) && st.cleaningEvents.length > 0) || st?.lastCleanedDate,
+        );
+        return {
+          ...base,
+          ...(st || {}),
+          plantDisplayName: st?.plantDisplayName || null,
+          commissioningDateOverride: st?.commissioningDateOverride || null,
+          plantLocation: locationOk && st?.plantLocation ? st.plantLocation : base.plantLocation,
+          dcCapacityKwp: fallbackCap,
+          systemCapacity: fallbackCap,
+          acInverterCapacityKw: st?.acInverterCapacityKw || fallbackCap,
+          tariffPerKwh:
+            st?.tariffPerKwhOverride && st.tariffPerKwhOverride > 0
+              ? st.tariffPerKwhOverride
+              : base.tariffPerKwh,
+          systemCost: financialsOk && st?.systemCost != null ? st.systemCost : base.systemCost,
+          govtSubsidyInr: financialsOk ? (st?.govtSubsidyInr ?? 0) : 0,
+          panelWashCostInr: st?.panelWashCostInr ?? 0,
+          cleaningEvents: washOk && st?.cleaningEvents ? st.cleaningEvents : [],
+          lastCleanedDate: washOk ? st?.lastCleanedDate || null : null,
+          financialsConfigured: financialsOk,
+          locationConfigured: locationOk,
+          tariffConfigured: tariffOk,
+          washConfigured: washOk,
+        };
+      },
     [
       billingCycleDay,
       lastCleanedDate,
@@ -452,11 +534,13 @@ export function useAppSettings() {
       washRecommendPct,
       rainResetDailyMm,
       weatherCacheTtlMin,
+      stationsMap,
     ],
   );
 
   return {
     tariffPerKwh,
+    stationsMap,
     govtSubsidyInr,
     panelWashCostInr,
     tariffEscalationPct,

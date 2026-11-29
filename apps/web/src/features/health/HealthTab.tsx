@@ -12,6 +12,8 @@ import {
   type SolarWeatherResponse,
 } from '@solar-track/core';
 import { HealthCockpitStage, type HealthStageView } from './HealthCockpitStage';
+import { FleetHealthMatrixCard } from './FleetHealthMatrixCard';
+import type { FleetHealthPayload } from '../../shared/api/solarApi';
 
 export interface HealthTabProps {
   canonicalSnapshot: CanonicalSolarSnapshot;
@@ -43,6 +45,8 @@ export interface HealthTabProps {
   >;
   onInspectDayInPerformance: (ymd: string) => void;
   onNavigateToSettings: () => void;
+  fleetHealth?: FleetHealthPayload | null;
+  onSelectStationContext?: (stationId: string) => void;
 }
 
 const STATUS_DOT: Record<string, string> = {
@@ -70,6 +74,8 @@ export const HealthTab: React.FC<HealthTabProps> = ({
   alertSettings,
   onInspectDayInPerformance,
   onNavigateToSettings,
+  fleetHealth = null,
+  onSelectStationContext,
 }) => {
   const [stageView, setStageView] = useState<HealthStageView>('conversion');
 
@@ -168,6 +174,14 @@ export const HealthTab: React.FC<HealthTabProps> = ({
           stationId={stationId}
         />
       </section>
+
+      {fleetHealth?.plantsHealth && fleetHealth.plantsHealth.length >= 2 && (
+        <FleetHealthMatrixCard
+          fleetHealth={fleetHealth}
+          activeStationId={stationId || fleetHealth.selectedStationId || ''}
+          onSelectStation={(sid) => onSelectStationContext?.(sid)}
+        />
+      )}
     </div>
   );
 };

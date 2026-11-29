@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef, startTransition } from "react";
+import React, { Suspense, lazy, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Alert, Animated, BackHandler, Easing, Pressable, StyleSheet, Text as RNText, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { StatusBar as ExpoStatusBar } from "expo-status-bar";
@@ -27,27 +27,50 @@ import {
 } from "./src/services/otaUpdateService";
 import {
   ensureSolarNotificationChannels,
+  subscribeNotificationAutoCleanup,
   subscribeNotificationTapDeepLink,
   syncPushDeviceWithServer,
 } from "./src/services/solarNotifications";
 import { registerSolarBackgroundTask } from "./src/services/backgroundSolarTask";
 import { solarClient, UserProfile } from "./src/api/solarClient";
 import { LanguageProvider, useAppLanguage } from "./src/context/LanguageContext";
-import { SolarAppProvider, useSolarApp } from "./src/context/SolarAppContext";
+import { SolarAppProvider, useSolarActions, useSolarMeta } from "./src/context/SolarAppContext";
 import { TabActiveContext } from "./src/context/TabActiveContext";
-import { LoginScreen } from "./src/screens/LoginScreen";
 import { CockpitScreen } from "./src/screens/CockpitScreen";
-import { HistoryScreen } from "./src/screens/HistoryScreen";
-import { DiagnosticsScreen } from "./src/screens/DiagnosticsScreen";
-import { SavingsScreen } from "./src/screens/SavingsScreen";
-import { SettingsScreen } from "./src/screens/SettingsScreen";
 import { AtmosphericBackground } from "./src/components/AtmosphericBackground";
 import { enableAndroidLayoutAnimations, TAB_SWITCH_SPRING_CONFIG } from "./src/components/AppleMotion";
-import { ContextSwitcherModal } from "./src/components/ContextSwitcherModal";
-import { LinkAccountModal } from "./src/components/LinkAccountModal";
 import { FloatingPillTabBar, TabId, TabItemDef } from "./src/components/FloatingPillTabBar";
 import { triggerHaptic } from "./src/api/secureVault";
 import { getAtmospherePalette } from "./src/theme/solarTheme";
+
+const LoginScreen = lazy(() =>
+  import("./src/screens/LoginScreen").then((m) => ({ default: m.LoginScreen }))
+);
+const HistoryScreen = lazy(() =>
+  import("./src/screens/HistoryScreen").then((m) => ({ default: m.HistoryScreen }))
+);
+const DiagnosticsScreen = lazy(() =>
+  import("./src/screens/DiagnosticsScreen").then((m) => ({ default: m.DiagnosticsScreen }))
+);
+const SavingsScreen = lazy(() =>
+  import("./src/screens/SavingsScreen").then((m) => ({ default: m.SavingsScreen }))
+);
+const SettingsScreen = lazy(() =>
+  import("./src/screens/SettingsScreen").then((m) => ({ default: m.SettingsScreen }))
+);
+const ContextSwitcherModal = lazy(() =>
+  import("./src/components/ContextSwitcherModal").then((m) => ({ default: m.ContextSwitcherModal }))
+);
+const LinkAccountModal = lazy(() =>
+  import("./src/components/LinkAccountModal").then((m) => ({ default: m.LinkAccountModal }))
+);
+
+function warmLazyTabChunks(): void {
+  void import("./src/screens/HistoryScreen");
+  void import("./src/screens/DiagnosticsScreen");
+  void import("./src/screens/SavingsScreen");
+  void import("./src/screens/SettingsScreen");
+}
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 SystemUI.setBackgroundColorAsync("#F6F6F3").catch(() => {});
@@ -60,8 +83,6 @@ const TAB_ICONS: Array<{ id: TabId; Icon: TabItemDef["Icon"] }> = [
   { id: "savings", Icon: IndianRupee },
   { id: "settings", Icon: Settings },
 ];
-
-const STAGGERED_BG_TABS: TabId[] = ["history", "savings", "diagnostics", "settings"];
 
 const TAB_ORDER: Record<TabId, number> = {
   cockpit: 0,
@@ -143,8 +164,8 @@ const TabSceneContainer: React.FC<{
 });
 
 const MainShell: React.FC = React.memo(() => {
-  const { user, activeContext, setActiveContext, updateUserProfile, atmosphereMode, isForeground, dispatchBackPress } =
-    useSolarApp();
+  const { user, activeContext, atmosphereMode, isForeground } = useSolarMeta();
+  const { setActiveContext, updateUserProfile, dispatchBackPress } = useSolarActions();
   const { lang, copy } = useAppLanguage();
   const [navState, setNavState] = useState<{
     active: TabId;
@@ -169,28 +190,24 @@ const MainShell: React.FC = React.memo(() => {
   });
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
+  const [hasOpenedSwitcher, setHasOpenedSwitcher] = useState(false);
+  const [hasOpenedLink, setHasOpenedLink] = useState(false);
 
-  // Stagger-mount remaining tabs sequentially inside low-priority transitions so boot
-  // stays fluid and subsequent tab switches hit zero-mount overhead.
+  // Pre-warm lazy tab JS bundles during idle without mounting offscreen native View trees
+  // until the user actually navigates to a tab.
   useEffect(() => {
     let cancelled = false;
-    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     const rafId = requestAnimationFrame(() => {
       if (cancelled) return;
-      STAGGERED_BG_TABS.forEach((tabId, index) => {
-        const t = setTimeout(() => {
-          if (cancelled) return;
-          startTransition(() => {
-            setMountedTabs((prev) => (prev[tabId] ? prev : { ...prev, [tabId]: true }));
-          });
-        }, 420 + 220 * index);
-        timers.push(t);
-      });
+      timerId = setTimeout(() => {
+        if (!cancelled) warmLazyTabChunks();
+      }, 1400);
     });
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
-      timers.forEach(clearTimeout);
+      if (timerId) clearTimeout(timerId);
     };
   }, []);
 
@@ -249,10 +266,18 @@ const MainShell: React.FC = React.memo(() => {
   }, [lang, activeContext, user.profileId]);
 
   useEffect(() => {
-    return subscribeNotificationTapDeepLink((targetTab) => {
+    const unsubTap = subscribeNotificationTapDeepLink((targetTab, data) => {
+      if (data?.stationId && typeof data.stationId === "string" && data.stationId !== "test") {
+        setActiveContext(data.stationId);
+      }
       handleSelectTab(targetTab);
     });
-  }, [handleSelectTab]);
+    const unsubCleanup = subscribeNotificationAutoCleanup();
+    return () => {
+      unsubTap();
+      unsubCleanup();
+    };
+  }, [handleSelectTab, setActiveContext]);
 
   // Native Android hardware back button/gesture support:
   // 1) close open bottom sheets -> 2) clear screen sub-states -> 3) return to Cockpit -> 4) exit app
@@ -283,9 +308,15 @@ const MainShell: React.FC = React.memo(() => {
     handleSelectTab("history");
   }, [handleSelectTab]);
 
-  const handleOpenSwitcher = useCallback(() => setSwitcherOpen(true), []);
+  const handleOpenSwitcher = useCallback(() => {
+    setHasOpenedSwitcher(true);
+    setSwitcherOpen(true);
+  }, []);
   const handleCloseSwitcher = useCallback(() => setSwitcherOpen(false), []);
-  const handleOpenLink = useCallback(() => setLinkOpen(true), []);
+  const handleOpenLink = useCallback(() => {
+    setHasOpenedLink(true);
+    setLinkOpen(true);
+  }, []);
   const handleCloseLink = useCallback(() => setLinkOpen(false), []);
 
   // Memoized scene elements keep TabSceneContainer's React.memo valid on untouched tabs
@@ -299,11 +330,46 @@ const MainShell: React.FC = React.memo(() => {
     ),
     [handleNavigateHistory, handleOpenSwitcher, handleOpenLink]
   );
-  const historyScene = useMemo(() => <HistoryScreen />, []);
-  const diagnosticsScene = useMemo(() => <DiagnosticsScreen />, []);
-  const savingsScene = useMemo(() => <SavingsScreen />, []);
+  const historyScene = useMemo(
+    () => (
+      <Suspense fallback={null}>
+        <HistoryScreen />
+      </Suspense>
+    ),
+    []
+  );
+  const handleOpenSettingsForStation = useCallback(
+    (sid?: string) => {
+      if (sid && sid !== "combined") {
+        setActiveContext(sid);
+      }
+      handleSelectTab("settings");
+    },
+    [setActiveContext, handleSelectTab]
+  );
+
+  const diagnosticsScene = useMemo(
+    () => (
+      <Suspense fallback={null}>
+        <DiagnosticsScreen />
+      </Suspense>
+    ),
+    []
+  );
+  const savingsScene = useMemo(
+    () => (
+      <Suspense fallback={null}>
+        <SavingsScreen onOpenSettingsForStation={handleOpenSettingsForStation} />
+      </Suspense>
+    ),
+    [handleOpenSettingsForStation]
+  );
   const settingsScene = useMemo(
-    () => <SettingsScreen onOpenLinkAccount={handleOpenLink} />,
+    () => (
+      <Suspense fallback={null}>
+        <SettingsScreen onOpenLinkAccount={handleOpenLink} />
+      </Suspense>
+    ),
     [handleOpenLink]
   );
 
@@ -342,59 +408,58 @@ const MainShell: React.FC = React.memo(() => {
   return (
     <View style={[styles.root, { backgroundColor: palette.canvasGradient[0] }]}>
       <ExpoStatusBar style={palette.isDark ? "light" : "dark"} />
-      <AtmosphericBackground mode={atmosphereMode} isForeground={isForeground}>
-        <View style={styles.screenArea}>
-          <TabSceneContainer
-            active={activeTab === "cockpit"}
-            outgoing={navState.prev === "cockpit"}
-            dir={activeTab === "cockpit" || navState.prev === "cockpit" ? navState.dir : 1}
-            mounted={mountedTabs.cockpit}
-            switchAnim={switchAnim}
-          >
-            {cockpitScene}
-          </TabSceneContainer>
+      <AtmosphericBackground mode={atmosphereMode} isForeground={isForeground} />
+      <View style={styles.screenArea}>
+        <TabSceneContainer
+          active={activeTab === "cockpit"}
+          outgoing={navState.prev === "cockpit"}
+          dir={activeTab === "cockpit" || navState.prev === "cockpit" ? navState.dir : 1}
+          mounted={mountedTabs.cockpit}
+          switchAnim={switchAnim}
+        >
+          {cockpitScene}
+        </TabSceneContainer>
 
-          <TabSceneContainer
-            active={activeTab === "history"}
-            outgoing={navState.prev === "history"}
-            dir={activeTab === "history" || navState.prev === "history" ? navState.dir : 1}
-            mounted={mountedTabs.history}
-            switchAnim={switchAnim}
-          >
-            {historyScene}
-          </TabSceneContainer>
+        <TabSceneContainer
+          active={activeTab === "history"}
+          outgoing={navState.prev === "history"}
+          dir={activeTab === "history" || navState.prev === "history" ? navState.dir : 1}
+          mounted={mountedTabs.history}
+          switchAnim={switchAnim}
+        >
+          {historyScene}
+        </TabSceneContainer>
 
-          <TabSceneContainer
-            active={activeTab === "diagnostics"}
-            outgoing={navState.prev === "diagnostics"}
-            dir={activeTab === "diagnostics" || navState.prev === "diagnostics" ? navState.dir : 1}
-            mounted={mountedTabs.diagnostics}
-            switchAnim={switchAnim}
-          >
-            {diagnosticsScene}
-          </TabSceneContainer>
+        <TabSceneContainer
+          active={activeTab === "diagnostics"}
+          outgoing={navState.prev === "diagnostics"}
+          dir={activeTab === "diagnostics" || navState.prev === "diagnostics" ? navState.dir : 1}
+          mounted={mountedTabs.diagnostics}
+          switchAnim={switchAnim}
+        >
+          {diagnosticsScene}
+        </TabSceneContainer>
 
-          <TabSceneContainer
-            active={activeTab === "savings"}
-            outgoing={navState.prev === "savings"}
-            dir={activeTab === "savings" || navState.prev === "savings" ? navState.dir : 1}
-            mounted={mountedTabs.savings}
-            switchAnim={switchAnim}
-          >
-            {savingsScene}
-          </TabSceneContainer>
+        <TabSceneContainer
+          active={activeTab === "savings"}
+          outgoing={navState.prev === "savings"}
+          dir={activeTab === "savings" || navState.prev === "savings" ? navState.dir : 1}
+          mounted={mountedTabs.savings}
+          switchAnim={switchAnim}
+        >
+          {savingsScene}
+        </TabSceneContainer>
 
-          <TabSceneContainer
-            active={activeTab === "settings"}
-            outgoing={navState.prev === "settings"}
-            dir={activeTab === "settings" || navState.prev === "settings" ? navState.dir : 1}
-            mounted={mountedTabs.settings}
-            switchAnim={switchAnim}
-          >
-            {settingsScene}
-          </TabSceneContainer>
-        </View>
-      </AtmosphericBackground>
+        <TabSceneContainer
+          active={activeTab === "settings"}
+          outgoing={navState.prev === "settings"}
+          dir={activeTab === "settings" || navState.prev === "settings" ? navState.dir : 1}
+          mounted={mountedTabs.settings}
+          switchAnim={switchAnim}
+        >
+          {settingsScene}
+        </TabSceneContainer>
+      </View>
 
       <FloatingPillTabBar
         activeTab={activeTab}
@@ -403,24 +468,32 @@ const MainShell: React.FC = React.memo(() => {
         isDark={palette.isDark}
       />
 
-      <ContextSwitcherModal
-        visible={switcherOpen}
-        plants={user.plants || []}
-        activeContext={activeContext}
-        isDark={palette.isDark}
-        palette={palette}
-        onSelect={setActiveContext}
-        onAddAccount={handleOpenLink}
-        onClose={handleCloseSwitcher}
-      />
+      {hasOpenedSwitcher ? (
+        <Suspense fallback={null}>
+          <ContextSwitcherModal
+            visible={switcherOpen}
+            plants={user.plants || []}
+            activeContext={activeContext}
+            isDark={palette.isDark}
+            palette={palette}
+            onSelect={setActiveContext}
+            onAddAccount={handleOpenLink}
+            onClose={handleCloseSwitcher}
+          />
+        </Suspense>
+      ) : null}
 
-      <LinkAccountModal
-        visible={linkOpen}
-        isDark={palette.isDark}
-        palette={palette}
-        onClose={handleCloseLink}
-        onLinked={updateUserProfile}
-      />
+      {hasOpenedLink ? (
+        <Suspense fallback={null}>
+          <LinkAccountModal
+            visible={linkOpen}
+            isDark={palette.isDark}
+            palette={palette}
+            onClose={handleCloseLink}
+            onLinked={updateUserProfile}
+          />
+        </Suspense>
+      ) : null}
     </View>
   );
 });
@@ -491,7 +564,7 @@ export default function App() {
   const fontsReady = fontsLoaded || Boolean(fontError) || fontTimedOut;
 
   useEffect(() => {
-    const t = setTimeout(() => setFontTimedOut(true), 1600);
+    const t = setTimeout(() => setFontTimedOut(true), 1000);
     return () => clearTimeout(t);
   }, []);
 
@@ -500,7 +573,7 @@ export default function App() {
       SplashScreen.hideAsync().catch(() => {});
       Animated.timing(bootFade, {
         toValue: 1,
-        duration: 240,
+        duration: 150,
         easing: Easing.out(Easing.quad),
         useNativeDriver: true,
       }).start();
@@ -509,14 +582,23 @@ export default function App() {
 
   useEffect(() => {
     const cleanupOta = registerDeferredOtaSync();
-    ensureSolarNotificationChannels().catch(() => {});
-    registerSolarBackgroundTask().catch(() => {});
+    const unsubSessionExpired = solarClient.subscribeSessionExpired(() => {
+      void solarClient.logout(false).finally(() => {
+        setUser(null);
+      });
+    });
+    const taskTimer = setTimeout(() => {
+      ensureSolarNotificationChannels().catch(() => {});
+      registerSolarBackgroundTask().catch(() => {});
+    }, 350);
 
     (async () => {
-      await solarClient.init();
-      const savedUser = await solarClient.getSavedUser();
-      if (savedUser && solarClient.getToken()) {
-        await solarClient.preloadSwrCache();
+      const [token, savedUser] = await Promise.all([
+        solarClient.init(),
+        solarClient.getSavedUser(),
+        solarClient.preloadSwrCache(),
+      ]);
+      if (savedUser && (token || solarClient.getToken())) {
         setUser(savedUser);
         setLoading(false);
 
@@ -538,7 +620,11 @@ export default function App() {
       setLoading(false);
     })();
 
-    return cleanupOta;
+    return () => {
+      clearTimeout(taskTimer);
+      unsubSessionExpired();
+      cleanupOta();
+    };
   }, []);
 
   const handleLoginSuccess = useCallback((loggedInUser: UserProfile) => {
@@ -566,7 +652,9 @@ export default function App() {
             {!user ? (
               <View style={[styles.root, { backgroundColor: "#F6F6F3" }]}>
                 <ExpoStatusBar style="dark" />
-                <LoginScreen onLoginSuccess={handleLoginSuccess} />
+                <Suspense fallback={null}>
+                  <LoginScreen onLoginSuccess={handleLoginSuccess} />
+                </Suspense>
               </View>
             ) : (
               <SolarAppProvider initialUser={user} onLogoutComplete={handleLogoutComplete}>

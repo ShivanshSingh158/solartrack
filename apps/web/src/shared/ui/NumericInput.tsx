@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 
 interface NumericInputProps {
-  value: number;
+  value: number | null;
   onChangeValue: (val: number) => void;
   min?: number;
   max?: number;
@@ -31,7 +31,8 @@ export const NumericInput: React.FC<NumericInputProps> = ({
   const [isFocused, setIsFocused] = useState(false);
   const [editingText, setEditingText] = useState<string | null>(null);
 
-  const displayValue = isFocused && editingText !== null ? editingText : String(value);
+  const displayValue =
+    isFocused && editingText !== null ? editingText : value == null ? '' : String(value);
 
   const clampNum = (num: number): number => {
     let out = num;

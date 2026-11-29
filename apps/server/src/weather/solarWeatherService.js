@@ -19,7 +19,7 @@ const {
  */
 async function buildSolarWeatherPayload(
   settings,
-  { force = false, latOverride = null, lonOverride = null } = {}
+  { force = false, latOverride = null, lonOverride = null, resolvedOverride = null } = {}
 ) {
   const lat = Number.isFinite(latOverride)
     ? latOverride
@@ -27,7 +27,7 @@ async function buildSolarWeatherPayload(
   const lon = Number.isFinite(lonOverride)
     ? lonOverride
     : parseFloat(settings.plantLocation?.lon ?? solarTruth.SOLAR_CONSTANTS.DEFAULT_LON);
-  const resolved = getPrimaryStationAndToken(null);
+  const resolved = resolvedOverride || getPrimaryStationAndToken(null);
   const fallbackCap = parseFloat(resolved.capacity) || solarTruth.SOLAR_CONSTANTS.DEFAULT_CAPACITY_KWP;
   const phys = buildPhysicsArgsFromSettings(settings, fallbackCap);
   const tilt = phys.arrayTiltDeg;

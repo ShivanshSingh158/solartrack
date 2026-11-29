@@ -30,19 +30,38 @@ const emptyWeatherCache = () => ({
 });
 
 let weatherCache = emptyWeatherCache();
+const weatherCacheByKey = new Map();
 let backoffUntil = 0;
 let backoffReason = "";
+
+function buildWeatherCoordKey(lat, lon, tilt, azimuth) {
+  const safeLat = Number.isFinite(Number(lat)) ? Number(lat).toFixed(4) : "0.0000";
+  const safeLon = Number.isFinite(Number(lon)) ? Number(lon).toFixed(4) : "0.0000";
+  const safeTilt = Number.isFinite(Number(tilt)) ? Number(tilt).toFixed(1) : "26.5";
+  const safeAz = Number.isFinite(Number(azimuth)) ? Math.round(Number(azimuth)) : 0;
+  return `${safeLat}_${safeLon}_t${safeTilt}_a${safeAz}`;
+}
 
 function getWeatherCache() {
   return weatherCache;
 }
 
+function getWeatherCacheFor(lat, lon, tilt, azimuth) {
+  const entry = weatherCacheByKey.get(buildWeatherCoordKey(lat, lon, tilt, azimuth));
+  if (entry) return entry;
+  return emptyWeatherCache();
+}
+
 function setWeatherCache(next) {
   weatherCache = next;
+  if (next && Number.isFinite(Number(next.lat)) && Number.isFinite(Number(next.lon))) {
+    weatherCacheByKey.set(buildWeatherCoordKey(next.lat, next.lon, next.tilt, next.azimuth), next);
+  }
 }
 
 function clearWeatherCache() {
   weatherCache = emptyWeatherCache();
+  weatherCacheByKey.clear();
 }
 
 function clearModelCaches({ clearWeather = false } = {}) {
@@ -122,6 +141,7 @@ module.exports = {
   earningsMemoryCache,
   deviceListMemoryCache,
   getWeatherCache,
+  getWeatherCacheFor,
   setWeatherCache,
   clearWeatherCache,
   clearModelCaches,

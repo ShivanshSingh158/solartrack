@@ -9,6 +9,9 @@ import {
   LogOut,
   Radio,
   CloudSun,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react';
 import { ApiService } from '../../shared/api/solarApi';
 import type {
@@ -51,10 +54,29 @@ export const AccountsEnginePanel: React.FC<AccountsEnginePanelProps> = ({
   onLogout,
 }) => {
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [renamingSid, setRenamingSid] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string>('');
+  const [isRenaming, setIsRenaming] = useState(false);
   const [isRebuildingCache, setIsRebuildingCache] = useState(false);
   const [engineFeedback, setEngineFeedback] = useState<string | null>(null);
   const [isTestingConn, setIsTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string; latencyMs: number } | null>(null);
+
+  const handleSaveRename = async (sid: string) => {
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    setIsRenaming(true);
+    try {
+      const res = await ApiService.renamePlant(sid, trimmed);
+      if (res.errno === 0) {
+        setRenamingSid(null);
+        await onAccountsUpdated();
+        await onRefresh();
+      }
+    } finally {
+      setIsRenaming(false);
+    }
+  };
 
   const handleTestConnection = async () => {
     setIsTestingConn(true);
@@ -186,6 +208,63 @@ export const AccountsEnginePanel: React.FC<AccountsEnginePanelProps> = ({
                     <div className="text-[11.5px] text-slate-500 mt-1 truncate">
                       Last inverter packet: {rawStatusText || 'Live streaming'}
                     </div>
+                    {Array.isArray(acc.plants) && acc.plants.length > 0 && (
+                      <div className="mt-2 space-y-1.5">
+                        {acc.plants.map((pl) => {
+                          const sid = pl.stationID;
+                          const isEditingThis = renamingSid === sid;
+                          return (
+                            <div key={sid} className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                              {isEditingThis ? (
+                                <>
+                                  <input
+                                    type="text"
+                                    value={renameDraft}
+                                    onChange={(e) => setRenameDraft(e.target.value)}
+                                    aria-label={`Rename ${pl.plantName}`}
+                                    className="px-2 py-1 rounded-lg border border-emerald-400 bg-white text-slate-900 font-semibold text-[11.5px] focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={isRenaming || !renameDraft.trim()}
+                                    onClick={() => void handleSaveRename(sid)}
+                                    className="p-1 rounded-lg bg-emerald-600 text-white cursor-pointer"
+                                    aria-label="Save name"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRenamingSid(null)}
+                                    className="p-1 rounded-lg bg-slate-200 text-slate-700 cursor-pointer"
+                                    aria-label="Cancel rename"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 font-semibold text-slate-700">
+                                    {pl.plantName} ({parseFloat(String(pl.capacity || '3.0')).toFixed(1)} kW)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRenamingSid(sid);
+                                      setRenameDraft(pl.plantName || '');
+                                    }}
+                                    className="text-slate-500 hover:text-emerald-700 inline-flex items-center gap-1 cursor-pointer text-[11px] font-semibold"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    Rename
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2">

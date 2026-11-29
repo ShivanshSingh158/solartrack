@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback, useState } from "react";
+import React, { useEffect, useMemo, useRef, useCallback, useState } from "react";
 import {
   AccessibilityProps,
   Animated,
@@ -124,6 +124,8 @@ interface SpringPressableProps extends AccessibilityProps {
   children: React.ReactNode;
 }
 
+const DEFAULT_PRESSABLE_HIT_SLOP = { top: 4, bottom: 4, left: 4, right: 4 } as const;
+
 /**
  * Cupertino-style tactile spring button/row wrapper.
  * Scales smoothly to ~0.965 on touch down and rebounds with an iOS spring curve.
@@ -146,14 +148,26 @@ export const SpringPressable: React.FC<SpringPressableProps> = React.memo(
   }) => {
     const scale = useRef(new Animated.Value(1)).current;
     const opacity = useRef(new Animated.Value(1)).current;
-    const flatStyle = StyleSheet.flatten(style) || {};
-    const pressableFlexStyle: ViewStyle = {
-      ...(flatStyle.flex !== undefined ? { flex: flatStyle.flex } : null),
-      ...(flatStyle.flexGrow !== undefined ? { flexGrow: flatStyle.flexGrow } : null),
-      ...(flatStyle.flexShrink !== undefined ? { flexShrink: flatStyle.flexShrink } : null),
-      ...(flatStyle.flexBasis !== undefined ? { flexBasis: flatStyle.flexBasis } : null),
-      ...(flatStyle.alignSelf !== undefined ? { alignSelf: flatStyle.alignSelf } : null),
-    };
+    const outerStyle = useMemo(() => {
+      const flatStyle = StyleSheet.flatten(style) || {};
+      const pressableFlexStyle: Record<string, unknown> = {};
+      if (flatStyle.flex !== undefined) pressableFlexStyle.flex = flatStyle.flex;
+      if (flatStyle.flexGrow !== undefined) pressableFlexStyle.flexGrow = flatStyle.flexGrow;
+      if (flatStyle.flexShrink !== undefined) pressableFlexStyle.flexShrink = flatStyle.flexShrink;
+      if (flatStyle.flexBasis !== undefined) pressableFlexStyle.flexBasis = flatStyle.flexBasis;
+      if (flatStyle.alignSelf !== undefined) pressableFlexStyle.alignSelf = flatStyle.alignSelf;
+      return containerStyle
+        ? [pressableFlexStyle as ViewStyle, containerStyle]
+        : (pressableFlexStyle as ViewStyle);
+    }, [style, containerStyle]);
+    const innerStyle = useMemo(
+      () => [style, { transform: [{ scale }], opacity }],
+      [style, scale, opacity]
+    );
+    const mergedAccessibilityState = useMemo(
+      () => (accessibilityState ? { ...accessibilityState, disabled } : { disabled }),
+      [accessibilityState, disabled]
+    );
 
     const handlePressIn = useCallback(() => {
       if (disabled) return;
@@ -200,15 +214,15 @@ export const SpringPressable: React.FC<SpringPressableProps> = React.memo(
         onPressOut={handlePressOut}
         onPress={handlePress}
         disabled={disabled}
-        hitSlop={hitSlop ?? { top: 4, bottom: 4, left: 4, right: 4 }}
+        hitSlop={hitSlop ?? DEFAULT_PRESSABLE_HIT_SLOP}
         accessibilityRole={accessibilityRole}
         accessibilityLabel={accessibilityLabel}
         accessibilityHint={accessibilityHint}
-        accessibilityState={{ ...accessibilityState, disabled }}
+        accessibilityState={mergedAccessibilityState}
         {...restA11y}
-        style={[pressableFlexStyle, containerStyle]}
+        style={outerStyle}
       >
-        <Animated.View style={[style, { transform: [{ scale }], opacity }]}>
+        <Animated.View style={innerStyle}>
           {children}
         </Animated.View>
       </Pressable>

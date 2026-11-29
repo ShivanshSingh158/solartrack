@@ -15,10 +15,21 @@ const STORAGE_KEYS = {
 };
 
 // Show banner & sound in foreground for explicit test alerts;
-// regular background alerts stay quiet while app is open and show OS banner when minimized/closed.
+// suppress foreground popups for silent DISMISS control frames and regular background alerts while open.
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
-    const type = String(notification?.request?.content?.data?.type || "");
+    const data = notification?.request?.content?.data as Record<string, unknown> | undefined;
+    const action = String(data?.action || "");
+    if (action === "DISMISS" || data?.dismissIncidentId) {
+      return {
+        shouldShowAlert: false,
+        shouldPlaySound: false,
+        shouldSetBadge: false,
+        shouldShowBanner: false,
+        shouldShowList: false,
+      };
+    }
+    const type = String(data?.type || "");
     const isTest = type === "TEST_PUSH_ALERT" || type === "LOCAL_TEST_ALERT";
     const show = isTest || AppState.currentState !== "active";
     return {
@@ -30,6 +41,70 @@ Notifications.setNotificationHandler({
     };
   },
 });
+
+/**
+ * Dismisses any OS tray notifications matching an explicit incident ID (or obsolete incident).
+ */
+export async function dismissTrayNotificationsByIncidentId(incidentId: string): Promise<void> {
+  const cleanId = String(incidentId || "").trim();
+  if (!cleanId) return;
+  try {
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    for (const item of presented) {
+      const data = item?.request?.content?.data as Record<string, unknown> | undefined;
+      const itemInc = String(data?.incidentId || data?.tag || "");
+      if (itemInc === cleanId && item.request.identifier) {
+        await Notifications.dismissNotificationAsync(item.request.identifier).catch(() => {});
+      }
+    }
+  } catch {}
+}
+
+/**
+ * Reconciles the OS notification tray against the server's active incidents so resolved faults auto-vanish.
+ */
+export async function reconcilePresentedIncidents(
+  activeIncidents: Array<{ incidentId?: string }>
+): Promise<void> {
+  try {
+    const activeSet = new Set(
+      (activeIncidents || []).map((i) => String(i?.incidentId || "")).filter(Boolean)
+    );
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    for (const item of presented) {
+      const data = item?.request?.content?.data as Record<string, unknown> | undefined;
+      const incId = String(data?.incidentId || "");
+      const action = String(data?.action || "");
+      if (
+        (action === "DISMISS" || (incId && !activeSet.has(incId))) &&
+        item.request.identifier
+      ) {
+        await Notifications.dismissNotificationAsync(item.request.identifier).catch(() => {});
+      }
+    }
+  } catch {}
+}
+
+/**
+ * Subscribes to foreground/background incoming push frames and automatically clears resolved tray alerts.
+ */
+export function subscribeNotificationAutoCleanup(
+  onDismissReceived?: (incidentId: string) => void
+): () => void {
+  const sub = Notifications.addNotificationReceivedListener((notification) => {
+    const data = notification?.request?.content?.data as Record<string, unknown> | undefined;
+    const action = String(data?.action || "");
+    const dismissId = String(data?.dismissIncidentId || data?.incidentId || "");
+    if (action === "DISMISS" && dismissId) {
+      if (notification.request.identifier) {
+        void Notifications.dismissNotificationAsync(notification.request.identifier).catch(() => {});
+      }
+      void dismissTrayNotificationsByIncidentId(dismissId);
+      onDismissReceived?.(dismissId);
+    }
+  });
+  return () => sub.remove();
+}
 
 let _channelsPromise: Promise<void> | null = null;
 

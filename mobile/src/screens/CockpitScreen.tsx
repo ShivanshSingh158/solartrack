@@ -3,7 +3,6 @@ import {
   View,
   StyleSheet,
   ScrollView,
-  RefreshControl,
   Alert,
 } from "react-native";
 import { Text } from "../components/SolarText";
@@ -19,10 +18,15 @@ import {
   Sun,
   ZapOff,
 } from "lucide-react-native";
-import { solarClient, ThreeDayForecastItem } from "../api/solarClient";
+import { solarClient, PlantBreakdownItem, ThreeDayForecastItem } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
-import { useSolarApp } from "../context/SolarAppContext";
+import {
+  useSolarActions,
+  useSolarMeta,
+  useSolarOverview,
+  useSolarSyncStatus,
+} from "../context/SolarAppContext";
 import { TachometerGauge } from "../components/TachometerGauge";
 import { RollingNumber } from "../components/RollingNumber";
 import {
@@ -78,55 +82,145 @@ function formatShortCondition(raw: string, lang: "en" | "hi"): string {
   return localized;
 }
 
+const CockpitStatusDot = React.memo<{
+  showGridCutOnly: boolean;
+  isEstimatedDay: boolean;
+  dataState?: string;
+}>(({ showGridCutOnly, isEstimatedDay, dataState }) => {
+  const { isOffline } = useSolarSyncStatus();
+  const color = showGridCutOnly
+    ? "#DC2626"
+    : isOffline || isEstimatedDay || dataState === "CACHED"
+    ? "#D97706"
+    : "#10B981";
+  return <View style={[styles.liveDot, { backgroundColor: color }]} />;
+});
+
+const CockpitBootShimmerHost = React.memo<{
+  isBootstrapping: boolean;
+  isDark: boolean;
+  isForeground: boolean;
+  style: any;
+  children: React.ReactNode;
+}>(({ isBootstrapping, isDark, isForeground, style, children }) => {
+  const { isOffline } = useSolarSyncStatus();
+  return (
+    <ShimmerHost
+      isDark={isDark}
+      active={isBootstrapping && !isOffline && isForeground}
+      style={style}
+    >
+      {children}
+    </ShimmerHost>
+  );
+});
+
+const CockpitAutoSyncNotice = React.memo<{
+  isBootstrapping: boolean;
+  cardBg: string;
+  cardBorder: string;
+  textMuted: string;
+  loadFailedHint: string;
+  autoUpdatingHint: string;
+  waitingNetworkHint: string;
+}>(
+  ({
+    isBootstrapping,
+    cardBg,
+    cardBorder,
+    textMuted,
+    loadFailedHint,
+    autoUpdatingHint,
+    waitingNetworkHint,
+  }) => {
+    const { isOffline, isDeviceOffline } = useSolarSyncStatus();
+    if (!isBootstrapping || !isOffline) return null;
+    return (
+      <View style={[styles.retryCard, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+        <Text style={[styles.retryHintText, { color: textMuted }]}>
+          {loadFailedHint} {isDeviceOffline ? waitingNetworkHint : autoUpdatingHint}
+        </Text>
+      </View>
+    );
+  }
+);
+
 export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
   ({ onNavigateHistory, onOpenContextSwitcher, onOpenLinkAccount }) => {
     const {
       user,
       activeContext,
-      overview,
-      isSyncing,
-      isOffline,
       isForeground,
       atmosphereMode,
       isAtmospherePreview,
-      refreshOverview,
-      invalidateAndSyncAll,
-      setActiveContext,
-    } = useSolarApp();
+      activeIncidents,
+    } = useSolarMeta();
+    const overview = useSolarOverview();
+    const { invalidateAndSyncAll, setActiveContext } = useSolarActions();
     const { lang, copy } = useAppLanguage();
     const c = copy.cockpit;
     const insets = useSafeAreaInsets();
 
-    const [refreshing, setRefreshing] = useState(false);
     const [cleaningSaving, setCleaningSaving] = useState(false);
 
     const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
 
-    const onRefresh = useCallback(async () => {
-      setRefreshing(true);
-      await refreshOverview(true);
-      setRefreshing(false);
-    }, [refreshOverview]);
+    const runCleanForTarget = useCallback(
+      async (targetSid?: string) => {
+        setCleaningSaving(true);
+        const ok = await solarClient.cleanPanels(undefined, "Washed panels today", "add", targetSid);
+        setCleaningSaving(false);
+        if (ok) {
+          triggerHaptic("success");
+          await invalidateAndSyncAll(false);
+        } else {
+          Alert.alert(copy.common.syncError, c.washSyncErr);
+        }
+      },
+      [c.washSyncErr, copy.common.syncError, invalidateAndSyncAll]
+    );
 
     const handleLogClean = useCallback(() => {
+      const washTargets = overview?.washTargets || [];
+      if (activeContext === "combined" && washTargets.length >= 2) {
+        Alert.alert(c.washWhichTitle, c.confirmWashMsg, [
+          ...washTargets.slice(0, 2).map((wt) => ({
+            text: wt.plantName,
+            onPress: () => {
+              void runCleanForTarget(wt.stationId);
+            },
+          })),
+          {
+            text: c.washBothBtn,
+            onPress: () => {
+              void runCleanForTarget("combined");
+            },
+          },
+          { text: copy.common.cancel, style: "cancel" as const },
+        ]);
+        return;
+      }
+
       Alert.alert(c.confirmWashTitle, c.confirmWashMsg, [
         { text: copy.common.cancel, style: "cancel" },
         {
           text: c.markWashedBtn,
-          onPress: async () => {
-            setCleaningSaving(true);
-            const ok = await solarClient.cleanPanels(undefined, "Washed panels today", "add");
-            setCleaningSaving(false);
-            if (ok) {
-              triggerHaptic("success");
-              await invalidateAndSyncAll(false);
-            } else {
-              Alert.alert(copy.common.syncError, c.washSyncErr);
-            }
+          onPress: () => {
+            void runCleanForTarget(activeContext !== "combined" ? activeContext : undefined);
           },
         },
       ]);
-    }, [c, copy.common.cancel, copy.common.syncError, invalidateAndSyncAll]);
+    }, [
+      activeContext,
+      c.confirmWashMsg,
+      c.confirmWashTitle,
+      c.markWashedBtn,
+      c.washBothBtn,
+      c.washWhichTitle,
+      copy.common.cancel,
+      overview?.washTargets,
+      runCleanForTarget,
+    ]);
 
     const headerTitle = overview?.meta?.plantName || user.plantName || "Solar Plant";
     const isNight = overview?.systemStatus?.isNight ?? false;
@@ -141,7 +235,7 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
     const monthSaved = overview ? overview.energy.monthSavingsInr.toLocaleString("en-IN") : "0";
     const lifetimeSaved = overview ? overview.energy.lifetimeSavingsInr.toLocaleString("en-IN") : "0";
 
-    const connectedModules = useMemo(() => {
+    const connectedModules = useMemo<PlantBreakdownItem[]>(() => {
       if (overview?.plantsBreakdown && overview.plantsBreakdown.length > 0) {
         return overview.plantsBreakdown;
       }
@@ -154,6 +248,8 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
         todayKwh: 0,
         monthKwh: 0,
         lifetimeKwh: 0,
+        specificYieldToday: 0,
+        cleanlinessScorePct: 100,
         isOnline: false,
         lastUpdateDate: copy.common.connecting,
       }));
@@ -190,22 +286,15 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
     // Concise single-line clean wash caption (strips trailing duplicate percentages or dew prose)
     const washSummaryLine = useMemo(() => {
       if (!overview?.panelHygiene) return "";
+      if (!overview.isCombined && overview.panelHygiene.washConfigured === false) {
+        return c.logFirstWash;
+      }
       const dateText = localizeCleanLabel(overview.panelHygiene.lastCleanLabel, lang);
       if (rainHold) {
         return `${dateText} · ${c.rainHoldPrefix} ${localizeCleanLabel(rainHold.shortLabel, lang)}`;
       }
       return `${c.lastWashedPrefix}: ${dateText}`;
-    }, [overview?.panelHygiene, lang, rainHold, c.lastWashedPrefix, c.rainHoldPrefix]);
-
-    const statusDotColor = showGridCutOnly
-      ? "#DC2626"
-      : isEstimatedDay
-      ? "#D97706"
-      : overview?.meta?.dataState === "LIVE"
-      ? "#10B981"
-      : isOffline
-      ? "#D97706"
-      : "#10B981";
+    }, [overview?.isCombined, overview?.panelHygiene, lang, rainHold, c.logFirstWash, c.lastWashedPrefix, c.rainHoldPrefix]);
 
     return (
       <ScrollView
@@ -214,13 +303,6 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
           styles.content,
           { paddingTop: Math.max(insets.top + 8, 20) },
         ]}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={palette.accentColor}
-          />
-        }
         showsVerticalScrollIndicator={false}
       >
         {/* Balanced Minimal Top Bar: Matched 36px height on left selector & right language pill */}
@@ -238,7 +320,11 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
               },
             ]}
           >
-            <View style={[styles.liveDot, { backgroundColor: statusDotColor }]} />
+            <CockpitStatusDot
+              showGridCutOnly={showGridCutOnly}
+              isEstimatedDay={isEstimatedDay}
+              dataState={overview?.meta?.dataState}
+            />
             <Text style={[styles.plantTitle, { color: palette.textPrimary }]} numberOfLines={1}>
               {headerTitle}
             </Text>
@@ -264,7 +350,39 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
               style={[styles.gridCutText, palette.isDark && { color: "#FCA5A5" }]}
               numberOfLines={1}
             >
-              {c.gridCutHeadline} · {localizeCleanLabel(alertBanner.timeLabel, lang)}
+              {alertBanner?.headline || c.gridCutHeadline} · {localizeCleanLabel(alertBanner.timeLabel, lang)}
+            </Text>
+          </View>
+        ) : null}
+
+        {!showGridCutOnly && activeIncidents.length > 0 ? (
+          <View
+            style={[
+              styles.gridCutBar,
+              {
+                backgroundColor: palette.isDark ? "rgba(217, 119, 6, 0.22)" : "#FFFBEB",
+                borderColor: palette.isDark ? "rgba(251, 191, 36, 0.35)" : "#FDE68A",
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.smallDot,
+                {
+                  backgroundColor:
+                    activeIncidents[0].severity === "critical" ? "#EF4444" : "#D97706",
+                  marginRight: 8,
+                },
+              ]}
+            />
+            <Text
+              style={[
+                styles.gridCutText,
+                { color: palette.isDark ? "#FDE68A" : "#92400E" },
+              ]}
+              numberOfLines={2}
+            >
+              {activeIncidents[0].plantName}: {activeIncidents[0].title}
             </Text>
           </View>
         ) : null}
@@ -293,29 +411,21 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
           active={isForeground}
         />
 
-        <ShimmerHost
+        <CockpitBootShimmerHost
+          isBootstrapping={isBootstrapping}
           isDark={palette.isDark}
-          active={isBootstrapping && !isOffline && isForeground}
+          isForeground={isForeground}
           style={styles.body}
         >
-          {isBootstrapping && isOffline && !isSyncing ? (
-            <View
-              style={[
-                styles.retryCard,
-                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-              ]}
-            >
-              <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
-                {copy.common.loadFailedHint}
-              </Text>
-              <SpringPressable
-                onPress={() => refreshOverview(true)}
-                style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
-              >
-                <Text style={styles.retryPillText}>{copy.common.tapToRetry}</Text>
-              </SpringPressable>
-            </View>
-          ) : null}
+          <CockpitAutoSyncNotice
+            isBootstrapping={isBootstrapping}
+            cardBg={palette.cardBg}
+            cardBorder={palette.cardBorder}
+            textMuted={palette.textMuted}
+            loadFailedHint={copy.common.loadFailedHint}
+            autoUpdatingHint={copy.common.autoUpdatingHint}
+            waitingNetworkHint={copy.common.waitingNetworkHint}
+          />
             {/* Clean 1-Row Energy Summary Card (identical column geometry & optically aligned text) */}
             <View
               style={[
@@ -506,7 +616,8 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
                               ) : null}
                             </Text>
                             <Text style={[styles.fleetUser, { color: palette.textMuted }]} numberOfLines={1}>
-                              @{p.username || user.username} · {p.capacityKwp.toFixed(1)} kWp
+                              {p.capacityKwp.toFixed(1)} kWp · {(p.specificYieldToday ?? (p.capacityKwp > 0 ? p.todayKwh / p.capacityKwp : 0)).toFixed(2)} {c.perKwUnit} · {p.washConfigured === false ? c.logFirstWash : `${p.cleanlinessScorePct ?? 100}%`}
+                              {p.setupStatus && !p.setupStatus.isFullyConfigured ? ` · ${c.setupNeeded}` : ""}
                             </Text>
                           </View>
                         </View>
@@ -668,7 +779,7 @@ export const CockpitScreen: React.FC<CockpitScreenProps> = React.memo(
               </View>
             <ChevronRight size={18} color={palette.textMuted} />
           </SpringPressable>
-        </ShimmerHost>
+        </CockpitBootShimmerHost>
       </ScrollView>
     );
   }
@@ -732,7 +843,6 @@ const styles = StyleSheet.create({
   retryCard: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
     paddingHorizontal: 14,
     paddingVertical: 11,
     borderRadius: 14,
@@ -740,11 +850,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(15, 23, 42, 0.08)",
     marginBottom: 12,
-    gap: 10,
   },
-  retryHintText: { flex: 1, fontSize: 12.5, fontWeight: "600", color: "#64748B" },
-  retryPillBtn: { paddingHorizontal: 13, paddingVertical: 6.5, borderRadius: 999 },
-  retryPillText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+  retryHintText: { flex: 1, fontSize: 12.5, fontWeight: "600", color: "#64748B", lineHeight: 18 },
   gridCutText: {
     fontSize: 12,
     fontWeight: "600",

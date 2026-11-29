@@ -21,23 +21,38 @@ export const UtilityRoiPanel: React.FC<UtilityRoiPanelProps> = ({
   canonicalSnapshot,
 }) => {
   const dc = canonicalSnapshot.discomCycle;
+  const financialsConfigured = settings.financialsConfigured !== false;
   const subsidy = Math.max(0, Number(settings.govtSubsidyInr) || 0);
-  const grossCost = Number(settings.systemCost) || 185000;
-  const netCapex = Math.max(0, grossCost - subsidy);
+  const grossCost =
+    financialsConfigured && settings.systemCost != null && Number(settings.systemCost) > 0
+      ? Number(settings.systemCost)
+      : null;
+  const netCapex = grossCost != null ? Math.max(0, grossCost - subsidy) : null;
+  const tariffVal =
+    settings.tariffPerKwhOverride != null && Number(settings.tariffPerKwhOverride) > 0
+      ? Number(settings.tariffPerKwhOverride)
+      : settings.tariffPerKwh;
+  const isUsingDefaultTariff = settings.tariffConfigured === false;
 
   return (
     <div className="p-5 sm:p-6 space-y-6 max-w-3xl">
       {/* 1. ELECTRICITY TARIFF */}
       <SettingFieldShell
         title="Grid Electricity Tariff (₹ / unit)"
-        description="Applied globally across daily earned cash, DISCOM monthly savings, and lifetime financial returns."
-        badgeText={`₹${settings.tariffPerKwh.toFixed(2)} / unit`}
-        badgeTone="emerald"
+        description={
+          isUsingDefaultTariff
+            ? 'Currently using the shared fleet rate. Saving a value here sets an independent tariff for this ID.'
+            : 'Applied across daily earned cash, DISCOM monthly savings, and lifetime financial returns.'
+        }
+        badgeText={
+          isUsingDefaultTariff ? `₹${tariffVal.toFixed(2)} (Fleet Default)` : `₹${tariffVal.toFixed(2)} / unit`
+        }
+        badgeTone={isUsingDefaultTariff ? 'amber' : 'emerald'}
       >
         <div className="space-y-2.5">
           <div className="flex items-center gap-2">
             <NumericInput
-              value={settings.tariffPerKwh}
+              value={tariffVal}
               onChangeValue={(v) => void onUpdateSettings({ tariffPerKwh: v })}
               min={0.5}
               max={40}
@@ -55,7 +70,7 @@ export const UtilityRoiPanel: React.FC<UtilityRoiPanelProps> = ({
                 type="button"
                 onClick={() => void onUpdateSettings({ tariffPerKwh: t })}
                 className={`px-3 py-1 rounded-xl text-[11.5px] font-semibold border transition-colors cursor-pointer ${
-                  Math.abs(settings.tariffPerKwh - t) < 0.01
+                  Math.abs(tariffVal - t) < 0.01
                     ? 'bg-emerald-50 border-emerald-300 font-bold text-emerald-800 shadow-2xs'
                     : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                 }`}
@@ -103,7 +118,13 @@ export const UtilityRoiPanel: React.FC<UtilityRoiPanelProps> = ({
       {/* 3. SYSTEM INVESTMENT & SUBSIDY */}
       <SettingFieldShell
         title="Solar Plant Investment & Government Subsidy"
-        description="Turnkey gross system cost minus PM Surya Ghar government subsidy."
+        description={
+          grossCost == null
+            ? 'Not set yet for this solar ID — enter its invoice cost to unlock payback tracking (ID 1 cost is never copied unknowingly).'
+            : 'Turnkey gross system cost minus PM Surya Ghar government subsidy.'
+        }
+        badgeText={grossCost == null ? 'Not Set Yet' : formatInrExact(netCapex ?? 0)}
+        badgeTone={grossCost == null ? 'amber' : 'emerald'}
       >
         <div className="space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -115,6 +136,7 @@ export const UtilityRoiPanel: React.FC<UtilityRoiPanelProps> = ({
                 <IndianRupee className="w-4 h-4 text-slate-400 shrink-0" />
                 <NumericInput
                   value={grossCost}
+                  placeholder="Enter cost e.g. 185000"
                   onChangeValue={(v) => void onUpdateSettings({ systemCost: Math.round(v) })}
                   min={1000}
                   max={100000000}
@@ -172,7 +194,7 @@ export const UtilityRoiPanel: React.FC<UtilityRoiPanelProps> = ({
                 Net System Investment
               </span>
               <span className="text-[14px] font-extrabold text-emerald-900 tabular-nums">
-                {formatInrExact(netCapex)}
+                {netCapex != null ? formatInrExact(netCapex) : 'Not Set'}
               </span>
             </div>
           </div>

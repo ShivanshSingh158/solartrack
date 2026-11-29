@@ -53,6 +53,15 @@ const STORAGE_KEYS = {
   SWR_PREFIX: "@solartrack_swr_v3_",
 };
 
+export interface StationSetupStatus {
+  financialsConfigured: boolean;
+  locationConfigured: boolean;
+  tariffConfigured: boolean;
+  washConfigured: boolean;
+  isFullyConfigured: boolean;
+  pendingFields: string[];
+}
+
 export interface LinkedPlantInfo {
   stationId: string;
   plantName: string;
@@ -60,6 +69,7 @@ export interface LinkedPlantInfo {
   country?: string;
   accountId?: string;
   username?: string;
+  setupStatus?: StationSetupStatus | null;
 }
 
 export interface LinkedAccountInfo {
@@ -91,17 +101,47 @@ export interface UserProfile {
   plants?: LinkedPlantInfo[];
 }
 
+export interface ActiveIncident {
+  incidentId: string;
+  type: string;
+  stationId: string;
+  plantName: string;
+  severity: "info" | "warning" | "critical";
+  title: string;
+  body: string;
+  openedAtMs?: number;
+  openedAtIso?: string;
+}
+
 export interface PlantBreakdownItem {
   stationId: string;
   plantName: string;
   username: string;
   capacityKwp: number;
+  tariffPerKwh?: number;
+  usingDefaultTariff?: boolean;
+  washConfigured?: boolean;
+  locationName?: string | null;
+  setupStatus?: StationSetupStatus | null;
   liveKw: number;
+  hardwareLiveKw?: number;
+  expectedNowKw?: number;
+  performanceRatioPct?: number;
   todayKwh: number;
+  specificYieldToday?: number;
   monthKwh: number;
   lifetimeKwh: number;
+  todaySavingsInr?: number;
+  cleanlinessScorePct?: number;
+  powerLossPct?: number;
+  needsWash?: boolean;
+  daysSinceClean?: number | null;
   isOnline: boolean;
+  dataState?: string;
+  statusLabel?: string;
   lastUpdateDate: string;
+  upstreamAuthError?: boolean;
+  hasGridCut?: boolean;
 }
 
 export interface OverviewWeatherHud {
@@ -117,11 +157,12 @@ export interface OverviewWeatherHud {
 }
 
 export interface OverviewAlertBanner {
-  type: "grid_cut" | "offline";
+  type: "grid_cut" | "offline" | "partial_offline" | "auth_expired" | string;
   code: number;
   headline: string;
   detail: string;
   timeLabel: string;
+  stationIds?: string[];
 }
 
 export interface ThreeDayForecastItem {
@@ -155,6 +196,7 @@ export interface OverviewPayload {
     dataState: "LIVE" | "ESTIMATED" | "CACHED" | "UNAVAILABLE";
     isStale: boolean;
     location: string;
+    locationConfigured?: boolean;
     lastUpdateDate: string;
     sunriseLabel: string;
     sunsetLabel: string;
@@ -197,6 +239,7 @@ export interface OverviewPayload {
     weeklyLossInr?: number;
     daysSinceClean: number | null;
     lastCleanLabel: string;
+    washConfigured?: boolean;
     actionState?: string;
     actionHeadline: string;
     needsWash: boolean;
@@ -214,6 +257,23 @@ export interface OverviewPayload {
   };
   weather?: OverviewWeatherHud | null;
   plantsBreakdown: PlantBreakdownItem[];
+  washTargets?: Array<{
+    stationId: string;
+    plantName: string;
+    cleanlinessScorePct: number;
+    powerLossPct: number;
+    needsWash: boolean;
+    daysSinceClean: number | null;
+    washConfigured?: boolean;
+  }>;
+  fleetSetup?: {
+    configuredFinancialCount: number;
+    totalPlantsCount: number;
+    isPartialFinancialSetup: boolean;
+    allConfigured: boolean;
+    pendingSetupPlants: Array<{ stationId: string; plantName: string; missing: string[] }>;
+  };
+  activeIncidents?: ActiveIncident[];
 }
 
 export interface HistoryCurvePoint {
@@ -291,6 +351,7 @@ export interface HistoryPayload {
     bufferKwh?: number;
     expectedKwh?: number;
     dataStatus?: "real" | "mixed" | "estimated" | "grid_off" | string;
+    perPlant?: Record<string, { kwh: number; realKwh?: number; bufferKwh?: number; expectedKwh?: number }>;
   }>;
   monthDays: Array<{
     day: number;
@@ -302,16 +363,60 @@ export interface HistoryPayload {
     totalWithBufferKwh?: number;
     expectedKwh?: number;
     dataStatus?: "real" | "mixed" | "estimated" | "grid_off" | string;
+    perPlant?: Record<string, { kwh: number; realKwh?: number; bufferKwh?: number; expectedKwh?: number }>;
   }>;
-  yearMonths: Array<{ month: number; label: string; kwh: number }>;
-  plants: Array<{ stationId: string; plantName: string }>;
+  yearMonths: Array<{
+    month: number;
+    label: string;
+    kwh: number;
+    perPlant?: Record<string, { kwh: number }>;
+  }>;
+  plantDaySummaries?: Record<string, any>;
+  compareSummary?: Array<{
+    stationId: string;
+    plantName: string;
+    capacityKwp: number;
+    totalKwh: number;
+    expectedKwh: number;
+    matchPct: number | null;
+    peakKw: number | null;
+    peakTime: string | null;
+    specificYield: number;
+    sharePct: number;
+    dataStatus?: string;
+  }> | null;
+  fleetPlantCount?: number;
+  plants: Array<{ stationId: string; plantName: string; capacityKwp?: number }>;
+}
+
+export interface HealthPlantRecord {
+  stationId: string;
+  plantName: string;
+  username?: string;
+  capacityKwp: number;
+  isOnline: boolean;
+  todayKwh?: number;
+  specificYieldToday?: number;
+  statusLabel?: string;
+  inverter: HealthPayload["inverter"];
+  mppt: HealthPayload["mppt"];
+  grid: HealthPayload["grid"];
+  thermalSafety?: HealthPayload["thermalSafety"];
+  registerSync?: HealthPayload["registerSync"];
+  alarms: HealthPayload["alarms"];
+  sync14Days: HealthPayload["sync14Days"];
 }
 
 export interface HealthPayload {
   errno: number;
+  context?: string;
+  isCombined?: boolean;
   fleetSummary: {
     totalInverters: number;
     onlineCount: number;
+    avgEfficiencyPct?: number | null;
+    totalAcKw?: number;
+    activeAlarmCount?: number;
     statusLabel: string;
   };
   plantsList: Array<{
@@ -374,6 +479,16 @@ export interface HealthPayload {
     kwh: number;
     status: "complete" | "recovered" | "offline" | "pending";
   }>;
+  plantsHealth?: HealthPlantRecord[];
+  combinedAlarms?: Array<{
+    stationId: string;
+    plantName: string;
+    code: number;
+    content: string;
+    time: string;
+    isGridDrop: boolean;
+    isRecent: boolean;
+  }>;
 }
 
 export interface SavingsPayload {
@@ -397,14 +512,21 @@ export interface SavingsPayload {
     pendingSyncInr: number;
   } | null;
   payback: {
-    systemCost: number;
-    govtSubsidyInr: number;
-    netInvestmentInr: number;
+    setupRequired?: boolean;
+    partialSetup?: boolean;
+    configuredPlantsCount?: number;
+    totalPlantsCount?: number;
+    configuredSystemsLabel?: string;
+    pendingFinancialPlants?: Array<{ stationId: string; plantName: string }>;
+    excludedUnconfiguredLifetimeInr?: number;
+    systemCost: number | null;
+    govtSubsidyInr: number | null;
+    netInvestmentInr: number | null;
     panelWashCostInr?: number;
     tariffEscalationPct?: number;
     recoveredInr: number;
-    recoveredPct: number;
-    remainingInr: number;
+    recoveredPct: number | null;
+    remainingInr: number | null;
     estimatedYears: number | null;
     lcoeInrPerKwh?: number | null;
     netProfit10YrInr?: number | null;
@@ -423,6 +545,31 @@ export interface SavingsPayload {
     treesEquivalent: number;
     coalSavedKg: number;
   };
+  hasMixedTariffs?: boolean;
+  usingDefaultTariff?: boolean;
+  plantsContribution?: Array<{
+    stationId: string;
+    plantName: string;
+    capacityKwp: number;
+    tariffPerKwh: number;
+    usingDefaultTariff?: boolean;
+    financialsConfigured?: boolean;
+    locationConfigured?: boolean;
+    tariffConfigured?: boolean;
+    setupStatus?: StationSetupStatus;
+    todayKwh: number;
+    todayInr: number;
+    monthKwh: number;
+    monthInr: number;
+    lifetimeKwh: number;
+    lifetimeInr: number;
+    sharePct: number;
+    systemCost: number | null;
+    govtSubsidyInr: number | null;
+    estimatedYears: number | null;
+    lcoeInrPerKwh: number | null;
+    netProfit10YrInr: number | null;
+  }>;
 }
 
 export interface AppSettingsPayload {
@@ -435,9 +582,15 @@ export interface AppSettingsPayload {
   mountingType?: "open_rack" | "flush_rcc";
   panelTechPreset?: "mono_perc" | "topcon" | "hjt" | "poly" | "custom";
   tariffPerKwh: number;
+  tariffPerKwhOverride?: number | null;
   billingCycleDay: number;
-  systemCost: number;
+  systemCost: number | null;
   govtSubsidyInr: number;
+  financialsConfigured?: boolean;
+  locationConfigured?: boolean;
+  tariffConfigured?: boolean;
+  washConfigured?: boolean;
+  setupStatus?: StationSetupStatus;
   panelWashCostInr?: number;
   tariffEscalationPct?: number;
   co2KgPerKwh?: number;
@@ -453,6 +606,7 @@ export interface AppSettingsPayload {
   alertPreMidnightWifi?: boolean;
   lastCleanedDate: string | null;
   cleaningEvents: Array<{ ymd: string; timestampIso: string; note?: string }>;
+  stations?: Record<string, any>;
 }
 
 export interface AlertHistoryEntry {
@@ -474,6 +628,7 @@ export interface AlertHistoryEntry {
 
 export interface NotificationHistoryResponse {
   history: AlertHistoryEntry[];
+  activeIncidents?: ActiveIncident[];
   activeDevicesCount: number;
   lastAutoTickIso?: string | null;
   lastPushError?: { atIso: string; error: string; message: string } | null;
@@ -642,8 +797,30 @@ class SolarApiClient {
   private baseUrl: string = API_BASE_URL;
   private memCache: Record<string, any> = {};
   private swrUpdatedAt: Record<string, number> = {};
+  private swrTsFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private protocolByOrigin: Record<string, "v2" | "v1"> = {};
   private inFlightGets = new Map<string, Promise<any>>();
+  private sessionExpiredListeners = new Set<() => void>();
+  private silentReauthPromise: Promise<{
+    user: UserProfile | null;
+    transientError: boolean;
+    expired: boolean;
+  }> | null = null;
+
+  subscribeSessionExpired(listener: () => void): () => void {
+    this.sessionExpiredListeners.add(listener);
+    return () => {
+      this.sessionExpiredListeners.delete(listener);
+    };
+  }
+
+  private notifySessionExpired(): void {
+    for (const listener of Array.from(this.sessionExpiredListeners)) {
+      try {
+        listener();
+      } catch {}
+    }
+  }
 
   private coalesce<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const existing = this.inFlightGets.get(key);
@@ -729,8 +906,12 @@ class SolarApiClient {
         const normalized = normalizeV2BaseUrl(storedUrl);
         // Never trap physical devices on emulator-only 10.0.2.2
         if (normalized.includes("10.0.2.2") || normalized.includes("localhost")) {
-          const alive = await this.quickHealthProbe(getOriginFromApiUrl(normalized));
-          this.baseUrl = alive ? normalized : DEFAULT_REMOTE_URL;
+          if (typeof __DEV__ !== "undefined" && __DEV__) {
+            const alive = await this.quickHealthProbe(getOriginFromApiUrl(normalized));
+            this.baseUrl = alive ? normalized : DEFAULT_REMOTE_URL;
+          } else {
+            this.baseUrl = DEFAULT_REMOTE_URL;
+          }
         } else {
           this.baseUrl = normalized;
         }
@@ -833,14 +1014,20 @@ class SolarApiClient {
     } catch {}
   }
 
+  private scheduleSwrTsFlush(): void {
+    if (this.swrTsFlushTimer) return;
+    this.swrTsFlushTimer = setTimeout(() => {
+      this.swrTsFlushTimer = null;
+      AsyncStorage.setItem(SWR_TS_KEY, JSON.stringify(this.swrUpdatedAt)).catch(() => {});
+    }, 850);
+  }
+
   async writeSwrCache<T>(key: string, payload: T): Promise<void> {
     const now = Date.now();
     this.memCache[key] = payload;
     this.swrUpdatedAt[key] = now;
-    await Promise.all([
-      AsyncStorage.setItem(`${STORAGE_KEYS.SWR_PREFIX}${key}`, JSON.stringify(payload)).catch(() => {}),
-      AsyncStorage.setItem(SWR_TS_KEY, JSON.stringify(this.swrUpdatedAt)).catch(() => {}),
-    ]);
+    this.scheduleSwrTsFlush();
+    void AsyncStorage.setItem(`${STORAGE_KEYS.SWR_PREFIX}${key}`, JSON.stringify(payload)).catch(() => {});
   }
 
   async readSwrCache<T>(key: string): Promise<T | null> {
@@ -905,7 +1092,49 @@ class SolarApiClient {
     } catch {}
   }
 
-  private async fetchOrigin(path: string, options: RequestInit = {}, timeoutMs = 22000): Promise<Response> {
+  invalidateTelemetryTimestamps(): void {
+    for (const k of Object.keys(this.swrUpdatedAt)) {
+      if (
+        k.startsWith("overview_") ||
+        k.startsWith("history_") ||
+        k.startsWith("health_") ||
+        k.startsWith("savings_")
+      ) {
+        this.swrUpdatedAt[k] = 0;
+      }
+    }
+    this.scheduleSwrTsFlush();
+  }
+
+  invalidateSettingsTimestamp(): void {
+    this.swrUpdatedAt["settings"] = 0;
+    this.scheduleSwrTsFlush();
+  }
+
+  private withRefreshedAuthHeaders(headers?: HeadersInit): HeadersInit {
+    const next: Record<string, string> = {};
+    if (headers instanceof Headers) {
+      headers.forEach((value, key) => {
+        next[key] = value;
+      });
+    } else if (Array.isArray(headers)) {
+      for (const [k, v] of headers) next[k] = v;
+    } else if (headers) {
+      Object.assign(next, headers);
+    }
+    if (this.token) {
+      next["Authorization"] = `Bearer ${this.token}`;
+      next["x-session-token"] = this.token;
+    }
+    return next;
+  }
+
+  private async fetchOrigin(
+    path: string,
+    options: RequestInit = {},
+    timeoutMs = 22000,
+    reauthRetried = false
+  ): Promise<Response> {
     const doFetch = async (origin: string, ms: number): Promise<Response> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), ms);
@@ -922,6 +1151,24 @@ class SolarApiClient {
       }
     };
 
+    const handleUnauthorizedIfNeeded = async (res: Response): Promise<Response> => {
+      if (res.status === 401 && !reauthRetried && !path.includes("/auth/") && this.token) {
+        const reauth = await this.trySilentQuickReauthCoalesced();
+        if (reauth.user && this.token) {
+          return this.fetchOrigin(
+            path,
+            { ...options, headers: this.withRefreshedAuthHeaders(options.headers) },
+            timeoutMs,
+            true
+          );
+        }
+        if (reauth.expired) {
+          this.notifySessionExpired();
+        }
+      }
+      return res;
+    };
+
     const currentOrigin = this.getOrigin();
     const isLocal =
       currentOrigin.includes("localhost") ||
@@ -931,22 +1178,23 @@ class SolarApiClient {
     const isIdempotentGet = !options.method || options.method.toUpperCase() === "GET";
 
     try {
-      const res = await doFetch(currentOrigin, isLocal ? 2500 : timeoutMs);
+      let res = await doFetch(currentOrigin, isLocal ? 2500 : timeoutMs);
       if (isIdempotentGet && !isLocal && (res.status === 502 || res.status === 503 || res.status === 504)) {
         await new Promise((resolve) => setTimeout(resolve, 1200));
-        return await doFetch(currentOrigin, timeoutMs);
+        res = await doFetch(currentOrigin, timeoutMs);
       }
-      return res;
+      return await handleUnauthorizedIfNeeded(res);
     } catch (err) {
       const remoteOrigin = getOriginFromApiUrl(DEFAULT_REMOTE_URL);
       if (currentOrigin !== remoteOrigin) {
         const res = await doFetch(remoteOrigin, timeoutMs);
         this.setBaseUrl(DEFAULT_REMOTE_URL);
-        return res;
+        return await handleUnauthorizedIfNeeded(res);
       }
       if (isIdempotentGet && !isLocal) {
         await new Promise((resolve) => setTimeout(resolve, 350));
-        return await doFetch(currentOrigin, timeoutMs);
+        const res = await doFetch(currentOrigin, timeoutMs);
+        return await handleUnauthorizedIfNeeded(res);
       }
       throw err;
     }
@@ -1249,14 +1497,41 @@ class SolarApiClient {
 
   /**
    * Silently restores a bearer session using saved 1-Click token when session expired
-   * (no biometric prompt or UI interruption during cold start auto-heal).
+   * (no biometric prompt or UI interruption during cold start or active-session auto-heal).
    */
-  async trySilentQuickReauth(): Promise<UserProfile | null> {
+  private async trySilentQuickReauthInternal(): Promise<{
+    user: UserProfile | null;
+    transientError: boolean;
+    expired: boolean;
+  }> {
     try {
       const bioEnabled = await secureVault.isBiometricsEnabled();
-      if (bioEnabled) return null;
+      if (bioEnabled) {
+        return { user: null, transientError: false, expired: true };
+      }
       const saved = await secureVault.getQuickSignIn();
-      if (!saved || !saved.token || saved.token === "v1_vault") return null;
+      if (!saved || !saved.token) {
+        return { user: null, transientError: false, expired: true };
+      }
+
+      if (saved.token === "v1_vault") {
+        const cred = await secureVault.getV1Credential();
+        if (!cred) {
+          return { user: null, transientError: false, expired: true };
+        }
+        const v1Res = await this.login(cred.username, cred.password, true);
+        if (v1Res.ok && v1Res.user) {
+          return { user: v1Res.user, transientError: false, expired: false };
+        }
+        const errLower = (v1Res.error || "").toLowerCase();
+        const isCredentialReject =
+          errLower.includes("invalid") || errLower.includes("password") || errLower.includes("expired");
+        return {
+          user: null,
+          transientError: !isCredentialReject,
+          expired: isCredentialReject,
+        };
+      }
 
       const res = await this.fetchOrigin(`/api/app/v2/auth/quick-signin`, {
         method: "POST",
@@ -1270,12 +1545,34 @@ class SolarApiClient {
         await secureVault.saveAccessToken(data.token);
         await AsyncStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(data.user));
         await secureVault.updateSavedProfileSummary(toQuickProfileSummary(data.user));
-        return data.user;
+        return { user: data.user, transientError: false, expired: false };
       }
-      return null;
+      if (res.status === 401) {
+        await secureVault.clearQuickSignIn().catch(() => {});
+        return { user: null, transientError: false, expired: true };
+      }
+      return { user: null, transientError: true, expired: false };
     } catch {
-      return null;
+      return { user: null, transientError: true, expired: false };
     }
+  }
+
+  private trySilentQuickReauthCoalesced(): Promise<{
+    user: UserProfile | null;
+    transientError: boolean;
+    expired: boolean;
+  }> {
+    if (!this.silentReauthPromise) {
+      this.silentReauthPromise = this.trySilentQuickReauthInternal().finally(() => {
+        this.silentReauthPromise = null;
+      });
+    }
+    return this.silentReauthPromise;
+  }
+
+  async trySilentQuickReauth(): Promise<UserProfile | null> {
+    const res = await this.trySilentQuickReauthCoalesced();
+    return res.user;
   }
 
   async linkAccount(
@@ -1340,6 +1637,29 @@ class SolarApiClient {
       return { ok: false, error: data?.error || "Could not remove account." };
     } catch (err: any) {
       return { ok: false, error: err?.message || "Network error." };
+    }
+  }
+
+  async renamePlant(
+    stationId: string,
+    plantName: string
+  ): Promise<{ ok: boolean; user?: UserProfile; error?: string }> {
+    try {
+      const { parsed } = await this.requestJson(`/accounts/rename`, `/api/accounts/rename`, {
+        method: "POST",
+        headers: this.getHeaders(),
+        body: JSON.stringify({ stationId, plantName }),
+      });
+      if (parsed.ok && parsed.data?.errno === 0) {
+        if (parsed.data.user) {
+          await AsyncStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(parsed.data.user)).catch(() => {});
+          await secureVault.updateSavedProfileSummary(toQuickProfileSummary(parsed.data.user));
+        }
+        return { ok: true, user: parsed.data.user };
+      }
+      return { ok: false, error: parsed.data?.error || "Could not rename solar system." };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || "Network error renaming system." };
     }
   }
 
@@ -2008,16 +2328,20 @@ class SolarApiClient {
     });
   }
 
-  async getHealth(stationId?: string): Promise<HealthPayload | null> {
-    return this.coalesce(`hlth:${this.getOrigin()}:${stationId || "primary"}`, async () => {
+  async getHealth(stationId?: string, context = ""): Promise<HealthPayload | null> {
+    const cacheTag = context === "combined" ? "combined" : stationId || "primary";
+    return this.coalesce(`hlth:${this.getOrigin()}:${cacheTag}`, async () => {
     try {
-      const q = stationId ? `?stationId=${encodeURIComponent(stationId)}` : "";
+      const params: string[] = [];
+      if (stationId) params.push(`stationId=${encodeURIComponent(stationId)}`);
+      if (context) params.push(`context=${encodeURIComponent(context)}`);
+      const q = params.length > 0 ? `?${params.join("&")}` : "";
       if (this.getProtocol() !== "v1") {
         const res = await this.fetchOrigin(`/api/app/v2/health${q}`, { headers: this.getHeaders() });
         const parsed = await this.parseJsonSafe<HealthPayload>(res);
         if (parsed.ok && res.ok && parsed.data) {
           this.setProtocol("v2");
-          await this.writeSwrCache(`health_${stationId || "primary"}`, parsed.data);
+          await this.writeSwrCache(`health_${cacheTag}`, parsed.data);
           return parsed.data;
         }
         if (!this.isLegacyV1ServerResponse(res, parsed)) return null;
@@ -2296,15 +2620,25 @@ class SolarApiClient {
     });
   }
 
-  async getSettings(): Promise<AppSettingsPayload | null> {
-    return this.coalesce(`settings:${this.getOrigin()}`, async () => {
+  async getSettings(stationId?: string): Promise<AppSettingsPayload | null> {
+    const scopeKey = stationId && stationId !== "combined" ? stationId : "global";
+    return this.coalesce(`settings:${this.getOrigin()}:${scopeKey}`, async () => {
     try {
-      const { parsed } = await this.requestJson(`/settings`, `/api/settings`, {
+      const qs =
+        stationId && stationId !== "combined" ? `?stationId=${encodeURIComponent(stationId)}` : "";
+      const { parsed } = await this.requestJson(`/settings${qs}`, `/api/settings${qs}`, {
         headers: this.getHeaders(),
       });
-      const settings = parsed.ok ? parsed.data?.settings || null : null;
-      if (settings) await this.writeSwrCache("settings", settings);
-      return settings;
+      const rawSettings = parsed.ok ? parsed.data?.settings || null : null;
+      const effSettings = parsed.ok ? parsed.data?.effectiveSettings || null : null;
+      const resolved =
+        effSettings && rawSettings
+          ? { ...rawSettings, ...effSettings, stations: rawSettings.stations }
+          : effSettings || rawSettings;
+      if (resolved) {
+        await this.writeSwrCache(scopeKey === "global" ? "settings" : `settings_${scopeKey}`, resolved);
+      }
+      return resolved;
     } catch {
       return null;
     }
@@ -2312,56 +2646,61 @@ class SolarApiClient {
   }
 
   /**
-   * Background-warms all tab modules (History across all timeframes, Health, Savings, Settings)
-   * and sibling contexts in gentle waves so Home renders first and switching tabs hits 0ms.
+   * Background-warms primary tab modules in gentle 2-request waves so Home renders first,
+   * budget phones stay smooth, and Render/Cloudflare rate limits aren't tripped.
    */
   async prefetchAllModules(context = "combined", stationId?: string, extraContexts: string[] = []): Promise<void> {
-    const ist = getIstParts();
-    const prevWeekDt = new Date(`${ist.ymd}T12:00:00Z`);
-    prevWeekDt.setUTCDate(prevWeekDt.getUTCDate() - 7);
-    const prevWeekEndYmd = prevWeekDt.toISOString().slice(0, 10);
-
     await Promise.allSettled([
       this.getHistory(context, { mode: "day" }),
       this.getHistory(context, { mode: "week" }),
+    ]);
+
+    await new Promise((r) => setTimeout(r, 260));
+
+    await Promise.allSettled([
       this.getHealth(stationId || (context !== "combined" ? context : undefined)),
       this.getSavings(context),
     ]);
 
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 260));
 
     await Promise.allSettled([
-      this.getHistory(context, { mode: "month" }),
-      this.getHistory(context, { mode: "year" }),
-      this.getHistory(context, { mode: "week", date: prevWeekEndYmd }),
       this.getSettings(),
+      this.getHistory(context, { mode: "month" }),
     ]);
 
-    const siblings = Array.from(new Set(extraContexts)).filter((ctx) => ctx && ctx !== context);
-    for (const ctx of siblings) {
-      await new Promise((r) => setTimeout(r, 200));
-      await Promise.allSettled([
-        this.getOverview(ctx, false),
-        this.getHistory(ctx, { mode: "day" }),
-        this.getHistory(ctx, { mode: "week" }),
-        ctx !== "combined" ? this.getHealth(ctx) : Promise.resolve(null),
-        this.getSavings(ctx),
-      ]);
+    const firstSibling = Array.from(new Set(extraContexts)).find((ctx) => ctx && ctx !== context);
+    if (firstSibling) {
+      await new Promise((r) => setTimeout(r, 420));
+      await this.getOverview(firstSibling, false).catch(() => {});
     }
   }
 
-  async updateSettings(partial: Partial<AppSettingsPayload>): Promise<AppSettingsPayload | null> {
+  async updateSettings(
+    partial: Partial<AppSettingsPayload>,
+    stationId?: string
+  ): Promise<AppSettingsPayload | null> {
     try {
+      const bodyPayload =
+        stationId && stationId !== "combined" ? { ...partial, stationId } : partial;
       const { parsed } = await this.requestJson(`/settings`, `/api/settings`, {
         method: "POST",
         headers: this.getHeaders(),
-        body: JSON.stringify(partial),
+        body: JSON.stringify(bodyPayload),
       });
-      const updated = parsed.ok ? parsed.data?.settings || null : null;
-      if (updated) {
-        await this.writeSwrCache("settings", updated);
+      const rawUpdated = parsed.ok ? parsed.data?.settings || null : null;
+      const effUpdated = parsed.ok ? parsed.data?.effectiveSettings || null : null;
+      const resolved =
+        stationId && stationId !== "combined" && effUpdated && rawUpdated
+          ? { ...rawUpdated, ...effUpdated, stations: rawUpdated.stations }
+          : rawUpdated;
+      if (resolved) {
+        await this.writeSwrCache("settings", rawUpdated || resolved);
+        if (stationId && stationId !== "combined") {
+          await this.writeSwrCache(`settings_${stationId}`, resolved);
+        }
       }
-      return updated;
+      return resolved;
     } catch {
       return null;
     }
@@ -2397,7 +2736,8 @@ class SolarApiClient {
   async cleanPanels(
     dateYmd?: string,
     note?: string,
-    action: "add" | "remove" = "add"
+    action: "add" | "remove" = "add",
+    stationId?: string
   ): Promise<boolean> {
     try {
       const { parsed } = await this.requestJson(
@@ -2409,6 +2749,7 @@ class SolarApiClient {
           body: JSON.stringify({
             ...(dateYmd ? { dateYmd } : {}),
             ...(note ? { note } : {}),
+            ...(stationId ? { stationId } : {}),
             action,
           }),
         }
@@ -2466,6 +2807,9 @@ class SolarApiClient {
       if (!parsed.ok || parsed.data?.errno !== 0) return null;
       return {
         history: Array.isArray(parsed.data?.history) ? parsed.data.history : [],
+        activeIncidents: Array.isArray(parsed.data?.activeIncidents)
+          ? parsed.data.activeIncidents
+          : [],
         activeDevicesCount: Number(parsed.data?.activeDevicesCount) || 0,
         lastAutoTickIso: parsed.data?.lastAutoTickIso || null,
         lastPushError: parsed.data?.lastPushError || null,
@@ -2506,6 +2850,10 @@ class SolarApiClient {
     handlers: {
       onSnapshot?: (snap: any) => void;
       onSettingsUpdated?: (data: any) => void;
+      onDayRollover?: (data: any) => void;
+      onIncidentOpened?: (inc: ActiveIncident) => void;
+      onIncidentResolved?: (inc: { incidentId?: string; stationId?: string; type?: string }) => void;
+      onFleetUpdated?: (data: any) => void;
     }
   ): () => void {
     let closed = false;
@@ -2518,6 +2866,7 @@ class SolarApiClient {
       const streamUrl = `${this.baseUrl}/stream?context=${encodeURIComponent(context || "combined")}`;
       let cursor = 0;
       let buffer = "";
+      let ended = false;
 
       const req = new XMLHttpRequest();
       xhr = req;
@@ -2533,7 +2882,12 @@ class SolarApiClient {
           const frame = buffer.slice(0, sepIdx);
           buffer = buffer.slice(sepIdx + 2);
           sepIdx = buffer.indexOf("\n\n");
-          if (!frame.trim() || frame.trim().startsWith(":")) continue;
+          const trimmed = frame.trim();
+          if (!trimmed) continue;
+          if (trimmed.startsWith(":")) {
+            attempt = 0;
+            continue;
+          }
 
           let eventName = "message";
           const dataLines: string[] = [];
@@ -2552,6 +2906,14 @@ class SolarApiClient {
               handlers.onSnapshot?.(payload);
             } else if (eventName === "settings_updated") {
               handlers.onSettingsUpdated?.(payload);
+            } else if (eventName === "day_rollover") {
+              handlers.onDayRollover?.(payload);
+            } else if (eventName === "incident_opened") {
+              handlers.onIncidentOpened?.(payload);
+            } else if (eventName === "incident_resolved") {
+              handlers.onIncidentResolved?.(payload);
+            } else if (eventName === "fleet_updated") {
+              handlers.onFleetUpdated?.(payload);
             }
           } catch {}
         }
@@ -2568,8 +2930,27 @@ class SolarApiClient {
       };
 
       const scheduleReconnect = () => {
-        if (closed) return;
+        if (closed || ended) return;
+        ended = true;
         xhr = null;
+        if (req.status === 401) {
+          void this.trySilentQuickReauthCoalesced().then((reauth) => {
+            if (closed) return;
+            if (reauth.user) {
+              attempt = 0;
+              retryTimer = setTimeout(connect, 900);
+              return;
+            }
+            if (reauth.expired) {
+              this.notifySessionExpired();
+              return;
+            }
+            attempt = Math.min(attempt + 1, 4);
+            const delayMs = Math.min(30000, 3000 * Math.pow(2, attempt - 1));
+            retryTimer = setTimeout(connect, delayMs);
+          });
+          return;
+        }
         attempt = Math.min(attempt + 1, 4);
         const delayMs = Math.min(30000, 3000 * Math.pow(2, attempt - 1));
         retryTimer = setTimeout(connect, delayMs);

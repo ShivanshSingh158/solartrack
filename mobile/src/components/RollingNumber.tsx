@@ -1,13 +1,7 @@
-import React, { useEffect, useRef, useMemo } from "react";
-import { View, Animated, StyleSheet, TextStyle, StyleProp } from "react-native";
+import React, { useEffect, useRef, useMemo, useState } from "react";
+import { View, Animated, Easing, StyleSheet, TextStyle, StyleProp } from "react-native";
 import { Text } from "./SolarText";
 import { FONT_FAMILY } from "../theme/solarTheme";
-
-const DIGITS_3X = [
-  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
-];
 
 interface DigitWheelProps {
   digit: number;
@@ -19,85 +13,96 @@ interface DigitWheelProps {
 
 const DigitWheel: React.FC<DigitWheelProps> = React.memo(
   ({ digit, digitHeight, textStyle, delayMs, trendDir }) => {
-    const restIndex = 10 + digit;
-    const anim = useRef(new Animated.Value(-restIndex * digitHeight)).current;
+    const [outgoingDigit, setOutgoingDigit] = useState<number | null>(null);
+    const anim = useRef(new Animated.Value(1)).current;
     const prevDigitRef = useRef<number>(digit);
-    const hasMountedRef = useRef<boolean>(false);
+    const dirRef = useRef<number>(1);
+    const mountedRef = useRef<boolean>(true);
 
     useEffect(() => {
-      const restTarget = -(10 + digit) * digitHeight;
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+      };
+    }, []);
 
-      if (!hasMountedRef.current) {
-        hasMountedRef.current = true;
-        prevDigitRef.current = digit;
-        anim.setValue(-(10 + digit - 0.45) * digitHeight);
-        Animated.sequence([
-          Animated.delay(delayMs),
-          Animated.spring(anim, {
-            toValue: restTarget,
-            tension: 260,
-            friction: 21,
-            useNativeDriver: true,
-          }),
-        ]).start();
-        return;
-      }
-
+    useEffect(() => {
       const prevDigit = prevDigitRef.current;
-      if (prevDigit === digit) {
-        anim.setValue(restTarget);
-        return;
-      }
+      if (prevDigit === digit) return;
       prevDigitRef.current = digit;
+      dirRef.current = trendDir >= 0 ? 1 : -1;
+      setOutgoingDigit(prevDigit);
+      anim.stopAnimation();
+      anim.setValue(0);
 
-      let visualTargetSlot = 10 + digit;
-      if (trendDir >= 0 && digit < prevDigit) {
-        visualTargetSlot = 20 + digit;
-      } else if (trendDir < 0 && digit > prevDigit) {
-        visualTargetSlot = digit;
-      }
-
-      const animTarget = -visualTargetSlot * digitHeight;
-      const animation = Animated.sequence([
-        Animated.delay(delayMs),
-        Animated.spring(anim, {
-          toValue: animTarget,
-          tension: 340,
-          friction: 24,
+      const composite = Animated.sequence([
+        ...(delayMs > 0 ? [Animated.delay(delayMs)] : []),
+        Animated.timing(anim, {
+          toValue: 1,
+          duration: 165,
+          easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
       ]);
 
-      animation.start(({ finished }) => {
-        if (finished && visualTargetSlot !== 10 + digit) {
-          anim.setValue(restTarget);
+      composite.start(({ finished }) => {
+        if (finished && mountedRef.current) {
+          setOutgoingDigit(null);
         }
       });
 
-      return () => animation.stop();
-    }, [digit, digitHeight, delayMs, trendDir, anim]);
+      return () => composite.stop();
+    }, [digit, delayMs, trendDir, anim]);
+
+    const rollOffset = Math.min(12, Math.max(6, Math.round(digitHeight * 0.48)));
+    const incomingY = anim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [dirRef.current >= 0 ? rollOffset : -rollOffset, 0],
+    });
+    const outgoingY = anim.interpolate({
+      inputRange: [0, 1],
+      outputRange: [0, dirRef.current >= 0 ? -rollOffset : rollOffset],
+    });
+    const outgoingOpacity = anim.interpolate({
+      inputRange: [0, 0.7, 1],
+      outputRange: [1, 0.25, 0],
+    });
+
+    const glyphStyle = useMemo(
+      () => [
+        textStyle,
+        styles.cleanGlyph,
+        {
+          height: digitHeight,
+          lineHeight: digitHeight,
+          fontVariant: ["tabular-nums"] as const,
+        },
+      ],
+      [textStyle, digitHeight]
+    );
+
+    if (outgoingDigit === null) {
+      return (
+        <View style={[styles.wheelClip, { height: digitHeight }]}>
+          <Text style={glyphStyle}>{digit}</Text>
+        </View>
+      );
+    }
 
     return (
       <View style={[styles.wheelClip, { height: digitHeight }]}>
-        <Animated.View style={{ transform: [{ translateY: anim }] }}>
-          {DIGITS_3X.map((d, i) => (
-            <View key={i} style={[styles.digitCell, { height: digitHeight }]}>
-              <Text
-                style={[
-                  textStyle,
-                  styles.cleanGlyph,
-                  {
-                    height: digitHeight,
-                    lineHeight: digitHeight,
-                    fontVariant: ["tabular-nums"],
-                  },
-                ]}
-              >
-                {d}
-              </Text>
-            </View>
-          ))}
-        </Animated.View>
+        <Animated.Text
+          style={[
+            glyphStyle,
+            styles.swapOverlay,
+            { opacity: outgoingOpacity, transform: [{ translateY: outgoingY }] },
+          ]}
+        >
+          {outgoingDigit}
+        </Animated.Text>
+        <Animated.Text style={[glyphStyle, { opacity: anim, transform: [{ translateY: incomingY }] }]}>
+          {digit}
+        </Animated.Text>
       </View>
     );
   }
@@ -269,9 +274,11 @@ const styles = StyleSheet.create({
   wheelClip: {
     overflow: "hidden",
   },
-  digitCell: {
-    justifyContent: "center",
-    alignItems: "center",
+  swapOverlay: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
   },
   cleanGlyph: {
     includeFontPadding: false,

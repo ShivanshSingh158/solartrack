@@ -1,12 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Animated, View, StyleSheet, ScrollView, RefreshControl } from "react-native";
+import { Animated, View, StyleSheet, ScrollView } from "react-native";
 import { Text } from "../components/SolarText";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { solarClient, HealthPayload } from "../api/solarClient";
-import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
-import { useSolarApp } from "../context/SolarAppContext";
-import { TabFocusObserver } from "../context/TabActiveContext";
+import { useSolarMeta, useSolarSyncStatus } from "../context/SolarAppContext";
+import { TabFocusObserver, useIsTabActive } from "../context/TabActiveContext";
 import { AppleSegmentedControl, afterTabTransition, configureNextEase, SpringPressable } from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { RollingNumber } from "../components/RollingNumber";
@@ -69,7 +68,9 @@ const SyncDayBar: React.FC<{
 });
 
 export const DiagnosticsScreen: React.FC = React.memo(() => {
-  const { user, overview, atmosphereMode, activeContext, dataVersion, isForeground } = useSolarApp();
+  const { user, hasOverview, atmosphereMode, activeContext, dataVersion, isForeground } = useSolarMeta();
+  const { isOffline, isDeviceOffline } = useSolarSyncStatus();
+  const isTabActive = useIsTabActive();
   const { lang, copy } = useAppLanguage();
   const hc = copy.health;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
@@ -88,25 +89,33 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
     [palette]
   );
   const insets = useSafeAreaInsets();
-  const hasOverview = Boolean(overview);
 
   const initialSid =
-    activeContext && activeContext !== "combined" ? activeContext : user.stationId || "";
+    activeContext === "combined" && (user.plants?.length || 0) >= 2
+      ? "combined"
+      : activeContext && activeContext !== "combined"
+      ? activeContext
+      : user.stationId || "";
   const [selectedStationId, setSelectedStationId] = useState<string>(initialSid);
   const [data, setData] = useState<HealthPayload | null>(() =>
-    solarClient.readMemCache<HealthPayload>(`health_${initialSid || "primary"}`)
+    solarClient.readMemCache<HealthPayload>(
+      `health_${initialSid === "combined" ? "combined" : initialSid || "primary"}`
+    )
   );
-  const [refreshing, setRefreshing] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<boolean>(false);
   const [selectedDayIdx, setSelectedDayIdx] = useState<number | null>(null);
   const requestSeqRef = useRef<number>(0);
+  const lastFetchedVersionRef = useRef<number>(-1);
+  const dataVersionRef = useRef<number>(dataVersion);
+  dataVersionRef.current = dataVersion;
   const dataRef = useRef<HealthPayload | null>(data);
   dataRef.current = data;
 
   const fetchHealth = useCallback(async (sid: string) => {
     const reqId = ++requestSeqRef.current;
     setLoadError(false);
-    const key = `health_${sid || "primary"}`;
+    const isCombine = sid === "combined";
+    const key = `health_${isCombine ? "combined" : sid || "primary"}`;
     const mem = solarClient.readMemCache<HealthPayload>(key);
     let hasLocal = Boolean(mem);
     if (mem) {
@@ -119,9 +128,13 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
         setData(cached);
       }
     }
-    const fresh = await solarClient.getHealth(sid || undefined);
+    const fresh = await solarClient.getHealth(
+      isCombine ? undefined : sid || undefined,
+      isCombine ? "combined" : ""
+    );
     if (requestSeqRef.current !== reqId) return;
     if (fresh) {
+      lastFetchedVersionRef.current = dataVersionRef.current;
       setLoadError(false);
       setData(fresh);
       if (fresh.selectedStationId && !sid) {
@@ -133,39 +146,48 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
   }, []);
 
   const handleSelectStation = useCallback((sid: string) => {
-    const mem = solarClient.readMemCache<HealthPayload>(`health_${sid || "primary"}`);
+    const key = `health_${sid === "combined" ? "combined" : sid || "primary"}`;
+    const mem = solarClient.readMemCache<HealthPayload>(key);
     if (mem) setData(mem);
     setSelectedDayIdx(null);
     setSelectedStationId(sid);
   }, []);
 
   useEffect(() => {
-    if (activeContext && activeContext !== "combined" && activeContext !== selectedStationId) {
-      handleSelectStation(activeContext);
+    if (activeContext && activeContext !== selectedStationId) {
+      if (activeContext === "combined" && (user.plants?.length || 0) >= 2) {
+        handleSelectStation("combined");
+      } else if (activeContext !== "combined") {
+        handleSelectStation(activeContext);
+      }
     }
-  }, [activeContext, selectedStationId, handleSelectStation]);
+  }, [activeContext, selectedStationId, user.plants?.length, handleSelectStation]);
 
   useEffect(() => {
     if (!hasOverview) return;
+    if (!isTabActive && dataRef.current) return;
     const task = afterTabTransition(() => {
       fetchHealth(selectedStationId);
     });
     return () => task.cancel();
-  }, [selectedStationId, dataVersion, hasOverview, fetchHealth]);
+  }, [selectedStationId, dataVersion, hasOverview, isTabActive, isOffline, fetchHealth]);
+
+  useEffect(() => {
+    if (!loadError || !isForeground || !isTabActive || isDeviceOffline) return;
+    const retryTimer = setTimeout(() => {
+      fetchHealth(selectedStationId);
+    }, 6000);
+    return () => clearTimeout(retryTimer);
+  }, [loadError, isForeground, isTabActive, isDeviceOffline, selectedStationId, fetchHealth]);
 
   const handleTabFocus = useCallback(() => {
     const swrTs = solarClient.readSwrUpdatedAt(`health_${selectedStationId || "primary"}`) || 0;
     const stale = Date.now() - swrTs > 45000;
-    if (!dataRef.current || loadError || stale) {
+    const versionBehind = lastFetchedVersionRef.current !== dataVersion;
+    if (!dataRef.current || loadError || stale || versionBehind) {
       fetchHealth(selectedStationId);
     }
-  }, [loadError, selectedStationId, fetchHealth]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await fetchHealth(selectedStationId);
-    setRefreshing(false);
-  }, [selectedStationId, fetchHealth]);
+  }, [loadError, selectedStationId, dataVersion, fetchHealth]);
 
   const isHydrating = !data;
   const mpptStrings = data?.mppt && data.mppt.length > 0 ? data.mppt : [];
@@ -194,9 +216,6 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
     <ScrollView
       style={styles.container}
       contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
-      refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
-      }
       showsVerticalScrollIndicator={false}
     >
       <TabFocusObserver onFocus={handleTabFocus} />
@@ -208,7 +227,11 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
           </Text>
           <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
             {data?.fleetSummary.statusLabel
-              ? localizeSystemStatus(data.fleetSummary.statusLabel, lang)
+              ? `${localizeSystemStatus(data.fleetSummary.statusLabel, lang)}${
+                  isOffline
+                    ? ` · ${isDeviceOffline ? copy.common.offlineSaved : copy.common.reconnecting}`
+                    : ""
+                }`
               : hc.subtitle}
           </Text>
         </View>
@@ -218,33 +241,123 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
       {(data?.plantsList?.length || 0) > 1 && (
         <View style={styles.switcherWrap}>
           <AppleSegmentedControl
-            options={data!.plantsList.map((p) => ({
-              id: p.stationId,
-              label: p.plantName,
-            }))}
-            selectedId={selectedStationId || data?.selectedStationId || ""}
+            options={[
+              { id: "combined", label: hc.allCompareLabel },
+              ...data!.plantsList.map((p) => ({
+                id: p.stationId,
+                label: p.plantName,
+              })),
+            ]}
+            selectedId={selectedStationId || data?.selectedStationId || "combined"}
             onSelect={handleSelectStation}
             isDark={palette.isDark}
           />
         </View>
       )}
 
+      {selectedStationId === "combined" && (data?.plantsHealth?.length || 0) >= 2 && (
+        <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline, paddingTop: 4 }]}>
+          <Text style={[styles.eyebrow, theme.muted]}>{hc.fleetHealthCompare}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+            {data!.plantsHealth!.map((rec, idx) => (
+              <SpringPressable
+                key={rec.stationId}
+                onPress={() => handleSelectStation(rec.stationId)}
+                style={[
+                  styles.heroCard,
+                  {
+                    width: "100%",
+                    backgroundColor: palette.cardBg,
+                    borderColor: palette.cardBorder,
+                    marginBottom: 2,
+                  },
+                ]}
+              >
+                <View style={styles.heroTopRow}>
+                  <Text style={[styles.inverterModel, theme.primary]} numberOfLines={1}>
+                    ID {idx + 1} · {rec.plantName}
+                  </Text>
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      !rec.isOnline && styles.statusBadgeMuted,
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.statusDot,
+                        { backgroundColor: rec.isOnline ? "#10B981" : "#64748B" },
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.statusWord,
+                        { color: rec.isOnline ? palette.positiveColor : palette.textMuted },
+                      ]}
+                    >
+                      {localizeSystemStatus(rec.statusLabel || rec.inverter?.status, lang)}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={[styles.packetText, theme.muted, { marginBottom: 10 }]} numberOfLines={1}>
+                  {rec.capacityKwp.toFixed(1)} kWp · {(rec.specificYieldToday ?? 0).toFixed(2)} kWh/kWp ·{" "}
+                  {rec.mppt.length} DC {hc.activeWord}
+                </Text>
+
+                <View style={styles.heroMetricsRow}>
+                  <View style={styles.heroMetricCol}>
+                    <Text style={[styles.heroColLabel, theme.muted]} numberOfLines={1}>
+                      {hc.conversion}
+                    </Text>
+                    <Text style={[styles.heroColVal, theme.primary, TABULAR_NUMS, { fontSize: 17 }]}>
+                      {rec.inverter?.efficiencyPct != null ? `${rec.inverter.efficiencyPct}%` : "--"}
+                    </Text>
+                  </View>
+                  <View style={[styles.colDivider, theme.divider]} />
+                  <View style={styles.heroMetricCol}>
+                    <Text style={[styles.heroColLabel, theme.muted]} numberOfLines={1}>
+                      {hc.machineHeat}
+                    </Text>
+                    <Text style={[styles.heroColVal, theme.primary, TABULAR_NUMS, { fontSize: 17 }]}>
+                      {rec.inverter?.temperatureC != null ? `${rec.inverter.temperatureC}°C` : "--"}
+                    </Text>
+                  </View>
+                  <View style={[styles.colDivider, theme.divider]} />
+                  <View style={styles.heroMetricCol}>
+                    <Text style={[styles.heroColLabel, theme.muted]} numberOfLines={1}>
+                      {hc.gridVolt}
+                    </Text>
+                    <Text style={[styles.heroColVal, theme.primary, TABULAR_NUMS, { fontSize: 17 }]}>
+                      {rec.grid?.voltageV != null ? `${Math.round(rec.grid.voltageV)}V` : "--"}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={[styles.syncStrip, { marginTop: 10 }]}>
+                  {(rec.sync14Days || []).map((d) => (
+                    <View
+                      key={d.ymd}
+                      style={[styles.syncBar, { height: 10, backgroundColor: syncColor(d.status) }]}
+                    />
+                  ))}
+                </View>
+              </SpringPressable>
+            ))}
+          </View>
+        </View>
+      )}
+
       {isHydrating && loadError ? (
         <View style={[styles.retryCard, theme.card]}>
-          <Text style={[styles.retryHintText, theme.muted]}>{copy.common.loadFailedHint}</Text>
-          <SpringPressable
-            onPress={() => {
-              triggerHaptic("light");
-              fetchHealth(selectedStationId);
-            }}
-            style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
-          >
-            <Text style={[styles.retryPillText, { color: palette.pillText }]}>{copy.common.tapToRetry}</Text>
-          </SpringPressable>
+          <Text style={[styles.retryHintText, theme.muted]}>
+            {copy.common.loadFailedHint}{" "}
+            {isDeviceOffline ? copy.common.waitingNetworkHint : copy.common.autoUpdatingHint}
+          </Text>
         </View>
       ) : null}
 
-      <ShimmerHost isDark={palette.isDark} active={isHydrating && !loadError && isForeground}>
+      <ShimmerHost isDark={palette.isDark} active={isHydrating && !loadError && !isOffline && isForeground}>
           {/* Unified White Hero Inverter Stage */}
           <View style={[styles.heroCard, theme.card]}>
             <View style={styles.heroTopRow}>
@@ -725,23 +838,33 @@ export const DiagnosticsScreen: React.FC = React.memo(() => {
             <Text style={[styles.eyebrow, theme.muted]}>{hc.alertsTitle}</Text>
             {isHydrating ? (
               <SkeletonBox width="65%" height={16} borderRadius={6} />
-            ) : (data.alarms?.length || 0) === 0 ? (
-              <Text style={[styles.noAlarmsText, { color: palette.positiveColor }]}>
-                {hc.noAlerts}
-              </Text>
-            ) : (
-              data.alarms.map((a, idx) => (
-                <View
-                  key={`${a.code}_${idx}`}
-                  style={[styles.alarmRow, { borderBottomColor: palette.hairline }]}
-                >
-                  <Text style={[styles.alarmTitle, theme.primary]}>{a.content || `Code ${a.code}`}</Text>
-                  <Text style={[styles.alarmTime, theme.muted, TABULAR_NUMS]}>
-                    {formatDateInsideTextIN(a.time)}
-                  </Text>
-                </View>
-              ))
-            )}
+            ) : (() => {
+                const displayAlarms =
+                  selectedStationId === "combined" && (data?.combinedAlarms?.length ?? 0) > 0
+                    ? data!.combinedAlarms!
+                    : data.alarms || [];
+                if (displayAlarms.length === 0) {
+                  return (
+                    <Text style={[styles.noAlarmsText, { color: palette.positiveColor }]}>
+                      {hc.noAlerts}
+                    </Text>
+                  );
+                }
+                return displayAlarms.map((a: any, idx: number) => (
+                  <View
+                    key={`${a.stationId || "st"}_${a.code}_${idx}`}
+                    style={[styles.alarmRow, { borderBottomColor: palette.hairline }]}
+                  >
+                    <Text style={[styles.alarmTitle, theme.primary]}>
+                      {a.plantName ? `[${a.plantName}] ` : ""}
+                      {a.content || `Code ${a.code}`}
+                    </Text>
+                    <Text style={[styles.alarmTime, theme.muted, TABULAR_NUMS]}>
+                      {formatDateInsideTextIN(a.time)}
+                    </Text>
+                  </View>
+                ));
+              })()}
           </View>
         </ShimmerHost>
       </ScrollView>
@@ -839,7 +962,6 @@ const styles = StyleSheet.create({
   retryCard: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
     paddingHorizontal: 14,
     paddingVertical: 11,
     borderRadius: 14,
@@ -847,9 +969,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(15, 23, 42, 0.08)",
     marginBottom: 12,
-    gap: 10,
   },
-  retryHintText: { flex: 1, fontSize: 12.5, fontWeight: "600", color: "#64748B" },
-  retryPillBtn: { paddingHorizontal: 13, paddingVertical: 6.5, borderRadius: 999 },
-  retryPillText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+  retryHintText: { flex: 1, fontSize: 12.5, fontWeight: "600", color: "#64748B", lineHeight: 18 },
 });

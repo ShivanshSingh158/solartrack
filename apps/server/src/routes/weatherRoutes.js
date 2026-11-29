@@ -2,6 +2,7 @@ const solarTruth = require("@solar-track/core/physics");
 const {
   clampNumber,
   loadSettings,
+  getStationSettings,
   buildPhysicsArgsFromSettings,
 } = require("../config/settingsStore");
 const { loadHistoryCache } = require("../storage/jsonFileStore");
@@ -44,7 +45,9 @@ async function handleWeatherRoutes(req, res, reqUrl) {
     (reqUrl.pathname === "/api/weather/solar" || reqUrl.pathname === "/api/solar-weather") &&
     req.method === "GET"
   ) {
-    const settings = loadSettings();
+    const requestedStation = reqUrl.searchParams.get("stationID") || reqUrl.searchParams.get("stationId") || null;
+    const resolved = getPrimaryStationAndToken(requestedStation);
+    const settings = getStationSettings(loadSettings(), resolved.stationId, resolved);
     const latParam = reqUrl.searchParams.get("lat");
     const lonParam = reqUrl.searchParams.get("lon");
     const force = reqUrl.searchParams.get("force") === "true";
@@ -52,13 +55,16 @@ async function handleWeatherRoutes(req, res, reqUrl) {
       force,
       latOverride: latParam ? parseFloat(latParam) : null,
       lonOverride: lonParam ? parseFloat(lonParam) : null,
+      resolvedOverride: resolved,
     });
     sendJson(res, 200, weatherPayload);
     return true;
   }
 
   if (reqUrl.pathname === "/api/annual-solar-baseline" && req.method === "GET") {
-    const settings = loadSettings();
+    const requestedStation = reqUrl.searchParams.get("stationID") || reqUrl.searchParams.get("stationId") || null;
+    const resolved = getPrimaryStationAndToken(requestedStation);
+    const settings = getStationSettings(loadSettings(), resolved.stationId, resolved);
     const latParam = reqUrl.searchParams.get("lat");
     const lonParam = reqUrl.searchParams.get("lon");
     const force = reqUrl.searchParams.get("force") === "true";
@@ -93,7 +99,7 @@ async function handleWeatherRoutes(req, res, reqUrl) {
       const resolved = getPrimaryStationAndToken(requestedStation);
       const stationId = resolved.stationId;
       const token = req.headers.token || resolved.token;
-      const settings = loadSettings();
+      const settings = getStationSettings(loadSettings(), stationId, resolved);
       const istClock = getISTClockSnapshot();
       const minDateYmd = resolved.commissioningYmd || "2026-10-28";
       const maxDateYmd = istClock.ymd;

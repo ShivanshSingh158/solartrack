@@ -20,8 +20,10 @@ import { DailyReportCardModal } from './features/modals/DailyReportCardModal';
 import { LoginScreen } from './features/auth/LoginScreen';
 import { OverviewSkeleton } from './features/overview/OverviewSkeleton';
 import { PacketNotificationToast } from './app/components/PacketNotificationToast';
+import { FleetIncidentBanner } from './features/notifications/FleetIncidentBanner';
 import { useAppSettings } from './app/hooks/useAppSettings';
 import { useLiveTelemetry } from './app/hooks/useLiveTelemetry';
+import { useFleetData } from './app/hooks/useFleetData';
 import { ApiService } from './shared/api/solarApi';
 
 const VALID_TABS: readonly TabType[] = ['home', 'performance', 'health', 'savings', 'settings'];
@@ -166,6 +168,34 @@ export const App: React.FC = () => {
     setAfterResetHandler: settings.setAfterResetHandler,
   });
 
+  const fleetData = useFleetData({
+    authenticated: authStatus.isChecked && authStatus.authenticated,
+    effectiveContext: telemetry.effectiveContext,
+    activeTab,
+    timescale,
+    selectedDate,
+    selectedMonth,
+    selectedYear,
+    syncedAtIso: telemetry.syncMeta?.syncedAtIso,
+    onFleetChanged: async () => {
+      await telemetry.loadAccounts();
+      await telemetry.handleFullRefresh();
+    },
+    onSettingsUpdatedFromServer: (srvSettings) => {
+      settings.applyHydratedSettings(srvSettings);
+    },
+  });
+
+  const fleetPlantCount = React.useMemo(() => {
+    const ids = new Set<string>();
+    for (const acc of telemetry.accounts || []) {
+      for (const p of acc.plants || []) {
+        if (p.stationID) ids.add(p.stationID);
+      }
+    }
+    return ids.size;
+  }, [telemetry.accounts]);
+
   const handleLoginSuccess = useCallback(
     (user?: any) => {
       setAuthStatus({ isChecked: true, authenticated: true, user });
@@ -269,6 +299,23 @@ export const App: React.FC = () => {
         />
       )}
 
+      <FleetIncidentBanner
+        incidents={fleetData.activeIncidents}
+        onInspectHealth={(sid) => {
+          if (sid) telemetry.setActiveContext(sid);
+          handleSelectTab('health');
+        }}
+        onInspectSettings={(sid) => {
+          if (sid) telemetry.setActiveContext(sid);
+          handleSelectTab('settings');
+        }}
+        onQuickLogWash={async (sid) => {
+          const today = getIstClockParts().ymd;
+          await ApiService.markPanelsCleaned(today, 'Washed panels today', 'add', sid);
+          await fleetData.refreshOverview();
+        }}
+      />
+
       <main className="flex-1 max-w-[1600px] mx-auto w-full px-4 sm:px-6 lg:px-7 pb-8 pt-0">
         {activeTab === 'home' &&
           (telemetry.isInitialLoading ? (
@@ -281,8 +328,8 @@ export const App: React.FC = () => {
               yesterdayYieldOverride={telemetry.singleSummary?.generationYesterday ?? null}
               monthYield={telemetry.monthYield}
               lifetimeYield={telemetry.lifetimeYield}
-              plantCapacity={settings.resolvedDcDisplayCap}
-              tariffPerKwh={settings.tariffPerKwh}
+              plantCapacity={telemetry.effectivePersistedSettings.dcCapacityKwp ?? settings.resolvedDcDisplayCap}
+              tariffPerKwh={telemetry.effectivePersistedSettings.tariffPerKwh ?? settings.tariffPerKwh}
               lastUpdateText={telemetry.rawStatusText}
               stationId={telemetry.effectiveContext}
               plantCommissioningYmd={telemetry.resolvedCommissioningYmd}
@@ -306,6 +353,10 @@ export const App: React.FC = () => {
               onIntelligenceReportChange={telemetry.handleIntelligenceReportChange}
               onUpdateSettings={settings.handleUpdateSettingsPartial}
               manualGridOffDates={settings.manualGridOffDates}
+              fleetOverview={fleetData.fleetOverview}
+              activeContext={telemetry.effectiveContext}
+              onSelectContext={telemetry.setActiveContext}
+              onFleetWashLogged={fleetData.refreshOverview}
             />
           ))}
 
@@ -370,6 +421,9 @@ export const App: React.FC = () => {
             onNavigateToHealth={() => handleSelectTab('health')}
             onUpdateSettings={settings.handleUpdateSettingsPartial}
             manualGridOffDates={settings.manualGridOffDates}
+            fleetHistory={fleetData.fleetHistory}
+            fleetPlantCount={fleetPlantCount}
+            onSelectContext={telemetry.setActiveContext}
           />
         )}
 
@@ -395,6 +449,8 @@ export const App: React.FC = () => {
             }}
             onInspectDayInPerformance={navigateToDayPerformance}
             onNavigateToSettings={() => handleSelectTab('settings')}
+            fleetHealth={fleetData.fleetHealth}
+            onSelectStationContext={telemetry.setActiveContext}
           />
         )}
 
@@ -403,18 +459,49 @@ export const App: React.FC = () => {
             canonicalSnapshot={telemetry.canonicalSnapshot}
             intelligenceReport={telemetry.intelligenceReport}
             weatherData={telemetry.weatherData}
-            govtSubsidyInr={settings.govtSubsidyInr}
-            panelWashCostInr={settings.panelWashCostInr}
+            govtSubsidyInr={telemetry.effectivePersistedSettings.govtSubsidyInr ?? settings.govtSubsidyInr}
+            panelWashCostInr={telemetry.effectivePersistedSettings.panelWashCostInr ?? settings.panelWashCostInr}
             tariffEscalationPct={settings.tariffEscalationPct}
-            onChangeTariff={settings.handleUpdateTariff}
-            onChangeSystemCost={settings.handleUpdateSystemCost}
-            onChangeGovtSubsidy={settings.handleUpdateGovtSubsidy}
-            onChangePanelWashCost={settings.handleUpdatePanelWashCost}
+            onChangeTariff={(v) => {
+              if (!telemetry.isCombined && fleetPlantCount >= 2 && telemetry.effectiveContext) {
+                void settings.handleUpdateSettingsPartial({ tariffPerKwh: v }, telemetry.effectiveContext);
+              } else {
+                settings.handleUpdateTariff(v);
+              }
+            }}
+            onChangeSystemCost={(v) => {
+              if (!telemetry.isCombined && fleetPlantCount >= 2 && telemetry.effectiveContext) {
+                void settings.handleUpdateSettingsPartial({ systemCost: v }, telemetry.effectiveContext);
+              } else {
+                settings.handleUpdateSystemCost(v);
+              }
+            }}
+            onChangeGovtSubsidy={(v) => {
+              if (!telemetry.isCombined && fleetPlantCount >= 2 && telemetry.effectiveContext) {
+                void settings.handleUpdateSettingsPartial({ govtSubsidyInr: v }, telemetry.effectiveContext);
+              } else {
+                settings.handleUpdateGovtSubsidy(v);
+              }
+            }}
+            onChangePanelWashCost={(v) => {
+              if (!telemetry.isCombined && fleetPlantCount >= 2 && telemetry.effectiveContext) {
+                void settings.handleUpdateSettingsPartial({ panelWashCostInr: v }, telemetry.effectiveContext);
+              } else {
+                settings.handleUpdatePanelWashCost(v);
+              }
+            }}
             onNavigateToSettings={() => handleSelectTab('settings')}
+            onOpenSettingsForStation={(sid) => {
+              if (sid) telemetry.setActiveContext(sid);
+              handleSelectTab('settings');
+            }}
             onNavigateToPerformance={(mode) => {
               if (mode) setTimescale(mode);
               handleSelectTab('performance');
             }}
+            fleetSavings={fleetData.fleetSavings}
+            isCombined={telemetry.isCombined}
+            activeContext={telemetry.effectiveContext}
           />
         )}
 

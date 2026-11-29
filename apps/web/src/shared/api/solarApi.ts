@@ -11,7 +11,290 @@ import type {
   SolarIntelligenceResponse,
   DeviceRealAllData,
   PlantAlarmsPayload,
+  StationSetupStatus,
 } from '@solar-track/core';
+
+export interface FleetActiveIncident {
+  incidentId: string;
+  type: string;
+  stationId: string;
+  plantName: string;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  body: string;
+  openedAtMs?: number;
+  openedAtIso?: string;
+}
+
+export interface FleetPlantOverviewBreakdown {
+  stationId: string;
+  plantName: string;
+  username?: string;
+  capacityKwp: number;
+  tariffPerKwh?: number;
+  usingDefaultTariff?: boolean;
+  washConfigured?: boolean;
+  locationName?: string | null;
+  setupStatus?: StationSetupStatus;
+  liveKw: number;
+  hardwareLiveKw?: number;
+  expectedNowKw?: number;
+  performanceRatioPct?: number;
+  todayKwh: number;
+  specificYieldToday?: number;
+  monthKwh: number;
+  lifetimeKwh: number;
+  todaySavingsInr?: number;
+  cleanlinessScorePct?: number;
+  powerLossPct?: number;
+  needsWash?: boolean;
+  daysSinceClean?: number | null;
+  isOnline: boolean;
+  dataState?: string;
+  statusLabel?: string;
+  lastUpdateDate: string;
+  upstreamAuthError?: boolean;
+  hasGridCut?: boolean;
+}
+
+export interface FleetOverviewPayload {
+  errno: number;
+  context: string;
+  isCombined: boolean;
+  plantCount: number;
+  fleetPlantCount?: number;
+  accountsCount: number;
+  onlineCount: number;
+  alertBanner: {
+    type: string;
+    code?: number;
+    headline: string;
+    detail: string;
+    timeLabel?: string;
+    stationIds?: string[];
+  } | null;
+  meta: {
+    serverTime: string;
+    syncedAtIso?: string | null;
+    stationId: string;
+    plantName: string;
+    capacityKwp: number;
+    dataState: string;
+    location: string;
+    locationConfigured?: boolean;
+    lastUpdateDate: string;
+  };
+  energy: {
+    todayKwh: number;
+    yesterdayKwh: number;
+    monthKwh: number;
+    lifetimeKwh: number;
+    todaySavingsInr: number;
+    monthSavingsInr: number;
+    lifetimeSavingsInr: number;
+    tariffPerKwh: number;
+  };
+  panelHygiene: {
+    cleanlinessScorePct: number;
+    powerLossPct: number;
+    weeklyLossInr: number;
+    daysSinceClean: number | null;
+    lastCleanLabel: string;
+    washConfigured?: boolean;
+    needsWash: boolean;
+  };
+  plantsBreakdown: FleetPlantOverviewBreakdown[];
+  washTargets?: Array<{
+    stationId: string;
+    plantName: string;
+    cleanlinessScorePct: number;
+    powerLossPct: number;
+    needsWash: boolean;
+    daysSinceClean: number | null;
+    washConfigured?: boolean;
+  }>;
+  fleetSetup?: {
+    configuredFinancialCount: number;
+    totalPlantsCount: number;
+    isPartialFinancialSetup: boolean;
+    allConfigured: boolean;
+    pendingSetupPlants: Array<{ stationId: string; plantName: string; missing: string[] }>;
+  };
+  activeIncidents?: FleetActiveIncident[];
+}
+
+export interface FleetHistoryCompareRow {
+  stationId: string;
+  plantName: string;
+  capacityKwp: number;
+  totalKwh: number;
+  expectedKwh: number;
+  matchPct: number | null;
+  peakKw: number | null;
+  peakTime: string | null;
+  specificYield: number;
+  sharePct: number;
+  dataStatus?: string;
+}
+
+export interface FleetHistoryPayload {
+  errno: number;
+  context: string;
+  isCombined: boolean;
+  mode: 'day' | 'week' | 'month' | 'year';
+  selectedYmd: string;
+  selectedYm: string;
+  selectedYear: number;
+  hourlyCurve: Array<{
+    minute: number;
+    time: string;
+    actualKw: number | null;
+    estimatedKw: number | null;
+    expectedKw: number;
+    perPlant?: Record<string, number>;
+  }>;
+  past7Days: Array<{
+    ymd: string;
+    day: string;
+    date: string;
+    kwh: number;
+    expectedKwh: number;
+    perPlant?: Record<string, { kwh: number; realKwh?: number; bufferKwh?: number; expectedKwh?: number }>;
+  }>;
+  monthDays: Array<{
+    day: number;
+    ymd: string;
+    label: string;
+    kwh: number;
+    totalWithBufferKwh?: number;
+    expectedKwh: number;
+    perPlant?: Record<string, { kwh: number; realKwh?: number; bufferKwh?: number; expectedKwh?: number }>;
+  }>;
+  yearMonths: Array<{
+    month: number;
+    label: string;
+    kwh: number;
+    perPlant?: Record<string, { kwh: number }>;
+  }>;
+  plantDaySummaries?: Record<string, any>;
+  compareSummary?: FleetHistoryCompareRow[] | null;
+  fleetPlantCount?: number;
+  plants: Array<{ stationId: string; plantName: string; capacityKwp?: number }>;
+}
+
+export interface FleetHealthPlantRecord {
+  stationId: string;
+  plantName: string;
+  username?: string;
+  capacityKwp: number;
+  isOnline: boolean;
+  todayKwh?: number;
+  specificYieldToday?: number;
+  statusLabel?: string;
+  inverter: {
+    model: string;
+    deviceSN: string;
+    status: string;
+    efficiencyPct: number | null;
+    temperatureC: number | null;
+    cellTempC?: number | null;
+    loggerDeliveryPct?: number | null;
+    lastPacketLabel: string;
+  };
+  mppt: Array<{ string: string; voltageV: number; currentA: number; powerW: number }>;
+  grid: {
+    voltageV: number | null;
+    currentA: number | null;
+    powerKw: number | null;
+    frequencyHz: number | null;
+    phaseCount: number;
+    status: string;
+  };
+  thermalSafety?: {
+    ambientTempC: number | null;
+    cellTempC: number | null;
+    isoResistanceMohm: number | null;
+    isoStatus: string;
+  };
+  alarms: Array<{ time?: string; code?: number; content?: string; isResolved?: boolean }>;
+  sync14Days: Array<{ ymd: string; shortLabel: string; kwh: number; status: string }>;
+}
+
+export interface FleetHealthPayload {
+  errno: number;
+  context?: string;
+  isCombined?: boolean;
+  fleetSummary: {
+    totalInverters: number;
+    onlineCount: number;
+    avgEfficiencyPct?: number | null;
+    totalAcKw?: number;
+    activeAlarmCount?: number;
+    statusLabel: string;
+  };
+  plantsList: Array<{ stationId: string; plantName: string; capacityKwp: number; isOnline: boolean }>;
+  selectedStationId: string;
+  plantsHealth?: FleetHealthPlantRecord[];
+  combinedAlarms?: Array<{ stationId: string; plantName: string; time?: string; code?: number; content?: string; isResolved?: boolean }>;
+}
+
+export interface FleetSavingsPayload {
+  errno: number;
+  context: string;
+  isCombined: boolean;
+  hasMixedTariffs?: boolean;
+  usingDefaultTariff?: boolean;
+  tariffPerKwh: number;
+  savings: { todayInr: number; monthInr: number; lifetimeInr: number; projectedAnnualInr: number };
+  payback: {
+    setupRequired?: boolean;
+    partialSetup?: boolean;
+    configuredPlantsCount?: number;
+    totalPlantsCount?: number;
+    configuredSystemsLabel?: string;
+    pendingFinancialPlants?: Array<{ stationId: string; plantName: string }>;
+    excludedUnconfiguredLifetimeInr?: number;
+    systemCost: number | null;
+    govtSubsidyInr: number | null;
+    netInvestmentInr: number | null;
+    panelWashCostInr: number;
+    recoveredInr: number;
+    recoveredPct: number | null;
+    remainingInr: number | null;
+    estimatedYears: number | null;
+    lcoeInrPerKwh?: number | null;
+    netProfit10YrInr?: number | null;
+  };
+  discomCycle: {
+    cycleKwh: number;
+    cycleSavingsInr: number;
+    cycleStartYmd: string;
+    cycleEndYmd: string;
+  };
+  plantsContribution?: Array<{
+    stationId: string;
+    plantName: string;
+    capacityKwp: number;
+    tariffPerKwh: number;
+    usingDefaultTariff?: boolean;
+    financialsConfigured?: boolean;
+    locationConfigured?: boolean;
+    tariffConfigured?: boolean;
+    setupStatus?: StationSetupStatus;
+    todayKwh: number;
+    todayInr: number;
+    monthKwh: number;
+    monthInr: number;
+    lifetimeKwh: number;
+    lifetimeInr: number;
+    sharePct: number;
+    systemCost: number | null;
+    govtSubsidyInr: number | null;
+    estimatedYears: number | null;
+    lcoeInrPerKwh: number | null;
+    netProfit10YrInr: number | null;
+  }>;
+}
 
 export const ApiService = {
   // Init & Capabilities
@@ -55,6 +338,15 @@ export const ApiService = {
 
   async removeAccount(id: string): Promise<void> {
     await fetch(`/api/accounts/${id}`, { method: 'DELETE' });
+  },
+
+  async renamePlant(stationId: string, plantName: string): Promise<{ errno: number; stationId?: string; plantName?: string; settings?: any; error?: string }> {
+    const res = await fetch('/api/accounts/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stationId, plantName }),
+    });
+    return res.json();
   },
 
   async testCloudConnection(): Promise<{ errno: number; success: boolean; latencyMs: number; message: string }> {
@@ -137,22 +429,27 @@ export const ApiService = {
   },
 
   // Settings & Persistent Config
-  async getSettings(): Promise<any | null> {
+  async getSettings(stationId?: string): Promise<any | null> {
     try {
-      const res = await fetch('/api/settings');
+      const qs = stationId && stationId !== 'combined' ? `?stationId=${encodeURIComponent(stationId)}` : '';
+      const res = await fetch(`/api/settings${qs}`);
       const data = await res.json();
+      if (stationId && stationId !== 'combined' && data.effectiveSettings) {
+        return { ...(data.settings || {}), ...data.effectiveSettings, stations: data.settings?.stations };
+      }
       return data.settings || null;
     } catch {
       return null;
     }
   },
 
-  async updateSettings(partial: any): Promise<any | null> {
+  async updateSettings(partial: any, stationId?: string): Promise<any | null> {
     try {
+      const payload = stationId && stationId !== 'combined' ? { ...partial, stationId } : partial;
       const res = await fetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(partial),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       return data.settings || null;
@@ -209,27 +506,99 @@ export const ApiService = {
   async markPanelsCleaned(
     dateYmd?: string,
     note?: string,
-    action: 'add' | 'remove' = 'add'
+    action: 'add' | 'remove' = 'add',
+    stationId?: string
   ): Promise<{
     lastCleanedDate: string | null;
     cleanedYmd?: string;
+    stationId?: string;
     cleaningEvents?: Array<{ ymd: string; timestampIso: string; type: 'manual'; note?: string }>;
   } | null> {
     try {
       const res = await fetch('/api/settings/clean-panels', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dateYmd, note, action }),
+        body: JSON.stringify({ dateYmd, note, action, stationId }),
       });
       const data = await res.json();
       if (data.errno !== 0) return null;
       return {
         lastCleanedDate: data.lastCleanedDate || null,
         cleanedYmd: data.cleanedYmd,
+        stationId: data.stationId,
         cleaningEvents: data.cleaningEvents,
       };
     } catch {
       return null;
+    }
+  },
+
+  // Unified Fleet (1-by-1 & 2-by-2 Comparison + Live Incidents)
+  async getFleetOverview(context = 'combined', force = false): Promise<FleetOverviewPayload | null> {
+    try {
+      const params = new URLSearchParams({ context });
+      if (force) params.set('force', 'true');
+      const res = await fetch(`/api/fleet/overview?${params.toString()}`);
+      const data = await res.json();
+      return data?.errno === 0 ? data : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async getFleetHistory(params: {
+    context?: string;
+    mode: 'day' | 'week' | 'month' | 'year';
+    date?: string;
+    ym?: string;
+    year?: number;
+  }): Promise<FleetHistoryPayload | null> {
+    try {
+      const qs = new URLSearchParams({
+        context: params.context || 'combined',
+        mode: params.mode,
+      });
+      if (params.date) qs.set('date', params.date);
+      if (params.ym) qs.set('ym', params.ym);
+      if (params.year) qs.set('year', String(params.year));
+      const res = await fetch(`/api/fleet/history?${qs.toString()}`);
+      const data = await res.json();
+      return data?.errno === 0 ? data : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async getFleetHealth(stationId?: string, context = 'combined'): Promise<FleetHealthPayload | null> {
+    try {
+      const qs = new URLSearchParams({ context });
+      if (stationId && stationId !== 'combined') qs.set('stationId', stationId);
+      const res = await fetch(`/api/fleet/health?${qs.toString()}`);
+      const data = await res.json();
+      return data?.errno === 0 ? data : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async getFleetSavings(context = 'combined'): Promise<FleetSavingsPayload | null> {
+    try {
+      const qs = new URLSearchParams({ context });
+      const res = await fetch(`/api/fleet/savings?${qs.toString()}`);
+      const data = await res.json();
+      return data?.errno === 0 ? data : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async getFleetIncidents(): Promise<FleetActiveIncident[]> {
+    try {
+      const res = await fetch('/api/fleet/incidents');
+      const data = await res.json();
+      return Array.isArray(data?.activeIncidents) ? data.activeIncidents : [];
+    } catch {
+      return [];
     }
   },
 

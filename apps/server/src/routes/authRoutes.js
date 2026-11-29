@@ -23,6 +23,15 @@ const path = require("path");
 const { TOKEN_FILE } = require("../config/env");
 const { loadAccounts, saveAccounts } = require("../waaree/accountsStore");
 const { md5, queuedForwardToWaaree, isTokenExpiredResponse, sleep } = require("../waaree/httpClient");
+const { broadcastFleetUpdated, broadcastSettingsUpdated } = require("../sync/sseBroker");
+const { runSimultaneousSync } = require("../sync/syncCoordinator");
+const {
+  loadSettings,
+  saveSettings,
+  getStationSettings,
+  applyScopedSettingsUpdate,
+} = require("../config/settingsStore");
+const { intelligenceCache } = require("../storage/memoryCaches");
 const { sendJson, readJsonBody } = require("./httpUtils");
 
 /**
@@ -378,10 +387,28 @@ async function handleAuthRoutes(req, res, reqUrl) {
     (reqUrl.pathname === "/api/accounts/list" || reqUrl.pathname === "/api/accounts") &&
     req.method === "GET"
   ) {
-    const safeAccounts = loadAccounts().map((a) => ({
+    const settings = loadSettings();
+    const accountsRaw = loadAccounts();
+    const fleetPlants = accountsRaw.flatMap((acc) =>
+      (acc.plants || []).map((pl) => ({
+        stationId: pl.stationID || pl.id,
+        plantName: pl.plantName,
+        capacityKwp: parseFloat(pl.capacity) || 3.0,
+        createdDate: pl.createdDate || "",
+      }))
+    );
+    const safeAccounts = accountsRaw.map((a) => ({
       id: a.id,
       username: a.username,
-      plants: a.plants,
+      plants: (Array.isArray(a.plants) ? a.plants : []).map((pl) => {
+        const sid = pl.stationID || pl.id;
+        const idx = fleetPlants.findIndex((fp) => fp.stationId === sid);
+        const stSett = getStationSettings(settings, sid, { ...pl, isSecondary: idx > 0 }, fleetPlants);
+        return {
+          ...pl,
+          setupStatus: stSett?.setupStatus || null,
+        };
+      }),
       lastSync: a.lastSync,
     }));
     sendJson(res, 200, { errno: 0, accounts: safeAccounts });
@@ -450,6 +477,14 @@ async function handleAuthRoutes(req, res, reqUrl) {
         });
         const profileAccounts = resolveAccountsForProfile(updatedProfile);
         const allPlants = profileAccounts.flatMap((a) => a.plants || []);
+        for (const p of accObj.plants || []) {
+          if (p.stationID) {
+            setImmediate(() => {
+              runSimultaneousSync(p.stationID, { force: true, trigger: "account_added" }).catch(() => {});
+            });
+          }
+        }
+        broadcastFleetUpdated({ reason: "account_added", accountsCount: profileAccounts.length });
         sendJson(res, 200, {
           errno: 0,
           message: "Account connected successfully",
@@ -484,6 +519,41 @@ async function handleAuthRoutes(req, res, reqUrl) {
     return true;
   }
 
+  if (reqUrl.pathname === "/api/accounts/rename" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const stationId = String(body?.stationId || "").trim();
+      const plantName = String(body?.plantName || "").trim();
+      if (!stationId || !plantName) {
+        sendJson(res, 400, { errno: -1, error: "stationId and plantName are required" });
+        return true;
+      }
+      const accounts = loadAccounts();
+      const fleetPlants = accounts.flatMap((a) =>
+        (a.plants || []).map((p) => ({
+          stationId: p.stationID || p.id,
+          plantName: p.plantName,
+          capacityKwp: parseFloat(p.capacity) || 3.0,
+          createdDate: p.createdDate || "",
+        }))
+      );
+      const primarySid = fleetPlants[0]?.stationId || null;
+      const updated = applyScopedSettingsUpdate(
+        loadSettings(),
+        { plantDisplayName: plantName },
+        { stationId, primaryStationId: primarySid, fleetPlants }
+      );
+      saveSettings(updated);
+      intelligenceCache.clear();
+      broadcastSettingsUpdated(updated, { stationId });
+      broadcastFleetUpdated({ reason: "plant_renamed", stationId, plantName });
+      sendJson(res, 200, { errno: 0, stationId, plantName, settings: updated });
+    } catch (err) {
+      sendJson(res, 400, { errno: -1, error: err.message });
+    }
+    return true;
+  }
+
   if (reqUrl.pathname.startsWith("/api/accounts/") && req.method === "DELETE") {
     const accId = reqUrl.pathname.replace("/api/accounts/", "");
     const session = validateSession(extractSessionToken(req));
@@ -491,6 +561,7 @@ async function handleAuthRoutes(req, res, reqUrl) {
     unlinkAccountFromProfile({ profileId: profile?.profileId, accountId: accId });
     const accounts = loadAccounts().filter((a) => a.id !== accId);
     saveAccounts(accounts);
+    broadcastFleetUpdated({ reason: "account_removed", accountId: accId, accountsCount: accounts.length });
     sendJson(res, 200, { errno: 0, message: "Account removed" });
     return true;
   }

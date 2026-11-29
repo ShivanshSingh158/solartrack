@@ -1,15 +1,16 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Animated, View, StyleSheet, ScrollView, RefreshControl } from "react-native";
+import { Animated, View, StyleSheet, ScrollView } from "react-native";
 import { Text } from "../components/SolarText";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ChevronDown } from "lucide-react-native";
-import { solarClient, SavingsPayload } from "../api/solarClient";
+import { solarClient, OverviewPayload, SavingsPayload } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
-import { useSolarApp } from "../context/SolarAppContext";
-import { TabFocusObserver } from "../context/TabActiveContext";
+import { useSolarActions, useSolarMeta, useSolarSyncStatus } from "../context/SolarAppContext";
+import { TabFocusObserver, useIsTabActive } from "../context/TabActiveContext";
 import {
   AnimatedProgressFill,
+  afterTabTransition,
   configureNextEase,
   SpringPressable,
 } from "../components/AppleMotion";
@@ -19,23 +20,36 @@ import { ShimmerHost, SkeletonBox } from "../components/SkeletonBox";
 import { getAtmospherePalette, TABULAR_NUMS } from "../theme/solarTheme";
 import { formatDateRangeIN } from "../utils/indianFormat";
 
-function formatCompactInr(val: number): string {
+function formatCompactInr(val: number | null | undefined): string {
+  if (val == null || !Number.isFinite(Number(val))) return "--";
   const n = Math.round(Number(val) || 0);
   return `₹${n.toLocaleString("en-IN")}`;
 }
 
-export const SavingsScreen: React.FC = React.memo(() => {
-  const { activeContext, atmosphereMode, overview, dataVersion, invalidateAndSyncAll, isForeground } =
-    useSolarApp();
+export const SavingsScreen: React.FC<{ onOpenSettingsForStation?: (stationId?: string) => void }> = React.memo(({ onOpenSettingsForStation }) => {
+  const { user, activeContext, atmosphereMode, dataVersion, isForeground, hasOverview } =
+    useSolarMeta();
+  const { isOffline, isDeviceOffline } = useSolarSyncStatus();
+  const isTabActive = useIsTabActive();
+  const { invalidateAndSyncAll } = useSolarActions();
   const { copy } = useAppLanguage();
   const sc = copy.savings;
   const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
   const insets = useSafeAreaInsets();
 
+  const plantDisplayTitle = useMemo(() => {
+    const cachedOverview = solarClient.readMemCache<OverviewPayload>(`overview_${activeContext}`);
+    return (
+      cachedOverview?.meta?.plantName ||
+      user.plants?.find((p) => p.stationId === activeContext)?.plantName ||
+      user.plantName ||
+      sc.title
+    );
+  }, [activeContext, hasOverview, user.plants, user.plantName, sc.title]);
+
   const [data, setData] = useState<SavingsPayload | null>(() =>
     solarClient.readMemCache<SavingsPayload>(`savings_${activeContext}`)
   );
-  const [refreshing, setRefreshing] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<boolean>(false);
   const [showWhatIf, setShowWhatIf] = useState<boolean>(false);
   const chevronAnim = useRef(new Animated.Value(0)).current;
@@ -43,9 +57,11 @@ export const SavingsScreen: React.FC = React.memo(() => {
   const [applyingRate, setApplyingRate] = useState<boolean>(false);
   const [rateSavedNotice, setRateSavedNotice] = useState<boolean>(false);
   const requestSeqRef = useRef<number>(0);
+  const lastFetchedVersionRef = useRef<number>(-1);
+  const dataVersionRef = useRef<number>(dataVersion);
+  dataVersionRef.current = dataVersion;
   const dataRef = useRef<SavingsPayload | null>(data);
   dataRef.current = data;
-  const hasOverview = Boolean(overview);
 
   useEffect(() => {
     Animated.spring(chevronAnim, {
@@ -76,6 +92,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
     const fresh = await solarClient.getSavings(activeContext);
     if (requestSeqRef.current !== reqId) return;
     if (fresh) {
+      lastFetchedVersionRef.current = dataVersionRef.current;
       setLoadError(false);
       setData(fresh);
       setSimTariff(null);
@@ -85,22 +102,30 @@ export const SavingsScreen: React.FC = React.memo(() => {
   }, [activeContext]);
 
   useEffect(() => {
-    if (hasOverview) {
+    if (!hasOverview) return;
+    if (!isTabActive && dataRef.current) return;
+    const task = afterTabTransition(() => {
       loadSavings();
-    }
-  }, [loadSavings, dataVersion, hasOverview]);
+    });
+    return () => task.cancel();
+  }, [loadSavings, dataVersion, hasOverview, isTabActive, isOffline]);
+
+  useEffect(() => {
+    if (!loadError || !isForeground || !isTabActive || isDeviceOffline) return;
+    const retryTimer = setTimeout(() => {
+      loadSavings();
+    }, 6000);
+    return () => clearTimeout(retryTimer);
+  }, [loadError, isForeground, isTabActive, isDeviceOffline, loadSavings]);
 
   const handleTabFocus = useCallback(() => {
-    if (!dataRef.current || loadError) {
+    const swrTs = solarClient.readSwrUpdatedAt(`savings_${activeContext}`) || 0;
+    const stale = Date.now() - swrTs > 45000;
+    const versionBehind = lastFetchedVersionRef.current !== dataVersion;
+    if (!dataRef.current || loadError || stale || versionBehind) {
       loadSavings();
     }
-  }, [loadError, loadSavings]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadSavings();
-    setRefreshing(false);
-  }, [loadSavings]);
+  }, [activeContext, dataVersion, loadError, loadSavings]);
 
   const baseTariff = data?.tariffPerKwh ?? 7.35;
   const activeTariff = simTariff ?? baseTariff;
@@ -111,7 +136,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
     ? Math.round(data.savings.projectedAnnualInr * tariffMultiplier)
     : 0;
   const simPaybackYears =
-    data?.payback && projectedAnnualDisplay > 0
+    data?.payback && data.payback.remainingInr != null && projectedAnnualDisplay > 0
       ? (data.payback.remainingInr / projectedAnnualDisplay).toFixed(1)
       : "--";
 
@@ -135,6 +160,8 @@ export const SavingsScreen: React.FC = React.memo(() => {
 
   const isHydrating = !data;
   const pnl = data?.monthlyPnl || null;
+  const setupRequired = Boolean(data?.payback?.setupRequired);
+  const partialSetup = Boolean(data?.payback?.partialSetup);
   const recoveredPct = data?.payback?.recoveredPct ?? 0;
 
   // Normalized stacked width segments for Month Gain & Loss bridge bar
@@ -176,9 +203,6 @@ export const SavingsScreen: React.FC = React.memo(() => {
     <ScrollView
       style={styles.container}
       contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
-      refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={palette.accentColor} />
-      }
       showsVerticalScrollIndicator={false}
     >
       <TabFocusObserver onFocus={handleTabFocus} />
@@ -189,7 +213,11 @@ export const SavingsScreen: React.FC = React.memo(() => {
             {sc.title}
           </Text>
           <Text style={[styles.subtitle, TABULAR_NUMS, { color: palette.textMuted }]} numberOfLines={1}>
-            {overview?.meta.plantName || sc.title} · ₹{baseTariff.toFixed(2)} {sc.subtitleRate}
+            {plantDisplayTitle} · ₹{baseTariff.toFixed(2)} {sc.subtitleRate}
+            {data?.usingDefaultTariff ? ` (${sc.fleetRateBadge})` : ""}
+            {isOffline && data
+              ? ` · ${isDeviceOffline ? copy.common.offlineSaved : copy.common.reconnecting}`
+              : ""}
           </Text>
         </View>
         <LanguageSwitchPill compact isDark={palette.isDark} />
@@ -203,23 +231,13 @@ export const SavingsScreen: React.FC = React.memo(() => {
           ]}
         >
           <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
-            {copy.common.loadFailedHint}
+            {copy.common.loadFailedHint}{" "}
+            {isDeviceOffline ? copy.common.waitingNetworkHint : copy.common.autoUpdatingHint}
           </Text>
-          <SpringPressable
-            onPress={() => {
-              triggerHaptic("light");
-              loadSavings();
-            }}
-            style={[styles.retryPillBtn, { backgroundColor: palette.accentColor }]}
-          >
-            <Text style={[styles.retryPillText, { color: palette.pillText }]}>
-              {copy.common.tapToRetry}
-            </Text>
-          </SpringPressable>
         </View>
       ) : null}
 
-      <ShimmerHost isDark={palette.isDark} active={isHydrating && !loadError && isForeground}>
+      <ShimmerHost isDark={palette.isDark} active={isHydrating && !loadError && !isOffline && isForeground}>
           {/* Unified White Hero Card (matches Cockpit / History minimalist geometry) */}
           <View
             style={[
@@ -245,10 +263,26 @@ export const SavingsScreen: React.FC = React.memo(() => {
                   style={[
                     styles.roiPill,
                     palette.isDark && { backgroundColor: "rgba(52, 211, 153, 0.16)" },
+                    setupRequired && {
+                      backgroundColor: palette.isDark ? "rgba(251, 191, 36, 0.16)" : "#FFFBEB",
+                    },
                   ]}
                 >
-                  <Text style={[styles.roiPillText, TABULAR_NUMS, { color: palette.positiveColor }]} numberOfLines={1}>
-                    {recoveredPct}{sc.recoveredSuffix}
+                  <Text
+                    style={[
+                      styles.roiPillText,
+                      TABULAR_NUMS,
+                      {
+                        color: setupRequired
+                          ? palette.isDark
+                            ? "#FCD34D"
+                            : "#B45309"
+                          : palette.positiveColor,
+                      },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {setupRequired ? sc.notSetLabel : `${recoveredPct}${sc.recoveredSuffix}`}
                   </Text>
                 </View>
               )}
@@ -271,9 +305,45 @@ export const SavingsScreen: React.FC = React.memo(() => {
               ) : null}
             </View>
 
-            <Text style={[styles.heroSub, { color: palette.textMuted }]} numberOfLines={1}>
-              {sc.heroSub}
+            <Text style={[styles.heroSub, { color: palette.textMuted }]} numberOfLines={2}>
+              {!isHydrating && setupRequired
+                ? sc.setupCostBanner
+                : !isHydrating && partialSetup
+                ? `${sc.partialPaybackBanner} (${data?.payback?.configuredPlantsCount}/${data?.payback?.totalPlantsCount})`
+                : sc.heroSub}
             </Text>
+
+            {!isHydrating && (setupRequired || partialSetup) && onOpenSettingsForStation ? (
+              <SpringPressable
+                onPress={() => {
+                  const targetSid =
+                    setupRequired
+                      ? activeContext !== "combined"
+                        ? activeContext
+                        : data?.payback?.pendingFinancialPlants?.[0]?.stationId
+                      : data?.payback?.pendingFinancialPlants?.[0]?.stationId;
+                  onOpenSettingsForStation(targetSid);
+                }}
+                style={{
+                  marginTop: 10,
+                  alignSelf: "flex-start",
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                  borderRadius: 999,
+                  backgroundColor: palette.isDark ? "rgba(251, 191, 36, 0.16)" : "#FEF3C7",
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: "700",
+                    color: palette.isDark ? "#FCD34D" : "#92400E",
+                  }}
+                >
+                  {sc.setCostBtn} →
+                </Text>
+              </SpringPressable>
+            ) : null}
 
             <AnimatedProgressFill
               progress={Math.max(0.03, Math.min(1, recoveredPct / 100))}
@@ -299,7 +369,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
                     adjustsFontSizeToFit
                     minimumFontScale={0.8}
                   >
-                    {formatCompactInr(data.payback.systemCost)}
+                    {setupRequired ? sc.notSetLabel : formatCompactInr(data.payback.systemCost)}
                   </Text>
                 )}
               </View>
@@ -317,7 +387,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
                     adjustsFontSizeToFit
                     minimumFontScale={0.8}
                   >
-                    -{formatCompactInr(data.payback.govtSubsidyInr)}
+                    {setupRequired ? "--" : `-${formatCompactInr(data.payback.govtSubsidyInr)}`}
                   </Text>
                 )}
               </View>
@@ -335,7 +405,7 @@ export const SavingsScreen: React.FC = React.memo(() => {
                     adjustsFontSizeToFit
                     minimumFontScale={0.8}
                   >
-                    {formatCompactInr(data.payback.remainingInr)}
+                    {setupRequired ? sc.notSetLabel : formatCompactInr(data.payback.remainingInr)}
                   </Text>
                 )}
               </View>
@@ -416,6 +486,59 @@ export const SavingsScreen: React.FC = React.memo(() => {
               )}
             </View>
           </View>
+
+          {!isHydrating && (data?.plantsContribution?.length ?? 0) >= 2 && (
+            <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
+              <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
+                {sc.savingsSplitTitle}
+              </Text>
+              {data!.plantsContribution!.map((pc, idx) => {
+                const barColor = idx === 0 ? "#059669" : "#0284C7";
+                return (
+                  <View
+                    key={pc.stationId}
+                    style={[
+                      idx > 0
+                        ? [styles.ledgerRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.hairline }]
+                        : styles.ledgerRowNoBorder,
+                      { paddingVertical: 9 },
+                    ]}
+                  >
+                    <View style={styles.ledgerLeft}>
+                      <Text style={[styles.ledgerLabel, { color: palette.textPrimary }]} numberOfLines={1}>
+                        ID {idx + 1}: {pc.plantName} ({pc.sharePct}%)
+                      </Text>
+                      <Text style={[styles.ledgerSub, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
+                        ₹{pc.tariffPerKwh.toFixed(2)}/kWh{pc.usingDefaultTariff ? ` (${sc.fleetRateBadge})` : ""} · Today ₹{pc.todayInr.toLocaleString("en-IN")} · Month ₹
+                        {pc.monthInr.toLocaleString("en-IN")}
+                        {pc.financialsConfigured === false ? ` · ${sc.notSetLabel}` : ""}
+                      </Text>
+                      <View
+                        style={{
+                          height: 4,
+                          borderRadius: 2,
+                          backgroundColor: palette.isDark ? "rgba(255,255,255,0.12)" : "#E2E8F0",
+                          marginTop: 5,
+                          overflow: "hidden",
+                        }}
+                      >
+                        <View
+                          style={{
+                            height: "100%",
+                            width: `${Math.min(100, Math.max(4, pc.sharePct))}%`,
+                            backgroundColor: barColor,
+                          }}
+                        />
+                      </View>
+                    </View>
+                    <Text style={[styles.ledgerVal, TABULAR_NUMS, { color: barColor }]}>
+                      ₹{pc.lifetimeInr.toLocaleString("en-IN")}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          )}
 
           {/* Section 2: Saving Options & Economics Summary */}
           <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
@@ -931,7 +1054,6 @@ const styles = StyleSheet.create({
   retryCard: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
     paddingHorizontal: 14,
     paddingVertical: 11,
     borderRadius: 14,
@@ -939,9 +1061,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(15, 23, 42, 0.08)",
     marginBottom: 12,
-    gap: 10,
   },
-  retryHintText: { flex: 1, fontSize: 12.5, fontWeight: "600", color: "#64748B" },
-  retryPillBtn: { paddingHorizontal: 13, paddingVertical: 6.5, borderRadius: 999 },
-  retryPillText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+  retryHintText: { flex: 1, fontSize: 12.5, fontWeight: "600", color: "#64748B", lineHeight: 18 },
 });

@@ -916,3 +916,91 @@ body::-webkit-scrollbar,
   pointer-events: none;
 }
 
+/* Native top-layer modal overscroll containment (modern-web-guidance: dialog) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(4px);
+}
+
+/* Responsive fleet comparison table container (modern-web-guidance: responsive-table) */
+.fleet-table-region {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+.fleet-table-region table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+.fleet-table-region thead th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: rgba(248, 250, 252, 0.96);
+}
+.fleet-table-region tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  background: rgba(255, 255, 255, 0.96);
+}
+
+@container (width < 560px) {
+  .fleet-table-region.fleet-table-stackable table,
+  .fleet-table-region.fleet-table-stackable thead,
+  .fleet-table-region.fleet-table-stackable tbody,
+  .fleet-table-region.fleet-table-stackable tr,
+  .fleet-table-region.fleet-table-stackable th,
+  .fleet-table-region.fleet-table-stackable td {
+    display: block;
+  }
+  .fleet-table-region.fleet-table-stackable thead {
+    display: none;
+  }
+  .fleet-table-region.fleet-table-stackable tbody tr {
+    margin-block-end: 0.75rem;
+    border: 1px solid rgba(226, 232, 240, 0.9);
+    border-radius: 1rem;
+    overflow: hidden;
+    background: #ffffff;
+  }
+  .fleet-table-region.fleet-table-stackable tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background: #f8fafc;
+    border-bottom: 1px solid rgba(226, 232, 240, 0.8);
+  }
+  .fleet-table-region.fleet-table-stackable td[data-col-label]::before {
+    content: attr(data-col-label) ": ";
+    font-weight: 700;
+    color: #64748b;
+  }
+}
+
+/* Single-row accessible scope tablist with non-color underline indicator (modern-web-guidance: tabs) */
+.fleet-tablist {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scroll-snap-type: inline proximity;
+}
+.fleet-tablist [role="tab"] {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
+}
+.fleet-tablist [role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0.5rem 0.125rem;
+  border-block-end: 2.5px solid #059669;
+  border-radius: 999px;
+}
+
+

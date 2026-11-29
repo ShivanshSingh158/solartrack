@@ -19,4 +19,15 @@ if (realDir !== __dirname) {
 // Ensure Metro always uses the real path as the project root
 config.projectRoot = realDir;
 
+// Enable Hermes inlineRequires so heavy tabs, modals, and PDF engines parse strictly on demand
+config.transformer = {
+  ...(config.transformer || {}),
+  getTransformOptions: async () => ({
+    transform: {
+      experimentalImportSupport: false,
+      inlineRequires: true,
+    },
+  }),
+};
+
 module.exports = config;

@@ -12,8 +12,16 @@ interface PanelHygieneCardProps {
   istNow: IstClockParts;
   plantCommissioningYmd: string;
   isCleaningSaving: boolean;
-  onLogWash: (targetDateYmd?: string, note?: string) => Promise<boolean>;
+  onLogWash: (targetDateYmd?: string, note?: string, targetStationId?: string) => Promise<boolean>;
   onOpenIntelligenceModal: () => void;
+  washTargets?: Array<{
+    stationId: string;
+    plantName: string;
+    cleanlinessScorePct: number;
+    powerLossPct: number;
+    needsWash: boolean;
+  }>;
+  activeContext?: string;
 }
 
 export const PanelHygieneCard: React.FC<PanelHygieneCardProps> = ({
@@ -28,9 +36,14 @@ export const PanelHygieneCard: React.FC<PanelHygieneCardProps> = ({
   isCleaningSaving,
   onLogWash,
   onOpenIntelligenceModal,
+  washTargets = [],
+  activeContext = 'combined',
 }) => {
   const [isWashPopoverOpen, setIsWashPopoverOpen] = useState(false);
   const [washDateInput, setWashDateInput] = useState<string>(() => istNow.ymd);
+  const [selectedWashTargetId, setSelectedWashTargetId] = useState<string>('combined');
+
+  const isMultiWash = washTargets.length >= 2 && activeContext === 'combined';
 
   const soiling = report?.soiling ?? null;
   const surfaceLossPct = soiling?.surfaceLossPct ?? currentSurfaceLossPct;
@@ -38,7 +51,8 @@ export const PanelHygieneCard: React.FC<PanelHygieneCardProps> = ({
   const aqiVal = Math.round(soiling?.currentSnapshot.usAqi ?? usAqiReal);
 
   const handleSubmitWash = async (targetDate?: string, note?: string) => {
-    const ok = await onLogWash(targetDate, note);
+    const sid = isMultiWash ? selectedWashTargetId : activeContext;
+    const ok = await onLogWash(targetDate, note, sid);
     if (ok) setIsWashPopoverOpen(false);
   };
 
@@ -85,6 +99,41 @@ export const PanelHygieneCard: React.FC<PanelHygieneCardProps> = ({
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
+              {isMultiWash && (
+                <div className="space-y-1">
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase block">
+                    Which Panels Were Washed?
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedWashTargetId('combined')}
+                      className={`px-2 py-1 rounded-lg text-[10.5px] font-bold border cursor-pointer ${
+                        selectedWashTargetId === 'combined'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-slate-50 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      Both Roofs
+                    </button>
+                    {washTargets.map((wt) => (
+                      <button
+                        key={wt.stationId}
+                        type="button"
+                        onClick={() => setSelectedWashTargetId(wt.stationId)}
+                        className={`px-2 py-1 rounded-lg text-[10.5px] font-bold border cursor-pointer truncate max-w-[110px] ${
+                          selectedWashTargetId === wt.stationId
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                        title={wt.plantName}
+                      >
+                        {wt.plantName}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => handleSubmitWash(istNow.ymd, 'Washed panels today')}

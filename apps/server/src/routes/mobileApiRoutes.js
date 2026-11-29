@@ -33,13 +33,19 @@ const {
   clearModelCaches,
 } = require("../storage/memoryCaches");
 const { getISTClockSnapshot, getISTDateParts } = require("../time/istClock");
-const { loadSettings, saveSettings, normalizeSettings } = require("../config/settingsStore");
+const {
+  loadSettings,
+  saveSettings,
+  getStationSettings,
+  applyScopedSettingsUpdate,
+  applyStationWashUpdate,
+} = require("../config/settingsStore");
 const { sendJson, readJsonBody } = require("./httpUtils");
 const {
   authenticateAndUpsertAccount,
   refreshLinkedAccountsForProfile,
 } = require("./authRoutes");
-const { handleSseStream, broadcastSettingsUpdated } = require("../sync/sseBroker");
+const { handleSseStream, broadcastSettingsUpdated, broadcastFleetUpdated } = require("../sync/sseBroker");
 const { runSimultaneousSync } = require("../sync/syncCoordinator");
 const { reverseGeocode, searchLocation } = require("../weather/geocoding");
 const {
@@ -57,33 +63,51 @@ const {
 } = require("../notifications/pushRegistryStore");
 const {
   getAlertHistoryForProfile,
+  getActiveIncidentsForProfile,
   loadAlertState,
   saveAlertState,
   appendAlertHistory,
 } = require("../notifications/alertStateStore");
 const { dispatchAlertNotifications } = require("../notifications/expoPushClient");
+const { resolveAndDismissIncidents } = require("../notifications/alertEngine");
 
-function formatClientAccount(acc) {
+function formatClientAccount(acc, settings = null) {
   return {
     id: acc.id,
     username: acc.username,
     lastSync: acc.lastSync || null,
-    plants: (Array.isArray(acc.plants) ? acc.plants : []).map((p) => ({
-      stationId: p.stationID || p.id,
-      plantName: (p.plantName || "Solar Station").trim(),
-      capacityKwp: parseFloat(p.capacity || "3.0") || 3.0,
-      country: p.country || "India",
-      createdDate: p.createdDate || "",
-    })),
+    plants: (Array.isArray(acc.plants) ? acc.plants : []).map((p) => {
+      const sid = p.stationID || p.id;
+      const customName = sid ? settings?.stations?.[sid]?.plantDisplayName : null;
+      const explicitCap = sid ? Number(settings?.stations?.[sid]?.dcCapacityKwp) : 0;
+      return {
+        stationId: sid,
+        plantName: (customName || p.plantName || "Solar Station").trim(),
+        rawPlantName: (p.plantName || "Solar Station").trim(),
+        capacityKwp: explicitCap > 0 ? explicitCap : parseFloat(p.capacity || "3.0") || 3.0,
+        country: p.country || "India",
+        createdDate: p.createdDate || "",
+      };
+    }),
   };
 }
 
 function buildAuthPayloadUser(profile, settings) {
   const { accounts, plants } = resolveFleetPlants(profile);
   const primary = plants[0] || null;
-  const totalCap = plants.reduce((s, p) => s + (p.capacityKwp || 3.0), 0);
+  const resolvedPlants = plants.map((p, idx) => {
+    const effSett = getStationSettings(settings, p.stationId, { ...p, isSecondary: idx > 0 }, plants);
+    const explicitCap = p.stationId ? Number(settings?.stations?.[p.stationId]?.dcCapacityKwp) : 0;
+    const cap = explicitCap > 0 ? explicitCap : p.capacityKwp > 0 ? p.capacityKwp : Number(settings?.dcCapacityKwp) || 3.0;
+    return {
+      ...p,
+      capacityKwp: parseFloat(Number(cap).toFixed(2)),
+      setupStatus: effSett?.setupStatus || null,
+    };
+  });
+  const totalCap = resolvedPlants.reduce((s, p) => s + (p.capacityKwp || 3.0), 0);
   const singlePlantLabel =
-    settings?.plantDisplayName || primary?.plantName || "Rooftop Solar Plant";
+    resolvedPlants[0]?.plantName || settings?.plantDisplayName || primary?.plantName || "Rooftop Solar Plant";
   return {
     profileId: profile?.profileId || null,
     username: profile?.primaryUsername || accounts[0]?.username || "Solar User",
@@ -94,30 +118,26 @@ function buildAuthPayloadUser(profile, settings) {
       accounts[0]?.username ||
       "Solar User",
     plantName:
-      plants.length > 1
-        ? `Combined Fleet (${plants.length})`
+      resolvedPlants.length > 1
+        ? `Combined Fleet (${resolvedPlants.length})`
         : singlePlantLabel,
     stationId: primary?.stationId || "",
-    capacityKwp: parseFloat(
-      (
-        (plants.length === 1 && Number(settings?.dcCapacityKwp) > 0
-          ? Number(settings.dcCapacityKwp)
-          : totalCap || settings?.dcCapacityKwp || 3.27)
-      ).toFixed(2)
-    ),
+    capacityKwp: parseFloat((totalCap || settings?.dcCapacityKwp || 3.27).toFixed(2)),
     country: primary?.country || "India",
     tariffPerKwh: Number(settings?.tariffPerKwh) || 7.35,
     location: settings?.plantLocation?.name || "",
     accountsCount: accounts.length,
-    plantCount: plants.length,
-    accounts: accounts.map(formatClientAccount),
-    plants: plants.map((p) => ({
+    plantCount: resolvedPlants.length,
+    accounts: accounts.map((acc) => formatClientAccount(acc, settings)),
+    plants: resolvedPlants.map((p) => ({
       stationId: p.stationId,
       plantName: p.plantName,
+      rawPlantName: p.rawPlantName || p.plantName,
       capacityKwp: p.capacityKwp,
       country: p.country || "India",
       accountId: p.accountId,
       username: p.username,
+      setupStatus: p.setupStatus,
     })),
   };
 }
@@ -375,23 +395,71 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
       const settings = loadSettings();
       const userPayload = buildAuthPayloadUser(updatedProfile, settings);
 
-      // Immediately hydrate the newly linked plant(s)
-      for (const p of accObj.plants || []) {
-        if (p.stationID) {
-          setImmediate(() => {
-            runSimultaneousSync(p.stationID, { force: true, trigger: "v2_account_linked" }).catch(() => {});
-          });
-        }
+      // Immediately hydrate the newly linked plant(s) and resolve any stale auth incident
+      const linkedStationIds = (accObj.plants || []).map((p) => p.stationID).filter(Boolean);
+      for (const sid of linkedStationIds) {
+        setImmediate(() => {
+          runSimultaneousSync(sid, { force: true, trigger: "v2_account_linked" }).catch(() => {});
+        });
       }
+      if (linkedStationIds.length > 0) {
+        setImmediate(() => {
+          resolveAndDismissIncidents({
+            incidentIds: linkedStationIds.map((sid) => `auth_expired:${sid}`),
+            profileId: auth.profile?.profileId || "default",
+          }).catch(() => {});
+        });
+      }
+      broadcastFleetUpdated({
+        reason: "account_added",
+        accountsCount: userPayload.accountsCount,
+        plantCount: userPayload.plantCount,
+      });
 
       sendJson(res, 200, {
         errno: 0,
         message: `Linked ${accObj.username} (${(accObj.plants || []).length} system) to your fleet.`,
         user: userPayload,
-        addedAccount: formatClientAccount(accObj),
+        addedAccount: formatClientAccount(accObj, settings),
       });
     } catch (err) {
       sendJson(res, 500, { errno: -1, error: err.message });
+    }
+    return true;
+  }
+
+  // v2 Rename Plant: POST /api/app/v2/accounts/rename
+  if (reqUrl.pathname === "/api/app/v2/accounts/rename" && req.method === "POST") {
+    const auth = requireV2Session(req, res);
+    if (!auth) return true;
+    try {
+      const body = await readJsonBody(req);
+      const stationId = String(body?.stationId || "").trim();
+      const plantName = String(body?.plantName || "").trim();
+      if (!stationId || !plantName) {
+        sendJson(res, 400, { errno: -1, error: "stationId and plantName are required." });
+        return true;
+      }
+      const { plants } = resolveFleetPlants(auth.profile);
+      const primarySid = plants[0]?.stationId || null;
+      const updated = applyScopedSettingsUpdate(
+        loadSettings(),
+        { plantDisplayName: plantName },
+        { stationId, primaryStationId: primarySid, fleetPlants: plants }
+      );
+      saveSettings(updated);
+      intelligenceCache.clear();
+      broadcastSettingsUpdated(updated, { stationId });
+      broadcastFleetUpdated({ reason: "plant_renamed", stationId, plantName });
+      sendJson(res, 200, {
+        errno: 0,
+        stationId,
+        plantName,
+        user: buildAuthPayloadUser(auth.profile, updated),
+        settings: updated,
+      });
+    } catch (err) {
+      sendJson(res, 400, { errno: -1, error: err.message });
     }
     return true;
   }
@@ -401,7 +469,7 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
     const auth = requireV2Session(req, res);
     if (!auth) return true;
     const accId = decodeURIComponent(reqUrl.pathname.replace("/api/app/v2/accounts/", "")).trim();
-    if (!accId || accId === "test-connection") return false;
+    if (!accId || accId === "test-connection" || accId === "rename") return false;
 
     const currentAccounts = resolveAccountsForProfile(auth.profile);
     if (currentAccounts.length <= 1) {
@@ -417,10 +485,17 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
     saveAccounts(remaining);
 
     const settings = loadSettings();
+    const userPayload = buildAuthPayloadUser(updatedProfile, settings);
+    broadcastFleetUpdated({
+      reason: "account_removed",
+      accountId: accId,
+      accountsCount: userPayload.accountsCount,
+      plantCount: userPayload.plantCount,
+    });
     sendJson(res, 200, {
       errno: 0,
       message: "Account unlinked from fleet.",
-      user: buildAuthPayloadUser(updatedProfile, settings),
+      user: userPayload,
     });
     return true;
   }
@@ -507,6 +582,7 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
       const payload = await buildV2HealthPayload({
         profile: auth.profile,
         selectedStationId: reqUrl.searchParams.get("stationId") || "",
+        contextParam: reqUrl.searchParams.get("context") || "",
       });
       sendJson(res, 200, payload);
     } catch (err) {
@@ -535,7 +611,19 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
   if (reqUrl.pathname === "/api/app/v2/settings" && req.method === "GET") {
     const auth = requireV2Session(req, res);
     if (!auth) return true;
-    sendJson(res, 200, { errno: 0, settings: loadSettings() });
+    const current = loadSettings();
+    const sid = reqUrl.searchParams.get("stationId") || reqUrl.searchParams.get("stationID") || null;
+    if (sid && sid !== "combined") {
+      const { plants } = resolveFleetPlants(auth.profile);
+      const meta = plants.find((p) => p.stationId === sid) || null;
+      sendJson(res, 200, {
+        errno: 0,
+        settings: current,
+        effectiveSettings: getStationSettings(current, sid, meta, plants),
+      });
+      return true;
+    }
+    sendJson(res, 200, { errno: 0, settings: current });
     return true;
   }
 
@@ -544,27 +632,45 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
     if (!auth) return true;
     try {
       const payload = await readJsonBody(req);
-      if (payload && typeof payload === "object") {
-        if (payload.dcCapacityKwp !== undefined && payload.systemCapacity === undefined) {
-          payload.systemCapacity = payload.dcCapacityKwp;
-        } else if (payload.systemCapacity !== undefined && payload.dcCapacityKwp === undefined) {
-          payload.dcCapacityKwp = payload.systemCapacity;
-        }
-      }
       const current = loadSettings();
-      const updated = normalizeSettings({ ...current, ...(payload || {}) });
+      const { plants } = resolveFleetPlants(auth.profile);
+      const targetSid =
+        payload?.stationId ||
+        reqUrl.searchParams.get("stationId") ||
+        reqUrl.searchParams.get("stationID") ||
+        null;
+      const primarySid = plants[0]?.stationId || null;
+      const compareSid =
+        targetSid && targetSid !== "combined" ? targetSid : primarySid;
+      const beforeEff = getStationSettings(
+        current,
+        compareSid,
+        plants.find((p) => p.stationId === compareSid) || null,
+        plants
+      );
+      const updated = applyScopedSettingsUpdate(current, payload || {}, {
+        stationId: targetSid,
+        primaryStationId: primarySid,
+        fleetPlants: plants,
+      });
+      const afterEff = getStationSettings(
+        updated,
+        compareSid,
+        plants.find((p) => p.stationId === compareSid) || null,
+        plants
+      );
       const geometryOrLocationChanged =
         (Boolean(payload?.plantLocation) &&
-          (Math.abs(updated.plantLocation.lat - current.plantLocation.lat) > 0.0001 ||
-            Math.abs(updated.plantLocation.lon - current.plantLocation.lon) > 0.0001)) ||
-        Math.abs(updated.arrayTiltDeg - current.arrayTiltDeg) > 0.05 ||
-        Math.abs(updated.arrayAzimuthDeg - current.arrayAzimuthDeg) > 0.5;
+          (Math.abs(afterEff.plantLocation.lat - beforeEff.plantLocation.lat) > 0.0001 ||
+            Math.abs(afterEff.plantLocation.lon - beforeEff.plantLocation.lon) > 0.0001)) ||
+        Math.abs(afterEff.arrayTiltDeg - beforeEff.arrayTiltDeg) > 0.05 ||
+        Math.abs(afterEff.arrayAzimuthDeg - beforeEff.arrayAzimuthDeg) > 0.5;
       const modelChanged =
         geometryOrLocationChanged ||
-        Math.abs(updated.dcCapacityKwp - current.dcCapacityKwp) > 0.01 ||
-        Math.abs(updated.acInverterCapacityKw - current.acInverterCapacityKw) > 0.01 ||
+        Math.abs(afterEff.dcCapacityKwp - beforeEff.dcCapacityKwp) > 0.01 ||
+        Math.abs(afterEff.acInverterCapacityKw - beforeEff.acInverterCapacityKw) > 0.01 ||
         Math.abs(updated.washRecommendPct - current.washRecommendPct) > 0.05 ||
-        updated.panelTechPreset !== current.panelTechPreset;
+        afterEff.panelTechPreset !== beforeEff.panelTechPreset;
 
       if (geometryOrLocationChanged) {
         clearModelCaches({ clearWeather: true });
@@ -574,9 +680,15 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
 
       saveSettings(updated);
       intelligenceCache.clear();
-      broadcastSettingsUpdated(updated, { geometryOrLocationChanged });
-      const { plants } = resolveFleetPlants(auth.profile);
-      for (const p of plants) {
+      broadcastSettingsUpdated(updated, {
+        geometryOrLocationChanged,
+        stationId: targetSid || "combined",
+      });
+      const syncList =
+        targetSid && targetSid !== "combined"
+          ? plants.filter((p) => p.stationId === targetSid)
+          : plants;
+      for (const p of syncList) {
         setImmediate(() => {
           runSimultaneousSync(p.stationId, {
             force: geometryOrLocationChanged,
@@ -584,7 +696,11 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
           }).catch(() => {});
         });
       }
-      sendJson(res, 200, { errno: 0, settings: updated });
+      sendJson(res, 200, {
+        errno: 0,
+        settings: updated,
+        effectiveSettings: compareSid ? afterEff : updated,
+      });
     } catch (err) {
       sendJson(res, 400, { errno: -1, error: err.message });
     }
@@ -604,49 +720,54 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
           : istTodayYmd;
       const clampedYmd = requestedYmd > istTodayYmd ? istTodayYmd : requestedYmd;
       const action = payload?.action === "remove" ? "remove" : "add";
-
-      let events = Array.isArray(current.cleaningEvents) ? [...current.cleaningEvents] : [];
-      if (action === "remove") {
-        events = events.filter((ev) => ev.ymd !== clampedYmd);
-      } else {
-        events = events.filter((ev) => ev.ymd !== clampedYmd);
-        const tsIso =
-          clampedYmd === istTodayYmd ? new Date().toISOString() : `${clampedYmd}T07:30:00+05:30`;
-        events.push({
-          ymd: clampedYmd,
-          timestampIso: tsIso,
-          type: "manual",
-          ...(payload?.note ? { note: String(payload.note) } : {}),
-        });
-      }
-      events.sort((a, b) => a.ymd.localeCompare(b.ymd));
-      current.cleaningEvents = events;
-      if (events.length > 0) {
-        current.lastCleanedDate =
-          events[events.length - 1].timestampIso ||
-          `${events[events.length - 1].ymd}T07:30:00+05:30`;
-      } else {
-        current.lastCleanedDate = null;
-      }
-
-      saveSettings(current);
-      intelligenceCache.clear();
-      broadcastSettingsUpdated(current);
       const { plants } = resolveFleetPlants(auth.profile);
-      for (const p of plants) {
+      const primarySid = plants[0]?.stationId || null;
+      const targetSid = payload?.stationId || reqUrl.searchParams.get("stationId") || "combined";
+      const updated = applyStationWashUpdate(current, {
+        stationId: targetSid,
+        dateYmd: clampedYmd,
+        action,
+        note: payload?.note || null,
+        fleetPlants: plants,
+        primaryStationId: primarySid,
+      });
+
+      saveSettings(updated);
+      intelligenceCache.clear();
+      broadcastSettingsUpdated(updated, { stationId: targetSid });
+      const syncList =
+        targetSid && targetSid !== "combined"
+          ? plants.filter((p) => p.stationId === targetSid)
+          : plants;
+      for (const p of syncList) {
         setImmediate(() => {
           runSimultaneousSync(p.stationId, { force: false, trigger: "v2_wash_logged" }).catch(() => {});
         });
       }
+      if (action === "add") {
+        const washIncidentIds = syncList.map((p) => p.stationId).filter(Boolean).map((sid) => `panel_wash:${sid}`);
+        setImmediate(() => {
+          resolveAndDismissIncidents({
+            incidentIds: washIncidentIds,
+            profileId: auth.profile?.profileId || "default",
+          }).catch(() => {});
+        });
+      }
+      const eff =
+        targetSid && targetSid !== "combined"
+          ? getStationSettings(updated, targetSid, null, plants)
+          : updated;
       sendJson(res, 200, {
         errno: 0,
+        stationId: targetSid,
         message:
           action === "remove"
             ? `Removed wash log for ${clampedYmd}`
             : `Panels marked as cleaned on ${clampedYmd}`,
-        lastCleanDate: current.lastCleanedDate ? current.lastCleanedDate.slice(0, 10) : null,
-        lastCleanedDate: current.lastCleanedDate || null,
-        cleaningEvents: current.cleaningEvents,
+        lastCleanDate: eff.lastCleanedDate ? eff.lastCleanedDate.slice(0, 10) : null,
+        lastCleanedDate: eff.lastCleanedDate || null,
+        cleaningEvents: eff.cleaningEvents || [],
+        settings: updated,
       });
     } catch (err) {
       sendJson(res, 400, { errno: -1, error: err.message });
@@ -745,11 +866,17 @@ async function handleMobileApiRoutes(req, res, reqUrl) {
       const profileId = auth.profile?.profileId || "default";
       const limit = Number(reqUrl.searchParams.get("limit")) || 30;
       const history = getAlertHistoryForProfile(profileId, limit);
+      const { plants } = resolveFleetPlants(auth.profile);
+      const activeIncidents = getActiveIncidentsForProfile(
+        profileId,
+        plants.map((p) => p.stationId)
+      );
       const activeDevices = getActiveDevicesForProfile(profileId);
       const alertState = loadAlertState();
       sendJson(res, 200, {
         errno: 0,
         history,
+        activeIncidents,
         activeDevicesCount: activeDevices.length,
         lastAutoTickIso: alertState.lastAutoTickIso || null,
         lastPushError: alertState.lastPushError || null,

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   Coins,
   Download,
@@ -23,6 +24,8 @@ import { FinancialsKpiStrip } from './FinancialsKpiStrip';
 import { FinancialsCockpitStage, type FinancialsStageView } from './FinancialsCockpitStage';
 import { FinancialsFooterLedgers } from './FinancialsFooterLedgers';
 import { PrintFinancialStatementModal } from './PrintFinancialStatementModal';
+import { FleetSavingsSplitCard } from './FleetSavingsSplitCard';
+import type { FleetSavingsPayload } from '../../shared/api/solarApi';
 
 export interface FinancialsTabProps {
   canonicalSnapshot: CanonicalSolarSnapshot;
@@ -36,7 +39,11 @@ export interface FinancialsTabProps {
   onChangeGovtSubsidy: (val: number) => void;
   onChangePanelWashCost: (val: number) => void;
   onNavigateToSettings: () => void;
+  onOpenSettingsForStation?: (stationId: string) => void;
   onNavigateToPerformance: (mode?: TimescaleMode) => void;
+  fleetSavings?: FleetSavingsPayload | null;
+  isCombined?: boolean;
+  activeContext?: string;
 }
 
 /**
@@ -55,7 +62,11 @@ export const FinancialsTab: React.FC<FinancialsTabProps> = ({
   onChangeGovtSubsidy,
   onChangePanelWashCost,
   onNavigateToSettings,
+  onOpenSettingsForStation,
   onNavigateToPerformance,
+  fleetSavings = null,
+  isCombined = false,
+  activeContext = '',
 }) => {
   const persistedTariff = canonicalSnapshot.config.tariffPerKwh;
   const persistedSystemCost = canonicalSnapshot.config.systemCost;
@@ -186,8 +197,43 @@ export const FinancialsTab: React.FC<FinancialsTabProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const singleUnconfiguredCost = !isCombined && Boolean(fleetSavings?.payback?.setupRequired);
+
   return (
     <div className="space-y-5 w-full pb-8 animate-in fade-in duration-300">
+      {isCombined && fleetSavings?.plantsContribution && fleetSavings.plantsContribution.length >= 2 && (
+        <FleetSavingsSplitCard
+          fleetSavings={fleetSavings}
+          onConfigureStation={(sid) => (onOpenSettingsForStation ? onOpenSettingsForStation(sid) : onNavigateToSettings())}
+        />
+      )}
+      {singleUnconfiguredCost && (
+        <section className="rounded-3xl bg-amber-50/90 border border-amber-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <h3 className="text-[14px] font-extrabold text-amber-950">
+                New Solar ID — System Cost & Subsidy Not Set Yet
+              </h3>
+              <p className="text-[12px] font-medium text-amber-900 mt-0.5">
+                Electricity savings are calculated from real meter kWh
+                {fleetSavings?.usingDefaultTariff ? ` (using ₹${draftTariff.toFixed(2)}/unit fleet rate)` : ''}. Enter this plant&apos;s own installation cost & subsidy to track exact payback — ID 1 numbers are never copied unknowingly.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onOpenSettingsForStation && activeContext
+                ? onOpenSettingsForStation(activeContext)
+                : onNavigateToSettings()
+            }
+            className="px-4 py-2 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-[12px] font-bold cursor-pointer shrink-0 transition shadow-2xs"
+          >
+            Set Cost & Rate in Settings
+          </button>
+        </section>
+      )}
       <section className="rounded-3xl apple-glass-static overflow-hidden">
         <div className="px-4 sm:px-6 py-4 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">

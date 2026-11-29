@@ -67,7 +67,12 @@ interface UseLiveTelemetryParams {
   commissioningDateOverride: string | null;
   resolvedDcDisplayCap: number;
   resolveAcDisplayCap: (summaryCap?: string | number, plantCap?: string | number) => number;
-  buildFullPersistedSettings: (resolvedAcDisplayCap: number) => PersistedAppSettings;
+  buildFullPersistedSettings: (
+    resolvedAcDisplayCap: number,
+    targetContextId?: string,
+    isPrimaryContext?: boolean,
+    cloudCapacityKwp?: number,
+  ) => PersistedAppSettings;
   lastCleanedDate: string | null;
   setLastCleanedDate: React.Dispatch<React.SetStateAction<string | null>>;
   applyHydratedSettings: (s: Partial<PersistedAppSettings>) => void;
@@ -783,6 +788,18 @@ export function useLiveTelemetry(params: UseLiveTelemetryParams) {
     () => buildFullPersistedSettings(resolvedAcDisplayCap),
     [buildFullPersistedSettings, resolvedAcDisplayCap],
   );
+  const isPrimaryContext = allPlantsList.length <= 1 || (!isCombined && effectiveContext === allPlantsList[0]?.stationID);
+  const cloudCapNum = parseFloat(String(activePlantObj?.capacity || '0')) || undefined;
+  const effectivePersistedSettings = useMemo(
+    () =>
+      buildFullPersistedSettings(
+        resolvedAcDisplayCap,
+        isCombined ? 'combined' : effectiveContext,
+        isPrimaryContext,
+        cloudCapNum,
+      ),
+    [buildFullPersistedSettings, resolvedAcDisplayCap, isCombined, effectiveContext, isPrimaryContext, cloudCapNum],
+  );
 
   const activeCachedSoiling = useMemo(() => {
     const byStation = cachedSoilingStore.byStation?.[streamStationId];
@@ -810,7 +827,7 @@ export function useLiveTelemetry(params: UseLiveTelemetryParams) {
     () =>
       buildCanonicalSolarSnapshot({
         now: snapshotNowDate,
-        settings: fullPersistedSettings,
+        settings: effectivePersistedSettings,
         summaryData: singleSummary,
         flowData: liveFlow,
         monthDays: monthlyDaysData.map((d) => ({ index: d.day, value: d.yield })),
@@ -821,14 +838,17 @@ export function useLiveTelemetry(params: UseLiveTelemetryParams) {
         weatherData,
         intelligenceReport,
         cachedSoiling: activeCachedSoiling,
-        lastCleanedDate,
+        lastCleanedDate:
+          effectivePersistedSettings.lastCleanedDate ?? (isPrimaryContext ? lastCleanedDate : null),
         commissioningYmd: resolvedCommissioningYmd,
         realElectrical,
         alarms: hardwareAlarms,
       }),
     [
       snapshotNowDate,
-      fullPersistedSettings,
+      effectivePersistedSettings,
+      isPrimaryContext,
+      lastCleanedDate,
       singleSummary,
       liveFlow,
       monthlyDaysData,
@@ -839,7 +859,6 @@ export function useLiveTelemetry(params: UseLiveTelemetryParams) {
       weatherData,
       intelligenceReport,
       activeCachedSoiling,
-      lastCleanedDate,
       resolvedCommissioningYmd,
       realElectrical,
       hardwareAlarms,
@@ -938,6 +957,7 @@ export function useLiveTelemetry(params: UseLiveTelemetryParams) {
     handleFullRefresh,
     handleExportCSV,
     fullPersistedSettings,
+    effectivePersistedSettings,
     resolvedCommissioningYmd,
     canonicalSnapshot,
     realElectrical,

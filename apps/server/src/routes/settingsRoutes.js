@@ -2,9 +2,11 @@ const solarTruth = require("@solar-track/core/physics");
 const {
   DEFAULT_SETTINGS,
   clampNumber,
-  normalizeSettings,
   loadSettings,
   saveSettings,
+  getStationSettings,
+  applyScopedSettingsUpdate,
+  applyStationWashUpdate,
 } = require("../config/settingsStore");
 const {
   flowMemoryCache,
@@ -18,7 +20,7 @@ const {
   getBackoffReason,
 } = require("../storage/memoryCaches");
 const { getISTDateParts, getISTDate } = require("../time/istClock");
-const { getPrimaryStationAndToken } = require("../waaree/accountsStore");
+const { loadAccounts, getPrimaryStationAndToken } = require("../waaree/accountsStore");
 const { fetchOpenMeteoWeather } = require("../weather/openMeteoClient");
 const {
   ensureHistoricalAtmosphereBackfill,
@@ -26,6 +28,7 @@ const {
 } = require("../weather/historicalBackfill");
 const { broadcastSettingsUpdated } = require("../sync/sseBroker");
 const { runSimultaneousSync } = require("../sync/syncCoordinator");
+const { resolveAndDismissIncidents } = require("../notifications/alertEngine");
 const { sendJson, readJsonBody } = require("./httpUtils");
 
 /**
@@ -97,45 +100,89 @@ async function handleSettingsRoutes(req, res, reqUrl) {
   }
 
   if (reqUrl.pathname === "/api/settings" && req.method === "GET") {
-    sendJson(res, 200, { errno: 0, settings: loadSettings() });
+    const current = loadSettings();
+    const sid = reqUrl.searchParams.get("stationId") || reqUrl.searchParams.get("stationID") || null;
+    if (sid && sid !== "combined") {
+      const fleet = loadAccounts().flatMap((a) =>
+        (a.plants || []).map((p) => ({
+          stationId: p.stationID || p.id,
+          plantName: p.plantName,
+          capacityKwp: parseFloat(p.capacity) || 3.0,
+          createdDate: p.createdDate || "",
+        }))
+      );
+      const meta = fleet.find((p) => p.stationId === sid) || null;
+      sendJson(res, 200, {
+        errno: 0,
+        settings: current,
+        effectiveSettings: getStationSettings(current, sid, meta, fleet),
+      });
+      return true;
+    }
+    sendJson(res, 200, { errno: 0, settings: current });
     return true;
   }
 
   if (reqUrl.pathname === "/api/settings" && req.method === "POST") {
     try {
       const payload = await readJsonBody(req);
-      if (payload && typeof payload === "object") {
-        if (payload.dcCapacityKwp !== undefined && payload.systemCapacity === undefined) {
-          payload.systemCapacity = payload.dcCapacityKwp;
-        } else if (payload.systemCapacity !== undefined && payload.dcCapacityKwp === undefined) {
-          payload.dcCapacityKwp = payload.systemCapacity;
-        }
-      }
       const current = loadSettings();
-      const updated = normalizeSettings({ ...current, ...payload });
+      const fleetPlants = loadAccounts().flatMap((a) =>
+        (a.plants || []).map((p) => ({
+          stationId: p.stationID || p.id,
+          plantName: p.plantName,
+          capacityKwp: parseFloat(p.capacity) || 3.0,
+          createdDate: p.createdDate || "",
+        }))
+      );
+      const primary = getPrimaryStationAndToken(null);
+      const targetSid =
+        payload?.stationId ||
+        reqUrl.searchParams.get("stationId") ||
+        reqUrl.searchParams.get("stationID") ||
+        null;
+      const compareSid =
+        targetSid && targetSid !== "combined" ? targetSid : primary?.stationId || null;
+      const beforeEff = getStationSettings(
+        current,
+        compareSid,
+        fleetPlants.find((p) => p.stationId === compareSid) || null,
+        fleetPlants
+      );
+      const updated = applyScopedSettingsUpdate(current, payload || {}, {
+        stationId: targetSid,
+        primaryStationId: primary?.stationId || null,
+        fleetPlants,
+      });
+      const afterEff = getStationSettings(
+        updated,
+        compareSid,
+        fleetPlants.find((p) => p.stationId === compareSid) || null,
+        fleetPlants
+      );
       const geometryOrLocationChanged =
-        (Boolean(payload.plantLocation) &&
-          (Math.abs(updated.plantLocation.lat - current.plantLocation.lat) > 0.0001 ||
-            Math.abs(updated.plantLocation.lon - current.plantLocation.lon) > 0.0001)) ||
-        Math.abs(updated.arrayTiltDeg - current.arrayTiltDeg) > 0.05 ||
-        Math.abs(updated.arrayAzimuthDeg - current.arrayAzimuthDeg) > 0.5;
+        (Boolean(payload?.plantLocation) &&
+          (Math.abs(afterEff.plantLocation.lat - beforeEff.plantLocation.lat) > 0.0001 ||
+            Math.abs(afterEff.plantLocation.lon - beforeEff.plantLocation.lon) > 0.0001)) ||
+        Math.abs(afterEff.arrayTiltDeg - beforeEff.arrayTiltDeg) > 0.05 ||
+        Math.abs(afterEff.arrayAzimuthDeg - beforeEff.arrayAzimuthDeg) > 0.5;
       const modelChanged =
         geometryOrLocationChanged ||
-        Math.abs(updated.dcCapacityKwp - current.dcCapacityKwp) > 0.01 ||
-        Math.abs(updated.acInverterCapacityKw - current.acInverterCapacityKw) > 0.01 ||
-        updated.mountingType !== current.mountingType ||
-        Math.abs(updated.roofAlbedo - current.roofAlbedo) > 0.005 ||
-        Math.abs(updated.dcCleanFactor - current.dcCleanFactor) > 0.0005 ||
-        updated.useCalibratedTwin !== current.useCalibratedTwin ||
-        updated.kSiteOverride !== current.kSiteOverride ||
-        updated.inverterTareKw !== current.inverterTareKw ||
-        updated.inverterLinearLoss !== current.inverterLinearLoss ||
-        updated.inverterQuadLoss !== current.inverterQuadLoss ||
-        Math.abs(updated.thermalCoeffPerC - current.thermalCoeffPerC) > 0.00001 ||
-        Math.abs(updated.basePrAtStc - current.basePrAtStc) > 0.0005 ||
-        Math.abs(updated.inverterEfficiency - current.inverterEfficiency) > 0.0005 ||
-        updated.panelTechPreset !== current.panelTechPreset ||
-        updated.commissioningDateOverride !== current.commissioningDateOverride ||
+        Math.abs(afterEff.dcCapacityKwp - beforeEff.dcCapacityKwp) > 0.01 ||
+        Math.abs(afterEff.acInverterCapacityKw - beforeEff.acInverterCapacityKw) > 0.01 ||
+        afterEff.mountingType !== beforeEff.mountingType ||
+        Math.abs(afterEff.roofAlbedo - beforeEff.roofAlbedo) > 0.005 ||
+        Math.abs(afterEff.dcCleanFactor - beforeEff.dcCleanFactor) > 0.0005 ||
+        afterEff.useCalibratedTwin !== beforeEff.useCalibratedTwin ||
+        afterEff.kSiteOverride !== beforeEff.kSiteOverride ||
+        afterEff.inverterTareKw !== beforeEff.inverterTareKw ||
+        afterEff.inverterLinearLoss !== beforeEff.inverterLinearLoss ||
+        afterEff.inverterQuadLoss !== beforeEff.inverterQuadLoss ||
+        Math.abs(afterEff.thermalCoeffPerC - beforeEff.thermalCoeffPerC) > 0.00001 ||
+        Math.abs(afterEff.basePrAtStc - beforeEff.basePrAtStc) > 0.0005 ||
+        Math.abs(afterEff.inverterEfficiency - beforeEff.inverterEfficiency) > 0.0005 ||
+        afterEff.panelTechPreset !== beforeEff.panelTechPreset ||
+        afterEff.commissioningDateOverride !== beforeEff.commissioningDateOverride ||
         Math.abs(updated.washRecommendPct - current.washRecommendPct) > 0.05 ||
         Math.abs(updated.rainResetDailyMm - current.rainResetDailyMm) > 0.05 ||
         updated.weatherCacheTtlMin !== current.weatherCacheTtlMin;
@@ -148,14 +195,29 @@ async function handleSettingsRoutes(req, res, reqUrl) {
 
       saveSettings(updated);
       intelligenceCache.clear();
-      broadcastSettingsUpdated(updated, { geometryOrLocationChanged });
-      setImmediate(() => {
-        runSimultaneousSync(null, {
-          force: geometryOrLocationChanged,
-          trigger: "settings_updated",
-        }).catch(() => {});
+      broadcastSettingsUpdated(updated, {
+        geometryOrLocationChanged,
+        stationId: targetSid || "combined",
       });
-      sendJson(res, 200, { errno: 0, settings: updated });
+      const syncTargets =
+        targetSid && targetSid !== "combined"
+          ? [targetSid]
+          : fleetPlants.length > 0
+          ? fleetPlants.map((p) => p.stationId).filter(Boolean)
+          : [null];
+      for (const sid of syncTargets) {
+        setImmediate(() => {
+          runSimultaneousSync(sid, {
+            force: geometryOrLocationChanged,
+            trigger: "settings_updated",
+          }).catch(() => {});
+        });
+      }
+      sendJson(res, 200, {
+        errno: 0,
+        settings: updated,
+        effectiveSettings: compareSid ? afterEff : updated,
+      });
     } catch (e) {
       sendJson(res, 500, { errno: -1, error: e.message });
     }
@@ -168,12 +230,28 @@ async function handleSettingsRoutes(req, res, reqUrl) {
       const current = loadSettings();
       const preserveLocation = payload.preserveLocation !== false && !payload.fullReset;
       const preserveCleaning = payload.preserveCleaning !== false && !payload.fullReset;
-      const resetBase = normalizeSettings({
-        ...DEFAULT_SETTINGS,
-        plantLocation: preserveLocation ? current.plantLocation : DEFAULT_SETTINGS.plantLocation,
-        cleaningEvents: preserveCleaning ? current.cleaningEvents : [],
-        lastCleanedDate: preserveCleaning ? current.lastCleanedDate : null,
-      });
+      const fleetPlants = loadAccounts().flatMap((a) =>
+        (a.plants || []).map((p) => ({
+          stationId: p.stationID || p.id,
+          plantName: p.plantName,
+          capacityKwp: parseFloat(p.capacity) || 3.0,
+          createdDate: p.createdDate || "",
+        }))
+      );
+      const primary = getPrimaryStationAndToken(null);
+      const resetBase = applyScopedSettingsUpdate(
+        DEFAULT_SETTINGS,
+        {
+          plantLocation: preserveLocation ? current.plantLocation : DEFAULT_SETTINGS.plantLocation,
+          cleaningEvents: preserveCleaning ? current.cleaningEvents : [],
+          lastCleanedDate: preserveCleaning ? current.lastCleanedDate : null,
+        },
+        {
+          stationId: primary?.stationId || null,
+          primaryStationId: primary?.stationId || null,
+          fleetPlants,
+        }
+      );
       clearModelCaches({ clearWeather: true });
       saveSettings(resetBase);
       broadcastSettingsUpdated(resetBase, { geometryOrLocationChanged: true });
@@ -247,49 +325,60 @@ async function handleSettingsRoutes(req, res, reqUrl) {
           : istTodayYmd;
       const clampedYmd = requestedYmd > istTodayYmd ? istTodayYmd : requestedYmd;
       const action = payload.action === "remove" ? "remove" : "add";
+      const fleetPlants = loadAccounts().flatMap((a) =>
+        (a.plants || []).map((p) => ({
+          stationId: p.stationID || p.id,
+          plantName: p.plantName,
+          capacityKwp: parseFloat(p.capacity) || 3.0,
+          createdDate: p.createdDate || "",
+        }))
+      );
+      const primary = getPrimaryStationAndToken(null);
+      const targetSid = payload?.stationId || reqUrl.searchParams.get("stationId") || "combined";
+      const updated = applyStationWashUpdate(current, {
+        stationId: targetSid,
+        dateYmd: clampedYmd,
+        action,
+        note: payload?.note || null,
+        fleetPlants,
+        primaryStationId: primary?.stationId || null,
+      });
 
-      let events = Array.isArray(current.cleaningEvents) ? [...current.cleaningEvents] : [];
-      if (action === "remove") {
-        events = events.filter((ev) => ev.ymd !== clampedYmd);
-      } else {
-        const tsIso =
-          clampedYmd === istTodayYmd
-            ? new Date().toISOString()
-            : `${clampedYmd}T07:30:00+05:30`;
-        events = events.filter((ev) => ev.ymd !== clampedYmd);
-        events.push({
-          ymd: clampedYmd,
-          timestampIso: tsIso,
-          type: "manual",
-          ...(payload.note ? { note: String(payload.note) } : {}),
+      saveSettings(updated);
+      intelligenceCache.clear();
+      broadcastSettingsUpdated(updated, { stationId: targetSid });
+      const syncTargets =
+        targetSid && targetSid !== "combined"
+          ? [targetSid]
+          : fleetPlants.length > 0
+          ? fleetPlants.map((p) => p.stationId).filter(Boolean)
+          : [null];
+      for (const sid of syncTargets) {
+        setImmediate(() => {
+          runSimultaneousSync(sid, { force: false, trigger: "wash_logged" }).catch(() => {});
         });
       }
-
-      events.sort((a, b) => a.ymd.localeCompare(b.ymd));
-      current.cleaningEvents = events;
-      if (events.length > 0) {
-        current.lastCleanedDate =
-          events[events.length - 1].timestampIso ||
-          `${events[events.length - 1].ymd}T07:30:00+05:30`;
-      } else {
-        current.lastCleanedDate = null;
+      if (action === "add") {
+        const incidentIds = syncTargets.filter(Boolean).map((sid) => `panel_wash:${sid}`);
+        setImmediate(() => {
+          resolveAndDismissIncidents({ incidentIds }).catch(() => {});
+        });
       }
-
-      saveSettings(current);
-      intelligenceCache.clear();
-      broadcastSettingsUpdated(current);
-      setImmediate(() => {
-        runSimultaneousSync(null, { force: false, trigger: "wash_logged" }).catch(() => {});
-      });
+      const eff =
+        targetSid && targetSid !== "combined"
+          ? getStationSettings(updated, targetSid, null, fleetPlants)
+          : updated;
       sendJson(res, 200, {
         errno: 0,
+        stationId: targetSid,
         message:
           action === "remove"
             ? `Removed wash log for ${clampedYmd}`
             : `Panels marked clean on ${clampedYmd}`,
         cleanedYmd: clampedYmd,
-        lastCleanedDate: current.lastCleanedDate || null,
-        cleaningEvents: current.cleaningEvents,
+        lastCleanedDate: eff.lastCleanedDate || null,
+        cleaningEvents: eff.cleaningEvents || [],
+        settings: updated,
       });
     } catch (e) {
       sendJson(res, 400, { errno: -1, error: e.message });

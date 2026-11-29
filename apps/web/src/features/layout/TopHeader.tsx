@@ -250,12 +250,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         <div className="flex items-center gap-2.5 shrink-0">
           {isMultiPlant && (
             <div
-              className="hidden xl:inline-flex items-center gap-1 p-0.5 rounded-full bg-slate-100/85 border border-slate-200/80"
-              role="group"
+              className="hidden sm:flex fleet-tablist items-center gap-1 p-0.5 rounded-full bg-slate-100/85 border border-slate-200/80 max-w-[280px] lg:max-w-[360px]"
+              role="tablist"
               aria-label="Switch Solar System"
             >
               <button
                 type="button"
+                role="tab"
+                aria-selected={activeContext === 'combined'}
                 onClick={() => onSelectContext('combined')}
                 className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition cursor-pointer whitespace-nowrap ${
                   activeContext === 'combined'
@@ -265,7 +267,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               >
                 All ({allPlants.length})
               </button>
-              {allPlants.slice(0, 3).map((plant, idx) => {
+              {allPlants.slice(0, 4).map((plant, idx) => {
                 const isSelected = !isCombined && activeContext === plant.stationID;
                 const shortName =
                   plant.plantName && plant.plantName.length > 14
@@ -275,6 +277,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   <button
                     key={plant.stationID}
                     type="button"
+                    role="tab"
+                    aria-selected={isSelected}
                     onClick={() => onSelectContext(plant.stationID)}
                     className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
                       isSelected

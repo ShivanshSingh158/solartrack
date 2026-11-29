@@ -6,7 +6,7 @@ const {
   EARNINGS_CACHE_TTL_MS,
   DEVICE_LIST_CACHE_TTL_MS,
 } = require("../config/env");
-const { loadSettings, buildPhysicsArgsFromSettings } = require("../config/settingsStore");
+const { loadSettings, getStationSettings, buildPhysicsArgsFromSettings } = require("../config/settingsStore");
 const { loadJsonFileSafe, saveJsonFileSafe, loadHistoryCache } = require("../storage/jsonFileStore");
 const {
   completedRawDayCache,
@@ -16,6 +16,7 @@ const {
   earningsMemoryCache,
   deviceListMemoryCache,
   getWeatherCache,
+  getWeatherCacheFor,
   clearWeatherCache,
   isBackoffActive,
   getBackoffRemainingSec,
@@ -131,7 +132,7 @@ async function runSimultaneousSync(
   }
 
   const task = (async () => {
-    const settings = loadSettings();
+    const settings = getStationSettings(loadSettings(), stationId, resolved);
     const istClock = getISTClockSnapshot();
     const prevState = stationSyncState.get(stationId) || null;
     const prevFp = prevState?.fingerprint || null;
@@ -145,6 +146,7 @@ async function runSimultaneousSync(
     const [weatherSettled, flowSettled] = await Promise.allSettled([
       buildSolarWeatherPayload(settings, {
         force: force || dayRolloverDetected || preSunriseNeeded,
+        resolvedOverride: resolved,
       }),
       fetchWaareeFlowInternal(
         stationId,
@@ -840,10 +842,15 @@ async function runSimultaneousSync(
 
     let embeddedIntelReport = prevState?.lastSnapshot?.intelligenceReport || null;
     try {
-      const weatherCache = getWeatherCache();
+      const weatherCache = getWeatherCacheFor(
+        settings.plantLocation?.lat,
+        settings.plantLocation?.lon,
+        phys.arrayTiltDeg,
+        phys.arrayAzimuthDeg
+      );
       const intelPayload = await computeAndServeSolarIntelligence(stationId, {
         force: Boolean(force || dayRolloverDetected),
-        weatherOverride: weatherCache.data,
+        weatherOverride: weatherCache.data || null,
         snapOverride: { waaree: waareeBlock },
         settingsOverride: settings,
         resolvedOverride: resolved,

@@ -2,34 +2,68 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { AppState, AppStateStatus } from "react-native";
 import {
   solarClient,
+  ActiveIncident,
   LinkedPlantInfo,
   OverviewPayload,
   UserProfile,
 } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
-import { subscribeToNetworkStatus } from "../services/networkMonitor";
-import { unregisterPushDeviceFromServer } from "../services/solarNotifications";
+import { fetchNetworkConnected, subscribeToNetworkStatus } from "../services/networkMonitor";
+import {
+  reconcilePresentedIncidents,
+  unregisterPushDeviceFromServer,
+} from "../services/solarNotifications";
+import { getTodayIstParts } from "../utils/indianFormat";
 import {
   AtmosphereMode,
   EffectiveAtmosphereMode,
   normalizeAtmosphereMode,
 } from "../theme/solarTheme";
 
-interface SolarAppContextValue {
+function extractIstYmd(iso?: string | null): string | null {
+  if (!iso) return null;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(dt);
+    const pick = (t: string) => parts.find((p) => p.type === t)?.value || "";
+    const y = pick("year");
+    const m = pick("month");
+    const d = pick("day");
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {}
+  return null;
+}
+
+interface SolarMetaContextValue {
   user: UserProfile;
   activeContext: string;
-  setActiveContext: (ctx: string) => void;
-  overview: OverviewPayload | null;
-  isSyncing: boolean;
-  isOffline: boolean;
-  isForeground: boolean;
-  lastSyncedAtMs: number | null;
-  dataVersion: number;
   atmosphereMode: EffectiveAtmosphereMode;
   atmosphereOverride: EffectiveAtmosphereMode | null;
   isAtmospherePreview: boolean;
-  setAtmosphereOverride: (mode: EffectiveAtmosphereMode | null) => void;
-  refreshOverview: (force?: boolean) => Promise<void>;
+  isForeground: boolean;
+  istYmd: string;
+  dataVersion: number;
+  hasOverview: boolean;
+  activeIncidents: ActiveIncident[];
+}
+
+interface SolarSyncStatusContextValue {
+  isSyncing: boolean;
+  isOffline: boolean;
+  isDeviceOffline: boolean;
+  syncFailureCount: number;
+  lastSyncedAtMs: number | null;
+}
+
+interface SolarActionsContextValue {
+  setActiveContext: (ctx: string) => void;
+  setAtmosphereOverride: React.Dispatch<React.SetStateAction<EffectiveAtmosphereMode | null>>;
   invalidateAndSyncAll: (forceSync?: boolean) => Promise<void>;
   updateUserProfile: (nextUser: UserProfile) => void;
   onLogout: (forgetDevice?: boolean) => Promise<void>;
@@ -37,12 +71,56 @@ interface SolarAppContextValue {
   dispatchBackPress: () => boolean;
 }
 
-const SolarAppContext = createContext<SolarAppContextValue | null>(null);
+interface SolarAppContextValue
+  extends SolarMetaContextValue,
+    SolarSyncStatusContextValue,
+    SolarActionsContextValue {
+  overview: OverviewPayload | null;
+}
+
+const SolarMetaContext = createContext<SolarMetaContextValue | null>(null);
+const SolarOverviewContext = createContext<OverviewPayload | null | undefined>(undefined);
+const SolarSyncStatusContext = createContext<SolarSyncStatusContextValue | null>(null);
+const SolarActionsContext = createContext<SolarActionsContextValue | null>(null);
+
+export function useSolarMeta(): SolarMetaContextValue {
+  const ctx = useContext(SolarMetaContext);
+  if (!ctx) throw new Error("useSolarMeta must be used inside SolarAppProvider");
+  return ctx;
+}
+
+export function useSolarOverview(): OverviewPayload | null {
+  const ctx = useContext(SolarOverviewContext);
+  if (ctx === undefined) throw new Error("useSolarOverview must be used inside SolarAppProvider");
+  return ctx;
+}
+
+export function useSolarSyncStatus(): SolarSyncStatusContextValue {
+  const ctx = useContext(SolarSyncStatusContext);
+  if (!ctx) throw new Error("useSolarSyncStatus must be used inside SolarAppProvider");
+  return ctx;
+}
+
+export function useSolarActions(): SolarActionsContextValue {
+  const ctx = useContext(SolarActionsContext);
+  if (!ctx) throw new Error("useSolarActions must be used inside SolarAppProvider");
+  return ctx;
+}
 
 export function useSolarApp(): SolarAppContextValue {
-  const ctx = useContext(SolarAppContext);
-  if (!ctx) throw new Error("useSolarApp must be used inside SolarAppProvider");
-  return ctx;
+  const meta = useSolarMeta();
+  const overview = useSolarOverview();
+  const sync = useSolarSyncStatus();
+  const actions = useSolarActions();
+  return useMemo(
+    () => ({
+      ...meta,
+      overview,
+      ...sync,
+      ...actions,
+    }),
+    [meta, overview, sync, actions]
+  );
 }
 
 interface SolarAppProviderProps {
@@ -171,28 +249,59 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
     solarClient.readMemCache<OverviewPayload>(`overview_${initialCtx}`)
   );
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
-  const [isOffline, setIsOffline] = useState<boolean>(false);
+  const [isDeviceOffline, setIsDeviceOffline] = useState<boolean>(false);
+  const [isServerUnreachable, setIsServerUnreachable] = useState<boolean>(false);
+  const [syncFailureCount, setSyncFailureCount] = useState<number>(0);
   const [isForeground, setIsForeground] = useState<boolean>(AppState.currentState === "active");
+  const [istYmd, setIstYmd] = useState<string>(() => getTodayIstParts().ymd);
   const [lastSyncedAtMs, setLastSyncedAtMs] = useState<number | null>(() =>
     solarClient.readSwrUpdatedAt(`overview_${initialCtx}`)
   );
   const [dataVersion, setDataVersion] = useState<number>(0);
   const [atmosphereOverride, setAtmosphereOverride] = useState<EffectiveAtmosphereMode | null>(null);
+  const [activeIncidents, setActiveIncidents] = useState<ActiveIncident[]>([]);
 
   const lastFetchRef = useRef<number>(0);
   const lastYieldSigRef = useRef<string>("");
   const sseSigRef = useRef<Map<string, string>>(new Map());
   const prefetchedCtxRef = useRef<string>("");
-  const isForegroundRef = useRef<boolean>(true);
+  const isForegroundRef = useRef<boolean>(AppState.currentState === "active");
+  const isDeviceOfflineRef = useRef<boolean>(false);
+  const isServerUnreachableRef = useRef<boolean>(false);
+  const istYmdRef = useRef<string>(istYmd);
+  const inFlightSyncsRef = useRef<number>(0);
+  const serverPollMsRef = useRef<number | null>(null);
   const backInterceptorsRef = useRef<Set<() => boolean>>(new Set());
   const mountedRef = useRef<boolean>(true);
   const activeContextRef = useRef<string>(initialCtx);
   const overviewRef = useRef<OverviewPayload | null>(overview);
   overviewRef.current = overview;
 
+  const isOffline = isDeviceOffline || isServerUnreachable;
+
   const computeOverviewSig = (ov: OverviewPayload | null | undefined) => {
     if (!ov) return "";
-    return `${ov.energy?.todayKwh ?? 0}|${ov.energy?.yesterdayKwh ?? 0}|${ov.energy?.monthKwh ?? 0}|${ov.liveDial?.currentPowerKw ?? 0}|${ov.meta?.lastUpdateDate ?? ""}`;
+    return [
+      ov.energy?.todayKwh ?? 0,
+      ov.energy?.yesterdayKwh ?? 0,
+      ov.energy?.monthKwh ?? 0,
+      ov.energy?.lifetimeKwh ?? 0,
+      ov.energy?.tariffPerKwh ?? 0,
+      ov.liveDial?.currentPowerKw ?? 0,
+      ov.liveDial?.expectedPowerNowKw ?? 0,
+      ov.liveDial?.performanceRatioPct ?? 0,
+      ov.meta?.dataState ?? "",
+      ov.meta?.lastUpdateDate ?? "",
+      ov.meta?.syncedAtIso ?? "",
+      ov.systemStatus?.isNight ? 1 : 0,
+      ov.systemStatus?.state ?? "",
+      ov.panelHygiene?.powerLossPct ?? 0,
+      ov.panelHygiene?.needsWash ? 1 : 0,
+      ov.weather?.condition ?? "",
+      ov.weather?.cloudCoverPct ?? 0,
+      ov.alertBanner?.type ?? "",
+      ov.alertBanner?.code ?? 0,
+    ].join("|");
   };
 
   if (overview && !lastYieldSigRef.current) {
@@ -217,6 +326,20 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
     };
   }, [initialUser]);
 
+  const applyIstRolloverIfChanged = useCallback(async (nextYmdRaw?: string | null): Promise<boolean> => {
+    const candidate = String(nextYmdRaw || getTodayIstParts().ymd).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(candidate)) return false;
+    if (candidate <= istYmdRef.current) return false;
+    istYmdRef.current = candidate;
+    sseSigRef.current.clear();
+    prefetchedCtxRef.current = "";
+    if (mountedRef.current) setIstYmd(candidate);
+    await solarClient.clearHistorySwrCache().catch(() => {});
+    solarClient.invalidateTelemetryTimestamps();
+    if (mountedRef.current) setDataVersion((v) => v + 1);
+    return true;
+  }, []);
+
   const hydrateFromSwrAndServer = useCallback(
     async (ctx: string, force = false) => {
       if (!mountedRef.current) return;
@@ -234,46 +357,72 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       }
 
       // 2. Async live fetch in background
+      inFlightSyncsRef.current += 1;
       setIsSyncing(true);
-      const fresh = await solarClient.getOverview(ctx, force);
+      let fresh: OverviewPayload | null = null;
+      try {
+        fresh = await solarClient.getOverview(ctx, force);
+      } catch {
+        fresh = null;
+      } finally {
+        inFlightSyncsRef.current = Math.max(0, inFlightSyncsRef.current - 1);
+        if (mountedRef.current) {
+          setIsSyncing(inFlightSyncsRef.current > 0);
+        }
+      }
+
       if (!mountedRef.current || activeContextRef.current !== ctx) return;
-      setIsSyncing(false);
 
       if (fresh) {
         const nextSig = computeOverviewSig(fresh);
-        const changed = Boolean(lastYieldSigRef.current && nextSig !== lastYieldSigRef.current);
+        const changed = nextSig !== lastYieldSigRef.current;
+        const recovered = isServerUnreachableRef.current;
         lastYieldSigRef.current = nextSig;
 
         setOverview(fresh);
-        setIsOffline(false);
+        if (Array.isArray(fresh.activeIncidents)) {
+          setActiveIncidents(fresh.activeIncidents);
+          void reconcilePresentedIncidents(fresh.activeIncidents);
+        }
+        isDeviceOfflineRef.current = false;
+        isServerUnreachableRef.current = false;
+        setIsDeviceOffline((prev) => (prev ? false : prev));
+        setIsServerUnreachable((prev) => (prev ? false : prev));
+        setSyncFailureCount((prev) => (prev === 0 ? prev : 0));
+
         const now = Date.now();
         setLastSyncedAtMs(now);
         lastFetchRef.current = now;
 
-        if (changed) {
+        const rolledOver = await applyIstRolloverIfChanged(
+          extractIstYmd(fresh.meta?.serverTime || fresh.meta?.syncedAtIso)
+        );
+        if (changed && !rolledOver) {
           await solarClient.clearHistorySwrCache().catch(() => {});
+          if (mountedRef.current) setDataVersion((v) => v + 1);
+        } else if (recovered && !changed && !rolledOver) {
           if (mountedRef.current) setDataVersion((v) => v + 1);
         }
 
-        // Background-prefetch History, Health, Savings, Settings & sibling plant overviews
+        // Background-prefetch priority modules after initial frame settles (no burst on low-end phones)
         if (prefetchedCtxRef.current !== ctx) {
           prefetchedCtxRef.current = ctx;
           const sid = ctx !== "combined" ? ctx : user?.stationId;
-          const siblingContexts = [
-            ...((user?.plants || []).length > 1 ? ["combined"] : []),
-            ...(user?.plants || []).map((p) => p.stationId),
-          ];
-          setTimeout(() => {
-            if (mountedRef.current) {
-              solarClient.prefetchAllModules(ctx, sid, siblingContexts).catch(() => {});
-            }
-          }, 180);
+          requestAnimationFrame(() => {
+            setTimeout(() => {
+              if (mountedRef.current) {
+                solarClient.prefetchAllModules(ctx, sid, []).catch(() => {});
+              }
+            }, 450);
+          });
         }
       } else {
-        setIsOffline(true);
+        isServerUnreachableRef.current = true;
+        setIsServerUnreachable((prev) => (prev ? prev : true));
+        setSyncFailureCount((c) => Math.min(c + 1, 8));
       }
     },
-    []
+    [applyIstRolloverIfChanged, user?.stationId]
   );
 
   // Sync on context change
@@ -281,17 +430,21 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
     hydrateFromSwrAndServer(activeContext, false);
   }, [activeContext, hydrateFromSwrAndServer]);
 
-  // Adaptive Foreground-Only Auto-Sync Polling (pauses completely in background!)
+  // Adaptive Foreground-Only Auto-Sync Polling (pauses in background & device offline, retries failures automatically)
   useEffect(() => {
+    if (!isForeground || isDeviceOffline) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let stopped = false;
 
     const scheduleNext = () => {
-      if (stopped || !isForegroundRef.current) return;
+      if (stopped || !isForegroundRef.current || isDeviceOfflineRef.current) return;
       const isNight = overview?.systemStatus?.isNight ?? false;
-      const intervalMs = isNight ? 180000 : 45000;
+      const intervalMs =
+        syncFailureCount > 0
+          ? Math.min(30000, 3000 * Math.pow(2, Math.max(0, syncFailureCount - 1)))
+          : serverPollMsRef.current ?? (isNight ? 180000 : 45000);
       timer = setTimeout(async () => {
-        if (!stopped && isForegroundRef.current) {
+        if (!stopped && isForegroundRef.current && !isDeviceOfflineRef.current) {
           await hydrateFromSwrAndServer(activeContext, false);
           scheduleNext();
         }
@@ -303,40 +456,113 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       stopped = true;
       if (timer) clearTimeout(timer);
     };
-  }, [activeContext, overview?.systemStatus?.isNight, hydrateFromSwrAndServer]);
+  }, [
+    activeContext,
+    isForeground,
+    isDeviceOffline,
+    syncFailureCount,
+    overview?.systemStatus?.isNight,
+    hydrateFromSwrAndServer,
+  ]);
 
-  // Live Foreground SSE Stream: instant refresh when Website receives new Waaree / backfill data
+  // Live Foreground SSE Stream: instant refresh when backend receives new Waaree / backfill / rollover / settings
   useEffect(() => {
-    if (!isForeground || isOffline || !user?.stationId) return;
+    if (!isForeground || isDeviceOffline || !user?.stationId) return;
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let settled = true;
     const warmTimer = setTimeout(() => {
       settled = false;
     }, 1500);
 
-    const scheduleRefresh = () => {
+    const scheduleRefresh = (delayMs = 550) => {
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(async () => {
         if (!mountedRef.current || !isForegroundRef.current) return;
         await solarClient.clearHistorySwrCache().catch(() => {});
+        solarClient.invalidateTelemetryTimestamps();
         await hydrateFromSwrAndServer(activeContextRef.current, false);
         if (mountedRef.current) setDataVersion((v) => v + 1);
-      }, 650);
+      }, delayMs);
     };
 
     const unsub = solarClient.subscribeV2Stream(activeContext, {
       onSnapshot: (snap) => {
+        if (isServerUnreachableRef.current) {
+          isServerUnreachableRef.current = false;
+          setIsServerUnreachable(false);
+          setSyncFailureCount(0);
+        }
         const sid = String(snap?.stationId || "default");
         const sum = snap?.waaree?.summary || {};
-        const sig = `${sum.generationToday ?? 0}|${sum.generationMonth ?? 0}|${sum.lastUpdateDate ?? ""}|${snap?.waaree?.todayRaw?.length ?? 0}|${snap?.waaree?.yesterdayRaw?.length ?? 0}`;
+        const rt = snap?.realElectrical || {};
+        const sh = snap?.syncHealth || {};
+        if (typeof sh.nextPollInSec === "number" && sh.nextPollInSec >= 10) {
+          serverPollMsRef.current = Math.min(300000, Math.max(15000, Math.round(sh.nextPollInSec * 1000)));
+        }
+        if (snap?.istClock?.ymd) {
+          void applyIstRolloverIfChanged(snap.istClock.ymd);
+        }
+
+        const sig = [
+          sum.generationToday ?? 0,
+          sum.generationMonth ?? 0,
+          sum.generationTotal ?? 0,
+          sum.powerGeneration ?? 0,
+          sum.lastUpdateDate ?? "",
+          snap?.syncedAtIso ?? "",
+          snap?.istClock?.ymd ?? "",
+          snap?.isHardwareLive ? 1 : 0,
+          snap?.liveFlowKw ?? 0,
+          rt.efficiencyPct ?? 0,
+          snap?.waaree?.todayRaw?.length ?? 0,
+          snap?.waaree?.yesterdayRaw?.length ?? 0,
+          snap?.alarms?.length ?? 0,
+          snap?.weather?.condition ?? "",
+        ].join("|");
         const prev = sseSigRef.current.get(sid);
         sseSigRef.current.set(sid, sig);
-        if (settled && !prev) return; // Initial cached replay on SSE connect
+
+        if (settled && !prev) {
+          const currentIso = overviewRef.current?.meta?.syncedAtIso || "";
+          const snapIso = String(snap?.syncedAtIso || "");
+          if (currentIso && snapIso && currentIso === snapIso) {
+            return;
+          }
+          if (!overviewRef.current || (snapIso && snapIso !== currentIso)) {
+            scheduleRefresh(250);
+          }
+          return;
+        }
         if (prev && prev === sig) return;
-        scheduleRefresh();
+        scheduleRefresh(550);
       },
       onSettingsUpdated: () => {
-        scheduleRefresh();
+        solarClient.invalidateSettingsTimestamp();
+        scheduleRefresh(350);
+      },
+      onDayRollover: (data) => {
+        void applyIstRolloverIfChanged(data?.istYmd || getTodayIstParts().ymd).then(() => {
+          scheduleRefresh(200);
+        });
+      },
+      onIncidentOpened: (inc) => {
+        if (!inc?.incidentId) return;
+        setActiveIncidents((prev) => [inc, ...prev.filter((x) => x.incidentId !== inc.incidentId)]);
+      },
+      onIncidentResolved: (inc) => {
+        if (!inc?.incidentId) return;
+        setActiveIncidents((prev) => {
+          const next = prev.filter((x) => x.incidentId !== inc.incidentId);
+          void reconcilePresentedIncidents(next);
+          return next;
+        });
+        scheduleRefresh(300);
+      },
+      onFleetUpdated: () => {
+        void solarClient.getStatus().then((status) => {
+          if (status.authenticated && status.user && mountedRef.current) setUser(status.user);
+        });
+        scheduleRefresh(250);
       },
     });
 
@@ -345,30 +571,74 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       if (debounceTimer) clearTimeout(debounceTimer);
       unsub();
     };
-  }, [activeContext, isForeground, isOffline, user?.stationId, hydrateFromSwrAndServer]);
+  }, [
+    activeContext,
+    isForeground,
+    isDeviceOffline,
+    user?.stationId,
+    applyIstRolloverIfChanged,
+    hydrateFromSwrAndServer,
+  ]);
 
-  // AppState foreground/background & live NetInfo listener
+  // AppState foreground/background, live NetInfo listener, and automatic IST midnight rollover watcher
   useEffect(() => {
+    void fetchNetworkConnected().then((connected) => {
+      if (!mountedRef.current) return;
+      isDeviceOfflineRef.current = !connected;
+      setIsDeviceOffline(!connected);
+    });
+
     const sub = AppState.addEventListener("change", (nextState: AppStateStatus) => {
       const active = nextState === "active";
       isForegroundRef.current = active;
       if (mountedRef.current) setIsForeground(active);
-      if (active && Date.now() - lastFetchRef.current > 20000) {
-        hydrateFromSwrAndServer(activeContext, false);
+      if (active) {
+        void Promise.all([
+          fetchNetworkConnected(),
+          applyIstRolloverIfChanged(getTodayIstParts().ymd),
+        ]).then(([connected, rolledOver]) => {
+          if (!mountedRef.current) return;
+          isDeviceOfflineRef.current = !connected;
+          setIsDeviceOffline(!connected);
+          if (
+            connected &&
+            (rolledOver ||
+              isServerUnreachableRef.current ||
+              Date.now() - lastFetchRef.current > 20000)
+          ) {
+            void hydrateFromSwrAndServer(activeContextRef.current, rolledOver);
+          }
+        });
       }
     });
+
     const unsubNet = subscribeToNetworkStatus((connected) => {
       if (!mountedRef.current) return;
-      setIsOffline(!connected);
-      if (connected && Date.now() - lastFetchRef.current > 8000) {
-        hydrateFromSwrAndServer(activeContext, false);
+      isDeviceOfflineRef.current = !connected;
+      setIsDeviceOffline(!connected);
+      if (
+        connected &&
+        (isServerUnreachableRef.current || Date.now() - lastFetchRef.current > 8000)
+      ) {
+        void hydrateFromSwrAndServer(activeContextRef.current, false);
       }
     });
+
+    const rolloverTicker = setInterval(() => {
+      if (!isForegroundRef.current) return;
+      void applyIstRolloverIfChanged(getTodayIstParts().ymd).then((rolledOver) => {
+        if (rolledOver && !isDeviceOfflineRef.current && mountedRef.current) {
+          void hydrateFromSwrAndServer(activeContextRef.current, true);
+        }
+      });
+    }, 30000);
+
     return () => {
       sub.remove();
       unsubNet();
+      clearInterval(rolloverTicker);
     };
-  }, [activeContext, hydrateFromSwrAndServer]);
+  }, [applyIstRolloverIfChanged, hydrateFromSwrAndServer]);
 
   const setActiveContext = useCallback(
     (ctx: string) => {
@@ -389,14 +659,6 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       solarClient.saveContext(ctx);
     },
     [user.plants]
-  );
-
-  const refreshOverview = useCallback(
-    async (force = false) => {
-      if (force) triggerHaptic("light");
-      await hydrateFromSwrAndServer(activeContext, force);
-    },
-    [activeContext, hydrateFromSwrAndServer]
   );
 
   const invalidateAndSyncAll = useCallback(
@@ -463,23 +725,50 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
   }, []);
 
   const isAtmospherePreview = atmosphereOverride !== null;
+  const hasOverview = overview !== null;
 
-  const value = useMemo<SolarAppContextValue>(
+  const metaValue = useMemo<SolarMetaContextValue>(
     () => ({
       user,
       activeContext,
-      setActiveContext,
-      overview,
-      isSyncing,
-      isOffline,
-      isForeground,
-      lastSyncedAtMs,
-      dataVersion,
       atmosphereMode,
       atmosphereOverride,
       isAtmospherePreview,
+      isForeground,
+      istYmd,
+      dataVersion,
+      hasOverview,
+      activeIncidents,
+    }),
+    [
+      user,
+      activeContext,
+      atmosphereMode,
+      atmosphereOverride,
+      isAtmospherePreview,
+      isForeground,
+      istYmd,
+      dataVersion,
+      hasOverview,
+      activeIncidents,
+    ]
+  );
+
+  const syncStatusValue = useMemo<SolarSyncStatusContextValue>(
+    () => ({
+      isSyncing,
+      isOffline,
+      isDeviceOffline,
+      syncFailureCount,
+      lastSyncedAtMs,
+    }),
+    [isSyncing, isOffline, isDeviceOffline, syncFailureCount, lastSyncedAtMs]
+  );
+
+  const actionsValue = useMemo<SolarActionsContextValue>(
+    () => ({
+      setActiveContext,
       setAtmosphereOverride,
-      refreshOverview,
       invalidateAndSyncAll,
       updateUserProfile,
       onLogout,
@@ -487,19 +776,7 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
       dispatchBackPress,
     }),
     [
-      user,
-      activeContext,
       setActiveContext,
-      overview,
-      isSyncing,
-      isOffline,
-      isForeground,
-      lastSyncedAtMs,
-      dataVersion,
-      atmosphereMode,
-      atmosphereOverride,
-      isAtmospherePreview,
-      refreshOverview,
       invalidateAndSyncAll,
       updateUserProfile,
       onLogout,
@@ -508,5 +785,13 @@ export const SolarAppProvider: React.FC<SolarAppProviderProps> = ({
     ]
   );
 
-  return <SolarAppContext.Provider value={value}>{children}</SolarAppContext.Provider>;
+  return (
+    <SolarActionsContext.Provider value={actionsValue}>
+      <SolarMetaContext.Provider value={metaValue}>
+        <SolarSyncStatusContext.Provider value={syncStatusValue}>
+          <SolarOverviewContext.Provider value={overview}>{children}</SolarOverviewContext.Provider>
+        </SolarSyncStatusContext.Provider>
+      </SolarMetaContext.Provider>
+    </SolarActionsContext.Provider>
+  );
 };

@@ -45,7 +45,9 @@ import { RollingNumber } from "./RollingNumber";
 import { SkeletonBox } from "./SkeletonBox";
 import { useAppLanguage } from "../context/LanguageContext";
 import { useIsTabActive } from "../context/TabActiveContext";
+import { useSolarSyncStatus } from "../context/SolarAppContext";
 import { SKY_LABELS_BY_LANG, localizeWeatherCondition } from "../i18n/solarCopy";
+import { formatDateTimeIST } from "../utils/indianFormat";
 
 interface TachometerGaugeProps {
   currentKw: number;
@@ -319,6 +321,120 @@ const TachometerLoopController: React.FC<{
   }
 );
 
+interface TachometerSyncHeaderProps {
+  isNightStage: boolean;
+  isPreview: boolean;
+  skyLabel: string;
+  skyDotColor: string;
+  labelColor: string;
+  mutedColor: string;
+  isDarkTheme: boolean;
+  dataState: "LIVE" | "ESTIMATED" | "CACHED" | "UNAVAILABLE";
+  isCombined: boolean;
+  plantCount: number;
+  plantsLabel: string;
+  lastUpdateDate?: string;
+  dotPulse: Animated.Value;
+}
+
+const TachometerSyncHeader = React.memo<TachometerSyncHeaderProps>(
+  ({
+    isNightStage,
+    isPreview,
+    skyLabel,
+    skyDotColor,
+    labelColor,
+    mutedColor,
+    isDarkTheme,
+    dataState,
+    isCombined,
+    plantCount,
+    plantsLabel,
+    lastUpdateDate,
+    dotPulse,
+  }) => {
+    const { lang, copy } = useAppLanguage();
+    const { isSyncing, isOffline, isDeviceOffline, lastSyncedAtMs } = useSolarSyncStatus();
+
+    const statusLabelTop = isPreview
+      ? skyLabel
+      : isDeviceOffline
+      ? dataState === "ESTIMATED" && !isNightStage
+        ? lang === "hi" ? "ऑफलाइन · अनुमान" : "Offline · Estimated"
+        : copy.common.offlineSaved
+      : isOffline
+      ? isSyncing
+        ? copy.common.updating
+        : copy.common.reconnecting
+      : isNightStage
+      ? skyLabel
+      : dataState === "LIVE"
+      ? lang === "hi" ? "ताज़ा पावर" : "Live Power"
+      : dataState === "ESTIMATED"
+      ? lang === "hi" ? "मशीन ऑफलाइन · अनुमान" : "Offline · Estimated"
+      : dataState === "CACHED"
+      ? isSyncing
+        ? copy.common.updating
+        : copy.common.offlineSaved
+      : isSyncing
+      ? copy.common.updating
+      : lang === "hi" ? "सोलर पावर" : "Solar Power";
+
+    const topDotColor = isPreview
+      ? skyDotColor
+      : isOffline || isDeviceOffline || dataState === "ESTIMATED" || dataState === "CACHED"
+      ? "#D97706"
+      : isNightStage
+      ? "#94A3B8"
+      : dataState === "LIVE"
+      ? isDarkTheme
+        ? "#34D399"
+        : "#10B981"
+      : skyDotColor;
+
+    const cleanLastUpdate = (lastUpdateDate || "").trim();
+    const isFreshRelativeLabel = /^(just now|अभी)$/i.test(cleanLastUpdate);
+    const isStaleSync =
+      lastSyncedAtMs != null && (isOffline || Date.now() - lastSyncedAtMs > 180_000);
+
+    const timeText = isPreview
+      ? cleanLastUpdate || copy.common.connecting
+      : !cleanLastUpdate
+      ? lastSyncedAtMs
+        ? `${copy.common.savedDataPrefix} ${formatDateTimeIST(lastSyncedAtMs)}`
+        : isDeviceOffline
+        ? copy.common.offlineSaved
+        : isOffline
+        ? copy.common.reconnecting
+        : copy.common.connecting
+      : isStaleSync && isFreshRelativeLabel && lastSyncedAtMs
+      ? `${copy.common.savedDataPrefix} ${formatDateTimeIST(lastSyncedAtMs)}`
+      : cleanLastUpdate;
+
+    return (
+      <View style={styles.topRow}>
+        <View style={styles.statusRow}>
+          <Animated.View
+            style={[
+              styles.statusDot,
+              {
+                backgroundColor: topDotColor,
+                opacity: isNightStage || isDeviceOffline ? 0.85 : dotPulse,
+              },
+            ]}
+          />
+          <Text style={[styles.statusText, { color: labelColor }]}>{statusLabelTop}</Text>
+        </View>
+
+        <Text style={[styles.syncTimeText, { color: mutedColor }]} numberOfLines={1}>
+          {isCombined ? `${plantCount} ${plantsLabel} · ` : ""}
+          {timeText}
+        </Text>
+      </View>
+    );
+  }
+);
+
 export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
   ({
     currentKw,
@@ -489,26 +605,6 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
         bg: isDarkTheme ? "rgba(255,255,255,0.10)" : "rgba(15,23,42,0.06)",
       };
     })();
-
-    const statusLabelTop = isNightStage
-      ? skyText.label
-      : isPreview
-      ? skyText.label
-      : dataState === "LIVE"
-      ? lang === "hi" ? "ताज़ा पावर" : "Live Power"
-      : dataState === "ESTIMATED"
-      ? lang === "hi" ? "ऑफलाइन · अनुमान" : "Offline · Estimated"
-      : lang === "hi" ? "सोलर पावर" : "Solar Power";
-
-    const topDotColor = isNightStage
-      ? "#94A3B8"
-      : dataState === "ESTIMATED" && !isPreview
-      ? "#D97706"
-      : dataState === "LIVE" && !isPreview
-      ? isDarkTheme
-        ? "#34D399"
-        : "#10B981"
-      : sky.dotColor;
 
     return (
       <LinearGradient
@@ -703,22 +799,21 @@ export const TachometerGauge: React.FC<TachometerGaugeProps> = React.memo(
         </View>
 
         {/* Top Bar: Live Status & Last Updated */}
-        <View style={styles.topRow}>
-          <View style={styles.statusRow}>
-            <Animated.View
-              style={[
-                styles.statusDot,
-                { backgroundColor: topDotColor, opacity: isNightStage ? 0.85 : dotPulse },
-              ]}
-            />
-            <Text style={[styles.statusText, { color: sky.labelColor }]}>{statusLabelTop}</Text>
-          </View>
-
-          <Text style={[styles.syncTimeText, { color: sky.mutedColor }]} numberOfLines={1}>
-            {isCombined ? `${plantCount} ${gCopy.plantsLabel} · ` : ""}
-            {lastUpdateDate || copy.common.connecting}
-          </Text>
-        </View>
+        <TachometerSyncHeader
+          isNightStage={isNightStage}
+          isPreview={isPreview}
+          skyLabel={skyText.label}
+          skyDotColor={sky.dotColor}
+          labelColor={sky.labelColor}
+          mutedColor={sky.mutedColor}
+          isDarkTheme={isDarkTheme}
+          dataState={dataState}
+          isCombined={isCombined}
+          plantCount={plantCount}
+          plantsLabel={gCopy.plantsLabel}
+          lastUpdateDate={lastUpdateDate}
+          dotPulse={dotPulse}
+        />
 
         {/* Main Hero Row: kW Readout Left + All 10 Animated Sky Artworks Right */}
         <View style={styles.heroSplit}>

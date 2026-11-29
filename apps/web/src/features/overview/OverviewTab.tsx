@@ -16,9 +16,10 @@ import {
   type SolarIntelligenceReport,
   type SolarIntelligenceResponse,
 } from '@solar-track/core';
-import { ApiService } from '../../shared/api/solarApi';
+import { ApiService, type FleetOverviewPayload } from '../../shared/api/solarApi';
 import { DailyReportCardModal } from '../modals/DailyReportCardModal';
 import { SolarIntelligenceModal } from '../modals/SolarIntelligenceModal';
+import { FleetOverviewCompareMatrix } from './FleetOverviewCompareMatrix';
 import { OverviewKpiStrip } from './OverviewKpiStrip';
 import { PanelHygieneCard } from './PanelHygieneCard';
 import { SatellitePhysicsModal } from './SatellitePhysicsModal';
@@ -66,6 +67,10 @@ export interface OverviewTabProps {
   onIntelligenceReportChange?: (rep: SolarIntelligenceReport) => void;
   onUpdateSettings?: (partial: Partial<PersistedAppSettings>) => Promise<PersistedAppSettings | null>;
   manualGridOffDates?: string[];
+  fleetOverview?: FleetOverviewPayload | null;
+  activeContext?: string;
+  onSelectContext?: (context: string) => void;
+  onFleetWashLogged?: () => Promise<void> | void;
 }
 
 function extractPeakFromRawSeries(rawSeries?: any[]): { peakKw: number; peakTimeLabel: string } | null {
@@ -123,6 +128,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
   intelligenceReport: propIntelligenceReport,
   onIntelligenceReportChange,
   manualGridOffDates = [],
+  fleetOverview = null,
+  activeContext = 'combined',
+  onSelectContext,
+  onFleetWashLogged,
 }) => {
   const istNow = useMemo(() => propIstClock || getIstClockParts(), [propIstClock]);
   const yesterdayIst = useMemo(() => shiftIstFromYmd(istNow.ymd, -1), [istNow.ymd]);
@@ -197,13 +206,18 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
     }
   };
 
-  const handleLogWash = async (targetDateYmd?: string, note?: string): Promise<boolean> => {
+  const handleLogWash = async (
+    targetDateYmd?: string,
+    note?: string,
+    targetStationId?: string
+  ): Promise<boolean> => {
     setIsCleaningSaving(true);
     try {
       const updated = await ApiService.markPanelsCleaned(
         targetDateYmd || istNow.ymd,
         note || `Washed panels (${targetDateYmd || istNow.ymd})`,
-        'add'
+        'add',
+        targetStationId ?? stationId
       );
       if (updated) {
         const refreshed = await ApiService.getSolarIntelligence(stationId, true);
@@ -211,6 +225,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
           setIntelligenceRes(refreshed);
           if (refreshed.report) onIntelligenceReportChange?.(refreshed.report);
         }
+        await onFleetWashLogged?.();
         return true;
       }
       return false;
@@ -595,6 +610,17 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         onOpenPhysicsModal={() => setIsPhysicsModalOpen(true)}
       />
 
+      {fleetOverview && fleetOverview.plantsBreakdown.length >= 2 && onSelectContext && (
+        <FleetOverviewCompareMatrix
+          overview={fleetOverview}
+          activeContext={activeContext}
+          onSelectContext={onSelectContext}
+          onLogWashForStation={(sid) => {
+            void handleLogWash(istNow.ymd, 'Washed panels today', sid);
+          }}
+        />
+      )}
+
       {/* Sunset Solar Report Banner - Triggered at dusk/standby */}
       {(isPostSunset || isNight || isPreSunrise) && effectiveTodayYield > 0.05 && (
         <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-emerald-50/40 via-white/95 to-amber-50/20 border border-slate-200/80 shadow-xs backdrop-blur-md flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 transition-all hover:border-slate-300/90 relative overflow-hidden group">
@@ -713,6 +739,8 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             isCleaningSaving={isCleaningSaving}
             onLogWash={handleLogWash}
             onOpenIntelligenceModal={() => setIsIntelligenceModalOpen(true)}
+            washTargets={fleetOverview?.washTargets}
+            activeContext={activeContext}
           />
 
           <TomorrowOutlookCard

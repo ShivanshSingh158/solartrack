@@ -23,8 +23,58 @@ interface AtmosphericBackgroundProps {
   isNight?: boolean;
   timeHour?: number;
   isForeground?: boolean;
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }
+
+const SkyHaloLayer = React.memo<{
+  canvasGradient: readonly [string, string, ...string[]];
+  orbTopHex: string;
+  orbTopOpacity: number;
+  orbBottomHex: string;
+  orbBottomOpacity: number;
+  isSunset: boolean;
+}>(({ canvasGradient, orbTopHex, orbTopOpacity, orbBottomHex, orbBottomOpacity, isSunset }) => (
+  <>
+    <LinearGradient
+      colors={canvasGradient}
+      locations={[0, 0.48, 1]}
+      start={{ x: 0.1, y: 0 }}
+      end={{ x: 0.9, y: 1 }}
+      style={StyleSheet.absoluteFill}
+    />
+    <View
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={StyleSheet.absoluteFill}
+    >
+      <Svg width="100%" height="100%" preserveAspectRatio="none">
+        <Defs>
+          <RadialGradient
+            id="solarOrbTop"
+            cx={isSunset ? "76%" : "18%"}
+            cy={isSunset ? "16%" : "10%"}
+            r={isSunset ? "62%" : "54%"}
+          >
+            <Stop offset="0%" stopColor={orbTopHex} stopOpacity={orbTopOpacity} />
+            <Stop offset="100%" stopColor={canvasGradient[0]} stopOpacity={0} />
+          </RadialGradient>
+          <RadialGradient
+            id="silkOrbBot"
+            cx={isSunset ? "22%" : "84%"}
+            cy={isSunset ? "86%" : "80%"}
+            r={isSunset ? "60%" : "54%"}
+          >
+            <Stop offset="0%" stopColor={orbBottomHex} stopOpacity={orbBottomOpacity} />
+            <Stop offset="100%" stopColor={canvasGradient[2]} stopOpacity={0} />
+          </RadialGradient>
+        </Defs>
+        <Rect x="0" y="0" width="100%" height="100%" fill="url(#solarOrbTop)" />
+        <Rect x="0" y="0" width="100%" height="100%" fill="url(#silkOrbBot)" />
+      </Svg>
+    </View>
+  </>
+));
 
 const RAIN_DROPS_A = [
   { x: 6, y: 4, len: 18 },
@@ -262,63 +312,18 @@ export const AtmosphericBackground: React.FC<AtmosphericBackgroundProps> = React
       resolvedMode === "thunderstorm" ? 0.16 : resolvedMode === "rainy" ? 0.15 : 0.11;
 
     return (
-      <View style={styles.container}>
-        <LinearGradient
-          colors={palette.canvasGradient}
-          locations={[0, 0.48, 1]}
-          start={{ x: 0.1, y: 0 }}
-          end={{ x: 0.9, y: 1 }}
-          style={StyleSheet.absoluteFill}
+      <View
+        pointerEvents={children ? "box-none" : "none"}
+        style={children ? styles.container : StyleSheet.absoluteFill}
+      >
+        <SkyHaloLayer
+          canvasGradient={palette.canvasGradient}
+          orbTopHex={palette.orbTopHex}
+          orbTopOpacity={palette.orbTopOpacity}
+          orbBottomHex={palette.orbBottomHex}
+          orbBottomOpacity={palette.orbBottomOpacity}
+          isSunset={isSunset}
         />
-
-        {/* Diffused Sky Halos */}
-        <View
-          pointerEvents="none"
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          style={StyleSheet.absoluteFill}
-        >
-          <Svg width="100%" height="100%" preserveAspectRatio="none">
-            <Defs>
-              <RadialGradient
-                id="solarOrbTop"
-                cx={isSunset ? "76%" : "18%"}
-                cy={isSunset ? "16%" : "10%"}
-                r={isSunset ? "62%" : "54%"}
-              >
-                <Stop
-                  offset="0%"
-                  stopColor={palette.orbTopHex}
-                  stopOpacity={palette.orbTopOpacity}
-                />
-                <Stop
-                  offset="100%"
-                  stopColor={palette.canvasGradient[0]}
-                  stopOpacity={0}
-                />
-              </RadialGradient>
-              <RadialGradient
-                id="silkOrbBot"
-                cx={isSunset ? "22%" : "84%"}
-                cy={isSunset ? "86%" : "80%"}
-                r={isSunset ? "60%" : "54%"}
-              >
-                <Stop
-                  offset="0%"
-                  stopColor={palette.orbBottomHex}
-                  stopOpacity={palette.orbBottomOpacity}
-                />
-                <Stop
-                  offset="100%"
-                  stopColor={palette.canvasGradient[2]}
-                  stopOpacity={0}
-                />
-              </RadialGradient>
-            </Defs>
-            <Rect x="0" y="0" width="100%" height="100%" fill="url(#solarOrbTop)" />
-            <Rect x="0" y="0" width="100%" height="100%" fill="url(#silkOrbBot)" />
-          </Svg>
-        </View>
 
         {/* Weather-Specific Subtle Atmospheric Effect Layers (behind content) */}
         <View
@@ -519,7 +524,7 @@ export const AtmosphericBackground: React.FC<AtmosphericBackgroundProps> = React
         )}
         </View>
 
-        <View style={styles.contentWrap}>{children}</View>
+        {children ? <View style={styles.contentWrap}>{children}</View> : null}
       </View>
     );
   }

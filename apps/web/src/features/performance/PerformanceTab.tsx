@@ -30,6 +30,8 @@ import { PerformanceChartStage } from './PerformanceChartStage';
 import { WeeklyEnvelopeStrip } from './WeeklyEnvelopeStrip';
 import { PerformanceFooterLedgers } from './PerformanceFooterLedgers';
 import { PrintPeriodAuditModal } from './PrintPeriodAuditModal';
+import { FleetHistoryCompareStage } from './FleetHistoryCompareStage';
+import type { FleetHistoryPayload } from '../../shared/api/solarApi';
 import { usePerformanceComparisonCache } from './usePerformanceComparisonCache';
 import {
   buildMonthBulletBarsAndStats,
@@ -93,6 +95,9 @@ export interface PerformanceTabProps {
   onNavigateToHealth?: () => void;
   onUpdateSettings?: (partial: Partial<PersistedAppSettings>) => Promise<PersistedAppSettings | null>;
   manualGridOffDates?: string[];
+  fleetHistory?: FleetHistoryPayload | null;
+  fleetPlantCount?: number;
+  onSelectContext?: (context: string) => void;
 }
 
 /**
@@ -136,7 +141,12 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({
   onNavigateToHealth,
   onUpdateSettings: _onUpdateSettings,
   manualGridOffDates = [],
+  fleetHistory = null,
+  fleetPlantCount = 1,
+  onSelectContext,
 }) => {
+  const canCompareTwoIds = (fleetPlantCount || 0) >= 2 && (fleetHistory?.plants?.length || 0) >= 2;
+  const [showCompareFleet, setShowCompareFleet] = useState<boolean>(true);
   const manualGridOffSet = useMemo(() => new Set(manualGridOffDates), [manualGridOffDates]);
   const istClock = istClockProp || canonicalSnapshot.clock || getIstClockParts();
   const todayYmd = istClock.ymd;
@@ -802,6 +812,31 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({
           />
         )}
       </div>
+
+      {canCompareTwoIds && (
+        <div className="space-y-3 pt-4">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[12px] font-bold text-slate-600">
+              Multi-ID Analytics ({fleetHistory?.plants?.length} Connected Systems)
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowCompareFleet((v) => !v)}
+              aria-expanded={showCompareFleet}
+              className="px-3 py-1.5 rounded-full text-[11.5px] font-bold bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 cursor-pointer shadow-2xs"
+            >
+              {showCompareFleet ? 'Hide 2-by-2 Comparison' : 'Compare Panel 1 vs Panel 2'}
+            </button>
+          </div>
+          {showCompareFleet && (
+            <FleetHistoryCompareStage
+              fleetHistory={fleetHistory}
+              timescale={timescale}
+              onSelectContext={onSelectContext}
+            />
+          )}
+        </div>
+      )}
 
       <PerformanceFooterLedgers
         timescale={timescale}

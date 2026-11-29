@@ -8,6 +8,7 @@ const { loadJsonFileSafe, saveJsonFileSafe } = require("../storage/jsonFileStore
 const {
   inFlightWeatherFetches,
   getWeatherCache,
+  getWeatherCacheFor,
   setWeatherCache,
 } = require("../storage/memoryCaches");
 const { getISTDateParts } = require("../time/istClock");
@@ -481,14 +482,10 @@ async function fetchOpenMeteoWeather(lat, lon, forceOrOpts = false) {
   const currentIstYmd = istParts.ymd;
   const activeTtlMs = getWeatherCacheTtlMs(istParts, dayTtlMin);
 
-  const cached = getWeatherCache();
+  const cached = getWeatherCacheFor(lat, lon, safeTilt, safeAzimuth);
   if (
     !force &&
     cached.data &&
-    cached.lat === lat &&
-    cached.lon === lon &&
-    cached.tilt === safeTilt &&
-    cached.azimuth === safeAzimuth &&
     cached.dateYmd === currentIstYmd &&
     Date.now() - cached.timestamp < activeTtlMs
   ) {

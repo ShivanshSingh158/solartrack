@@ -1,5 +1,5 @@
 const { getISTDateParts, parseClockMins } = require("../time/istClock");
-const { loadSettings } = require("../config/settingsStore");
+const { loadSettings, getStationSettings } = require("../config/settingsStore");
 const { listAllProfiles, resolveAccountsForProfile } = require("../auth/appProfileStore");
 const { loadAccounts } = require("../waaree/accountsStore");
 const { stationSyncState } = require("../storage/memoryCaches");
@@ -13,10 +13,17 @@ const {
   saveAlertState,
   ensureStationState,
   ensureProfileState,
+  upsertActiveIncident,
+  resolveActiveIncident,
   appendAlertHistory,
 } = require("./alertStateStore");
 const { getActiveDevicesForProfile } = require("./pushRegistryStore");
-const { dispatchAlertNotifications, checkPendingExpoReceipts } = require("./expoPushClient");
+const {
+  dispatchAlertNotifications,
+  sendIncidentDismissNotifications,
+  checkPendingExpoReceipts,
+} = require("./expoPushClient");
+const { broadcastIncidentEvent } = require("../sync/sseBroker");
 
 const round2 = (v) => (Number.isFinite(Number(v)) ? parseFloat(Number(v).toFixed(2)) : 0);
 
@@ -139,7 +146,8 @@ function evaluateStationAnomalies({
   nowMs,
 }) {
   const alerts = [];
-  if (!snap) return { alerts, summaryMeta: null };
+  const resolvedIncidentIds = [];
+  if (!snap) return { alerts, resolvedIncidentIds, summaryMeta: null };
 
   const st = ensureStationState(state, stationId);
   const istYmd = istClock.ymd;
@@ -219,6 +227,9 @@ function evaluateStationAnomalies({
         priority: "default",
         screen: "settings",
         stationId,
+        plantName,
+        incidentId: `auth_expired:${stationId}`,
+        incidentAction: "OPEN",
         ymd: istYmd,
         copyEn: {
           title: `Waaree Login Expired (${plantName})`,
@@ -230,7 +241,12 @@ function evaluateStationAnomalies({
         },
       });
     }
-    return { alerts, summaryMeta };
+    return { alerts, resolvedIncidentIds, summaryMeta };
+  }
+  if (st.authFailStreak > 0) {
+    resolvedIncidentIds.push(`auth_expired:${stationId}`);
+  } else {
+    resolvedIncidentIds.push(`auth_expired:${stationId}`);
   }
   st.authFailStreak = 0;
 
@@ -261,6 +277,9 @@ function evaluateStationAnomalies({
         priority: "high",
         screen: "diagnostics",
         stationId,
+        plantName,
+        incidentId: `inverter_fault:${stationId}`,
+        incidentAction: "OPEN",
         ymd: istYmd,
         copyEn: {
           title: `Waaree Fault (${plantName})`,
@@ -293,6 +312,9 @@ function evaluateStationAnomalies({
           priority: "high",
           screen: "diagnostics",
           stationId,
+          plantName,
+          incidentId: `inverter_fault:${stationId}`,
+          incidentAction: "OPEN",
           ymd: istYmd,
           copyEn: {
             title: `Hardware Fault (${plantName})`,
@@ -306,6 +328,9 @@ function evaluateStationAnomalies({
       }
     } else {
       st.faultStreak = 0;
+      if (isHardwareLive && !alarmsList.some((a) => a && !a.isGridDrop && a.isRecent)) {
+        resolvedIncidentIds.push(`inverter_fault:${stationId}`);
+      }
     }
   } else {
     st.faultStreak = 0;
@@ -328,6 +353,9 @@ function evaluateStationAnomalies({
           priority: "high",
           screen: "diagnostics",
           stationId,
+          plantName,
+          incidentId: `grid_cut:${stationId}`,
+          incidentAction: "OPEN",
           ymd: istYmd,
           copyEn: {
             title: `Grid Outage (${plantName})`,
@@ -356,6 +384,9 @@ function evaluateStationAnomalies({
           priority: "high",
           screen: "diagnostics",
           stationId,
+          plantName,
+          incidentId: `grid_cut:${stationId}`,
+          incidentAction: "OPEN",
           ymd: istYmd,
           copyEn: {
             title: `Grid Outage (${plantName})`,
@@ -373,6 +404,9 @@ function evaluateStationAnomalies({
       const loggerFreshForGrid = freshness.isFromToday && freshness.diffMinutes <= 20 && deviceState !== 0;
       if (gridVoltageHealthy) {
         st.gridHealthyStreak += 1;
+        if (st.gridHealthyStreak >= 2) {
+          resolvedIncidentIds.push(`grid_cut:${stationId}`);
+        }
         if (st.gridHealthyStreak >= 2 && st.gridActive) {
           st.gridActive = false;
           if (
@@ -394,6 +428,9 @@ function evaluateStationAnomalies({
               priority: "default",
               screen: "diagnostics",
               stationId,
+              plantName,
+              dismissIncidentId: `grid_cut:${stationId}`,
+              incidentAction: "RESOLVE",
               ymd: istYmd,
               copyEn: {
                 title: `Grid Power Restored (${plantName})`,
@@ -427,6 +464,9 @@ function evaluateStationAnomalies({
           priority: "high",
           screen: "diagnostics",
           stationId,
+          plantName,
+          incidentId: `voltage_spike:${stationId}`,
+          incidentAction: "OPEN",
           ymd: istYmd,
           copyEn: {
             title: `Grid Voltage / Frequency Spike (${plantName})`,
@@ -440,6 +480,9 @@ function evaluateStationAnomalies({
       }
     } else {
       st.voltageStreak = 0;
+      if (isElecFresh) {
+        resolvedIncidentIds.push(`voltage_spike:${stationId}`);
+      }
     }
 
     // Thermal overheat or low DC insulation resistance
@@ -462,6 +505,9 @@ function evaluateStationAnomalies({
           priority: "high",
           screen: "diagnostics",
           stationId,
+          plantName,
+          incidentId: `thermal_iso:${stationId}`,
+          incidentAction: "OPEN",
           ymd: istYmd,
           copyEn: {
             title: isIso
@@ -483,12 +529,15 @@ function evaluateStationAnomalies({
       }
     } else {
       st.thermalStreak = 0;
+      if (isElecFresh) {
+        resolvedIncidentIds.push(`thermal_iso:${stationId}`);
+      }
     }
   }
 
   // Skip Wi-Fi / Morning / Underperformance checks if Waaree Cloud itself is unreachable/in backoff
   if (upstreamNetworkError) {
-    return { alerts, summaryMeta };
+    return { alerts, resolvedIncidentIds, summaryMeta };
   }
 
   // 4. Daytime Wi-Fi / Datalogger Outage (strictly daylight, not grid cut, 2-tick hysteresis)
@@ -530,6 +579,9 @@ function evaluateStationAnomalies({
         priority: "default",
         screen: "diagnostics",
         stationId,
+        plantName,
+        dismissIncidentId: `wifi_offline:${stationId}`,
+        incidentAction: "RESOLVE",
         ymd: istYmd,
         copyEn: {
           title: `Wi-Fi Back Online (${plantName})`,
@@ -559,6 +611,9 @@ function evaluateStationAnomalies({
           priority: "high",
           screen: "diagnostics",
           stationId,
+          plantName,
+          incidentId: `wifi_offline:${stationId}`,
+          incidentAction: "OPEN",
           ymd: istYmd,
           copyEn: {
             title: `Wi-Fi / Logger Offline (${plantName})`,
@@ -573,6 +628,7 @@ function evaluateStationAnomalies({
     } else if (isDaylightOutageWindow && isLoggerFreshNow) {
       st.wifiHealthyStreak += 1;
       if (st.wifiHealthyStreak >= 2) {
+        resolvedIncidentIds.push(`wifi_offline:${stationId}`);
         if (
           st.wifiAwaitingRestore &&
           nowMs - (st.lastWifiRestoredAtMs || 0) > 30 * 60 * 1000
@@ -583,6 +639,9 @@ function evaluateStationAnomalies({
         st.wifiSuspectSinceMs = 0;
       }
     } else if (!isDaylightOutageWindow) {
+      if (isLoggerFreshNow) {
+        resolvedIncidentIds.push(`wifi_offline:${stationId}`);
+      }
       if (
         isLoggerFreshNow &&
         st.wifiAwaitingRestore &&
@@ -623,6 +682,9 @@ function evaluateStationAnomalies({
         priority: "high",
         screen: "diagnostics",
         stationId,
+        plantName,
+        incidentId: `wifi_offline:${stationId}`,
+        incidentAction: "OPEN",
         ymd: istYmd,
         copyEn: {
           title: `Reconnect Solar Wi-Fi Before Midnight (${plantName})`,
@@ -660,6 +722,9 @@ function evaluateStationAnomalies({
         priority: "high",
         screen: "diagnostics",
         stationId,
+        plantName,
+        incidentId: `morning_zero:${stationId}`,
+        incidentAction: "OPEN",
         ymd: istYmd,
         copyEn: {
           title: `Zero Morning Generation (${plantName})`,
@@ -673,6 +738,9 @@ function evaluateStationAnomalies({
     }
   } else {
     st.morningZeroStreak = 0;
+    if (liveKw > 0.05 || realTodayKwh > 0.05 || isNightWindow) {
+      resolvedIncidentIds.push(`morning_zero:${stationId}`);
+    }
   }
 
   // 7. Severe Sustained Clear-Sky Underperformance (disabled by default; ignores clouds)
@@ -701,6 +769,9 @@ function evaluateStationAnomalies({
         priority: "default",
         screen: "cockpit",
         stationId,
+        plantName,
+        incidentId: `underperf:${stationId}`,
+        incidentAction: "OPEN",
         ymd: istYmd,
         copyEn: {
           title: `Low Solar Output Alert (${plantName})`,
@@ -714,9 +785,48 @@ function evaluateStationAnomalies({
     }
   } else {
     st.underperfStreak = 0;
+    if (expectedKw < 0.2 || liveKw >= expectedKw * minRatio || isNightWindow) {
+      resolvedIncidentIds.push(`underperf:${stationId}`);
+    }
   }
 
-  return { alerts, summaryMeta };
+  // 8. Per-Station Panel Wash Advisory (self-clears automatically on rain reset or manual wash)
+  const soiling = snap?.intelligenceReport?.soiling || null;
+  if (soiling) {
+    const washThresh = Number(settings.washRecommendPct) || 7.0;
+    const lossPct = Number(soiling.surfaceLossPct) || 0;
+    const washNeeded = Boolean(
+      (soiling.actionState === "WASH_RECOMMENDED" || lossPct >= washThresh) &&
+        !soiling.incomingRainHold
+    );
+    if (washNeeded && isMiddayWindow && isHardwareLive && st.washAlertSentYmd !== istYmd) {
+      st.washAlertSentYmd = istYmd;
+      alerts.push({
+        type: "PANEL_WASH_NEEDED",
+        severity: "info",
+        channelId: "solar-maintenance",
+        priority: "default",
+        screen: "cockpit",
+        stationId,
+        plantName,
+        incidentId: `panel_wash:${stationId}`,
+        incidentAction: "OPEN",
+        ymd: istYmd,
+        copyEn: {
+          title: `Wash Panels (${plantName})`,
+          body: `Dust is reducing output by ~${Math.round(lossPct)}%. Rinsing panels recovers lost generation.`,
+        },
+        copyHi: {
+          title: `पैनल धोने का समय (${plantName})`,
+          body: `धूल से ~${Math.round(lossPct)}% बिजली कम बन रही है। पानी से धोकर पूरी पावर वापस पाएं।`,
+        },
+      });
+    } else if (!washNeeded && lossPct < washThresh * 0.65) {
+      resolvedIncidentIds.push(`panel_wash:${stationId}`);
+    }
+  }
+
+  return { alerts, resolvedIncidentIds, summaryMeta };
 }
 
 /**
@@ -819,9 +929,11 @@ function evaluateAlertsFromState({
   const beforeJson = JSON.stringify(state);
   const stationAlertsCache = new Map();
   const alertsByProfile = [];
+  const resolvedByProfile = [];
 
   for (const prof of profiles) {
     const profileAlerts = [];
+    const profileResolved = [];
     const stationMetas = [];
 
     for (const plant of prof.plants) {
@@ -831,14 +943,18 @@ function evaluateAlertsFromState({
           snapshotsByStation instanceof Map
             ? snapshotsByStation.get(plant.stationId)
             : snapshotsByStation?.[plant.stationId];
+        const plantSettings = getStationSettings(settings, plant.stationId, plant, prof.plants);
+        const resolvedName =
+          plantSettings.plantDisplayName ||
+          (settings.plantDisplayName && prof.plants.length === 1
+            ? settings.plantDisplayName
+            : plant.plantName);
         evalRes = evaluateStationAnomalies({
           stationId: plant.stationId,
-          plantName: settings.plantDisplayName && prof.plants.length === 1
-            ? settings.plantDisplayName
-            : plant.plantName,
+          plantName: resolvedName,
           snap,
           state,
-          settings,
+          settings: plantSettings,
           istClock,
           nowMs,
         });
@@ -846,6 +962,12 @@ function evaluateAlertsFromState({
       }
       if (evalRes.alerts.length > 0) {
         profileAlerts.push(...evalRes.alerts);
+      }
+      if (Array.isArray(evalRes.resolvedIncidentIds)) {
+        for (const incId of evalRes.resolvedIncidentIds) {
+          const resInc = resolveActiveIncident(state, incId, { nowMs });
+          if (resInc) profileResolved.push(resInc);
+        }
       }
       if (evalRes.summaryMeta) {
         stationMetas.push(evalRes.summaryMeta);
@@ -863,10 +985,42 @@ function evaluateAlertsFromState({
       profileAlerts.push(sunsetAlert);
     }
 
+    for (const al of profileAlerts) {
+      if (al.incidentId && al.incidentAction !== "RESOLVE") {
+        upsertActiveIncident(state, {
+          incidentId: al.incidentId,
+          profileId: prof.profileId,
+          stationId: al.stationId,
+          plantName: al.plantName || "Solar Plant",
+          type: al.type,
+          severity: al.severity,
+          screen: al.screen,
+          titleEn: al.copyEn?.title || "",
+          bodyEn: al.copyEn?.body || "",
+          titleHi: al.copyHi?.title || "",
+          bodyHi: al.copyHi?.body || "",
+          nowMs,
+        });
+      } else if (al.dismissIncidentId) {
+        const resInc = resolveActiveIncident(state, al.dismissIncidentId, {
+          nowMs,
+          reasonEn: al.copyEn?.body || "",
+          reasonHi: al.copyHi?.body || "",
+        });
+        if (resInc) profileResolved.push(resInc);
+      }
+    }
+
     if (profileAlerts.length > 0) {
       alertsByProfile.push({
         profileId: prof.profileId,
         alerts: profileAlerts,
+      });
+    }
+    if (profileResolved.length > 0) {
+      resolvedByProfile.push({
+        profileId: prof.profileId,
+        resolvedIncidents: profileResolved,
       });
     }
   }
@@ -874,13 +1028,14 @@ function evaluateAlertsFromState({
   const afterJson = JSON.stringify(state);
   return {
     alertsByProfile,
+    resolvedByProfile,
     stateChanged: beforeJson !== afterJson,
   };
 }
 
 /**
  * Evaluate current fleet state, dispatch Expo push notifications to registered devices,
- * check delayed Expo push receipts, and persist alert state to disk + Upstash.
+ * check delayed Expo push receipts, auto-dismiss resolved incidents, and persist state.
  */
 async function evaluateAndDispatchFleetAlerts({
   snapshotsByStation = null,
@@ -904,7 +1059,7 @@ async function evaluateAndDispatchFleetAlerts({
     }
   }
 
-  const { alertsByProfile, stateChanged } = evaluateAlertsFromState({
+  const { alertsByProfile, resolvedByProfile, stateChanged } = evaluateAlertsFromState({
     profiles,
     snapshotsByStation: resolvedSnapshots,
     settings,
@@ -919,6 +1074,24 @@ async function evaluateAndDispatchFleetAlerts({
   for (const group of alertsByProfile) {
     const devices = getActiveDevicesForProfile(group.profileId);
     for (const alert of group.alerts) {
+      if (alert.incidentId && alert.incidentAction !== "RESOLVE") {
+        try {
+          broadcastIncidentEvent("incident_opened", {
+            incidentId: alert.incidentId,
+            profileId: group.profileId,
+            stationId: alert.stationId,
+            plantName: alert.plantName,
+            type: alert.type,
+            severity: alert.severity,
+            screen: alert.screen,
+            titleEn: alert.copyEn?.title,
+            bodyEn: alert.copyEn?.body,
+            titleHi: alert.copyHi?.title,
+            bodyHi: alert.copyHi?.body,
+            openedAtIso: new Date(nowMs).toISOString(),
+          });
+        } catch {}
+      }
       const result = await dispatchAlertNotifications({
         alert,
         devices,
@@ -931,8 +1104,12 @@ async function evaluateAndDispatchFleetAlerts({
         severity: alert.severity,
         profileId: group.profileId,
         stationId: alert.stationId,
+        plantName: alert.plantName || null,
+        incidentId: alert.incidentId || alert.dismissIncidentId || null,
         title: alert.copyEn.title,
         body: alert.copyEn.body,
+        titleHi: alert.copyHi?.title || null,
+        bodyHi: alert.copyHi?.body || null,
         ymd: alert.ymd,
         createdAtMs: nowMs,
         createdAtIso: new Date(nowMs).toISOString(),
@@ -956,6 +1133,20 @@ async function evaluateAndDispatchFleetAlerts({
     }
   }
 
+  for (const rGroup of resolvedByProfile || []) {
+    const devices = getActiveDevicesForProfile(rGroup.profileId);
+    for (const inc of rGroup.resolvedIncidents) {
+      try {
+        broadcastIncidentEvent("incident_resolved", inc);
+      } catch {}
+    }
+    await sendIncidentDismissNotifications({
+      resolvedIncidents: rGroup.resolvedIncidents,
+      devices,
+      fetchImpl,
+    }).catch(() => {});
+  }
+
   state.lastAutoTickMs = nowMs;
   state.lastAutoTickIso = new Date(nowMs).toISOString();
 
@@ -973,10 +1164,46 @@ async function evaluateAndDispatchFleetAlerts({
   };
 }
 
+/**
+ * Resolve one or more deterministic incident IDs from immediate user action (wash logged, account re-linked),
+ * broadcast `incident_resolved` via SSE, and dispatch quiet mobile push dismiss frames.
+ */
+async function resolveAndDismissIncidents({ incidentIds = [], profileId = null } = {}) {
+  const cleanIds = Array.isArray(incidentIds)
+    ? incidentIds.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
+  if (cleanIds.length === 0) return [];
+
+  const nowMs = Date.now();
+  const state = loadAlertState();
+  const resolvedList = [];
+  for (const incId of cleanIds) {
+    const resInc = resolveActiveIncident(state, incId, { nowMs });
+    if (resInc) resolvedList.push(resInc);
+  }
+  if (resolvedList.length === 0) return [];
+
+  saveAlertState(state);
+  for (const inc of resolvedList) {
+    try {
+      broadcastIncidentEvent("incident_resolved", inc);
+    } catch {}
+  }
+  const devices = getActiveDevicesForProfile(profileId || "default");
+  if (devices.length > 0) {
+    await sendIncidentDismissNotifications({
+      resolvedIncidents: resolvedList,
+      devices,
+    }).catch(() => {});
+  }
+  return resolvedList;
+}
+
 module.exports = {
   resolveDongleFreshness,
   evaluateStationAnomalies,
   evaluateProfileSunsetSummary,
   evaluateAlertsFromState,
   evaluateAndDispatchFleetAlerts,
+  resolveAndDismissIncidents,
 };

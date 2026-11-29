@@ -1,5 +1,5 @@
 const solarEngine = require("@solar-track/core/intelligence");
-const { loadSettings, buildPhysicsArgsFromSettings } = require("../config/settingsStore");
+const { loadSettings, getStationSettings, buildPhysicsArgsFromSettings } = require("../config/settingsStore");
 const { loadHistoryCache } = require("../storage/jsonFileStore");
 const {
   stationSyncState,
@@ -32,9 +32,9 @@ async function computeAndServeSolarIntelligence(
     istClockOverride = null,
   } = {}
 ) {
-  const settings = settingsOverride || loadSettings();
   const resolved = resolvedOverride || getPrimaryStationAndToken(stationIdInput);
   const stationId = resolved.stationId || "default";
+  const settings = settingsOverride || getStationSettings(loadSettings(), stationId, resolved);
   const token = resolved.token || null;
   const commissioningYmd =
     settings.commissioningDateOverride || resolved.commissioningYmd || "";

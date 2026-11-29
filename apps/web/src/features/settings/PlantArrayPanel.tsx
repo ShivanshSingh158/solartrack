@@ -17,6 +17,8 @@ interface PlantArrayPanelProps extends BasePanelProps {
   cloudCapacityKwp: number;
   portalCreatedDate: string;
   intelligenceReport?: SolarIntelligenceReport | null;
+  primaryPlantLocation?: { name: string; lat: number; lon: number };
+  primaryPlantLabel?: string;
 }
 
 export const PlantArrayPanel: React.FC<PlantArrayPanelProps> = ({
@@ -24,7 +26,10 @@ export const PlantArrayPanel: React.FC<PlantArrayPanelProps> = ({
   onUpdateSettings,
   canonicalSnapshot,
   cloudPlantName,
+  primaryPlantLocation,
+  primaryPlantLabel,
 }) => {
+  const locationConfigured = settings.locationConfigured !== false;
   const loc = settings.plantLocation || {
     name: canonicalSnapshot.config.locationName,
     lat: canonicalSnapshot.config.lat,
@@ -145,16 +150,39 @@ export const PlantArrayPanel: React.FC<PlantArrayPanelProps> = ({
       {/* 2. ROOFTOP LOCATION & SATELLITE COORDINATES */}
       <SettingFieldShell
         title="Rooftop Location"
-        description="Sets the coordinates used to calculate clear-sky solar potential and satellite weather data."
+        description={
+          locationConfigured
+            ? 'Sets the coordinates used to calculate clear-sky solar potential and satellite weather data.'
+            : 'Location not set yet for this solar ID (using fleet fallback weather until you enter this rooftop location).'
+        }
+        badgeText={locationConfigured ? undefined : 'Location Not Set'}
+        badgeTone={locationConfigured ? undefined : 'amber'}
       >
         <div className="space-y-3">
-          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-slate-800">
-            <MapPin className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{loc.name || 'Kanpur, Uttar Pradesh'}</span>
-            <span className="text-[11px] text-slate-400 font-mono">
-              ({loc.lat.toFixed(4)}°N, {loc.lon.toFixed(4)}°E)
-            </span>
-          </div>
+          {locationConfigured ? (
+            <div className="flex items-center gap-2 text-[12.5px] font-semibold text-slate-800">
+              <MapPin className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{loc.name || 'Solar Site'}</span>
+              <span className="text-[11px] text-slate-400 font-mono">
+                ({loc.lat.toFixed(4)}°N, {loc.lon.toFixed(4)}°E)
+              </span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50/85 border border-amber-200 px-3 py-2 text-[12px] text-amber-950">
+              <span className="font-semibold">
+                Set your city/GPS below — we do not copy {primaryPlantLabel || 'ID 1'}&apos;s location automatically.
+              </span>
+              {primaryPlantLocation && (
+                <button
+                  type="button"
+                  onClick={() => void handleSelectLocation(primaryPlantLocation)}
+                  className="px-2.5 py-1 rounded-full bg-white border border-amber-300 text-amber-900 text-[11px] font-bold hover:bg-amber-100 cursor-pointer"
+                >
+                  Same roof as {primaryPlantLabel || 'ID 1'} ({primaryPlantLocation.name})
+                </button>
+              )}
+            </div>
+          )}
 
           <form onSubmit={handleCitySearch} className="flex flex-wrap items-center gap-2 max-w-lg">
             <div className="relative flex-1 min-w-[220px]">

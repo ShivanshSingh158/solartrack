@@ -70,7 +70,7 @@ export const AlertsSoilingPanel: React.FC<AlertsSoilingPanelProps> = ({
     const clampedYmd = safeYmd > todayYmd ? todayYmd : safeYmd < minDateYmd ? minDateYmd : safeYmd;
     setIsWashBusy(true);
     setWashFeedback(null);
-    const res = await ApiService.markPanelsCleaned(clampedYmd, noteText?.trim() || undefined, 'add');
+    const res = await ApiService.markPanelsCleaned(clampedYmd, noteText?.trim() || undefined, 'add', stationId);
     if (res) {
       await onUpdateSettings({
         cleaningEvents: res.cleaningEvents || [],
@@ -90,7 +90,7 @@ export const AlertsSoilingPanel: React.FC<AlertsSoilingPanelProps> = ({
   const handleRemoveWash = async (targetYmd: string) => {
     setIsWashBusy(true);
     setWashFeedback(null);
-    const res = await ApiService.markPanelsCleaned(targetYmd, undefined, 'remove');
+    const res = await ApiService.markPanelsCleaned(targetYmd, undefined, 'remove', stationId);
     if (res) {
       await onUpdateSettings({
         cleaningEvents: res.cleaningEvents || [],

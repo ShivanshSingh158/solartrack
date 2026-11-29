@@ -26,7 +26,7 @@ import type {
 
 export interface SettingsTabProps {
   settings: PersistedAppSettings;
-  onUpdateSettings: (partial: Partial<PersistedAppSettings>) => Promise<any>;
+  onUpdateSettings: (partial: Partial<PersistedAppSettings>, targetStationId?: string) => Promise<any>;
   onResetSettings: (options?: { preserveLocation?: boolean; preserveCleaning?: boolean }) => Promise<any>;
   canonicalSnapshot: CanonicalSolarSnapshot;
   weatherData: SolarWeatherResponse | null;
@@ -84,6 +84,74 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
 
+  const allPlants = accounts.flatMap((a, accIdx) =>
+    (a.plants || []).map((p, plIdx) => {
+      const stEntry = settings.stations?.[p.stationID];
+      const isPrim = accIdx === 0 && plIdx === 0;
+      const finOk = isPrim
+        ? stEntry?.financialsConfigured !== false
+        : Boolean(stEntry?.financialsConfigured && stEntry?.systemCost != null && Number(stEntry.systemCost) > 0);
+      const locOk = isPrim ? stEntry?.locationConfigured !== false : Boolean(stEntry?.locationConfigured);
+      return {
+        stationID: p.stationID,
+        plantName: stEntry?.plantDisplayName || p.plantName || 'Solar System',
+        rawPlantName: p.plantName || 'Solar System',
+        capacity: parseFloat(String(p.capacity || '3.0')) || 3.0,
+        isPrimary: isPrim,
+        isConfigured: finOk && locOk,
+      };
+    }),
+  );
+  const isMultiPlant = allPlants.length >= 2;
+  const [pickedScopeSid, setPickedScopeSid] = useState<string | null>(null);
+  const editScopeSid = !isMultiPlant
+    ? 'global'
+    : pickedScopeSid && (pickedScopeSid === 'global' || allPlants.some((p) => p.stationID === pickedScopeSid))
+      ? pickedScopeSid
+      : activeContext && activeContext !== 'combined' && allPlants.some((p) => p.stationID === activeContext)
+        ? activeContext
+        : 'global';
+
+  const selectedMeta =
+    editScopeSid !== 'global' ? allPlants.find((p) => p.stationID === editScopeSid) || null : null;
+  const selectedStEntry = editScopeSid !== 'global' ? settings.stations?.[editScopeSid] : undefined;
+  const effectiveScopedSettings: PersistedAppSettings = (() => {
+    if (editScopeSid === 'global' || !selectedMeta) return settings;
+    const isPrim = selectedMeta.isPrimary;
+    const st = selectedStEntry;
+    const finOk = isPrim
+      ? st?.financialsConfigured !== false
+      : Boolean(st?.financialsConfigured && st?.systemCost != null && Number(st.systemCost) > 0);
+    const locOk = isPrim ? st?.locationConfigured !== false : Boolean(st?.locationConfigured && st?.plantLocation);
+    const tarOk = isPrim
+      ? st?.tariffConfigured !== false
+      : Boolean(st?.tariffConfigured || (st?.tariffPerKwhOverride != null && st.tariffPerKwhOverride > 0));
+    const washOk = Boolean(
+      st?.washConfigured || (Array.isArray(st?.cleaningEvents) && st.cleaningEvents.length > 0) || st?.lastCleanedDate,
+    );
+    const resolvedCap = st?.dcCapacityKwp && st.dcCapacityKwp > 0 ? st.dcCapacityKwp : isPrim ? settings.dcCapacityKwp : selectedMeta.capacity;
+    return {
+      ...settings,
+      ...(st || {}),
+      plantDisplayName: st?.plantDisplayName ?? (isPrim ? settings.plantDisplayName : null),
+      plantLocation: locOk && st?.plantLocation ? st.plantLocation : isPrim ? settings.plantLocation : undefined,
+      dcCapacityKwp: resolvedCap,
+      systemCapacity: resolvedCap,
+      acInverterCapacityKw: st?.acInverterCapacityKw || resolvedCap,
+      tariffPerKwhOverride: st?.tariffPerKwhOverride ?? null,
+      systemCost: (finOk ? (st?.systemCost ?? (isPrim ? settings.systemCost : null)) : null) as any,
+      govtSubsidyInr: finOk ? (st?.govtSubsidyInr ?? (isPrim ? settings.govtSubsidyInr : 0)) : 0,
+      panelWashCostInr: st?.panelWashCostInr ?? (isPrim ? settings.panelWashCostInr : 0),
+      lastCleanedDate: washOk ? (st?.lastCleanedDate ?? (isPrim ? settings.lastCleanedDate : null)) : null,
+      cleaningEvents: washOk ? (st?.cleaningEvents ?? (isPrim ? settings.cleaningEvents : [])) : [],
+      financialsConfigured: finOk,
+      locationConfigured: locOk,
+      tariffConfigured: tarOk,
+      washConfigured: washOk,
+    } as PersistedAppSettings;
+  })();
+  const effectiveTargetStationId = editScopeSid !== 'global' ? editScopeSid : stationId;
+
   const panelTabs: Array<{
     id: SettingsWorkspaceTab;
     label: string;
@@ -140,12 +208,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const handleUpdateWithToast = useCallback(
     async (partial: Partial<PersistedAppSettings>) => {
-      const res = await onUpdateSettings(partial);
+      const targetSid = editScopeSid !== 'global' ? editScopeSid : undefined;
+      const res = await onUpdateSettings(partial, targetSid);
       setSavedToast(true);
       setTimeout(() => setSavedToast(false), 2200);
       return res;
     },
-    [onUpdateSettings],
+    [onUpdateSettings, editScopeSid],
   );
 
   const handleConfirmReset = async () => {
@@ -217,6 +286,70 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* SCOPED SYSTEM SETTINGS BAR (only when 2+ systems connected) */}
+      {isMultiPlant && (
+        <div className="apple-glass-static rounded-2xl p-3 border border-slate-200/80 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[12px] font-bold text-slate-700 px-1">
+              Editing Scope:
+              <span className="ml-1.5 text-emerald-700">
+                {editScopeSid === 'global'
+                  ? 'All Fleet (Shared Alerts & Default Rate)'
+                  : allPlants.find((p) => p.stationID === editScopeSid)?.plantName || editScopeSid}
+              </span>
+            </div>
+            <div
+              role="tablist"
+              aria-label="Settings configuration scope"
+              className="fleet-tablist items-center gap-1 bg-slate-100 p-1 rounded-full"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={editScopeSid === 'global'}
+                onClick={() => setPickedScopeSid('global')}
+                className={`px-3 py-1 rounded-full text-[11.5px] font-bold cursor-pointer whitespace-nowrap transition ${
+                  editScopeSid === 'global' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Global (All Fleet)
+              </button>
+              {allPlants.map((p, idx) => {
+                const selected = editScopeSid === p.stationID;
+                return (
+                  <button
+                    key={p.stationID}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setPickedScopeSid(p.stationID)}
+                    className={`px-3 py-1 rounded-full text-[11.5px] font-bold cursor-pointer whitespace-nowrap transition inline-flex items-center gap-1.5 ${
+                      selected ? 'bg-white text-emerald-800 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>
+                      ID {idx + 1}: {p.plantName}
+                    </span>
+                    {!p.isConfigured && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 text-[9.5px] font-extrabold">
+                        Setup
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {editScopeSid === 'global' && (
+            <div className="text-[11px] text-slate-600 bg-slate-50/90 border border-slate-200/70 rounded-xl px-3 py-2">
+              <strong>Together (All Fleet)</strong> updates shared defaults (Global Rate, Billing Day, Alerts). Switch to{' '}
+              <strong>ID 1</strong> or <strong>ID 2</strong> above to set each plant&apos;s own System Cost, Subsidy, Capacity, or Roof Location individually.
+            </div>
+          )}
+        </div>
+      )}
 
       {/* MASTER-DETAIL SHELL */}
       <div className="flex flex-col md:flex-row gap-5 items-start">
@@ -311,19 +444,21 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           <div key={workspaceTab} className="animate-in fade-in duration-200">
             {workspaceTab === 'plant' && (
               <PlantArrayPanel
-                settings={settings}
+                settings={effectiveScopedSettings}
                 onUpdateSettings={handleUpdateWithToast}
                 canonicalSnapshot={canonicalSnapshot}
                 intelligenceReport={intelligenceReport}
-                cloudPlantName={cloudPlantName}
-                cloudCapacityKwp={cloudCapacityKwp}
+                cloudPlantName={selectedMeta?.rawPlantName || cloudPlantName}
+                cloudCapacityKwp={selectedMeta?.capacity || cloudCapacityKwp}
                 portalCreatedDate={portalCreatedDate}
+                primaryPlantLocation={settings.plantLocation}
+                primaryPlantLabel={allPlants[0]?.plantName}
               />
             )}
 
             {workspaceTab === 'utility' && (
               <UtilityRoiPanel
-                settings={settings}
+                settings={effectiveScopedSettings}
                 onUpdateSettings={handleUpdateWithToast}
                 canonicalSnapshot={canonicalSnapshot}
                 intelligenceReport={intelligenceReport}
@@ -333,10 +468,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
             {workspaceTab === 'alerts' && (
               <AlertsSoilingPanel
-                settings={settings}
+                settings={effectiveScopedSettings}
                 onUpdateSettings={handleUpdateWithToast}
                 canonicalSnapshot={canonicalSnapshot}
-                stationId={stationId}
+                stationId={effectiveTargetStationId}
                 intelligenceReport={intelligenceReport}
                 onIntelligenceReportChange={onIntelligenceReportChange}
                 weatherData={weatherData}
@@ -347,7 +482,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
             {workspaceTab === 'engine' && (
               <AccountsEnginePanel
-                settings={settings}
+                settings={effectiveScopedSettings}
                 onUpdateSettings={handleUpdateWithToast}
                 canonicalSnapshot={canonicalSnapshot}
                 accounts={accounts}
