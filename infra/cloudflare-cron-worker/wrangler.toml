@@ -8,4 +8,4 @@ compatibility_date = "2026-11-01"
 crons = ["*/5 0-17 * * *"]
 
 [vars]
-SOLARTRACK_ORIGIN = "https://solartrack-j9wx.onrender.com"
+SOLARTRACK_ORIGIN = "https://solartrack-two.vercel.app"

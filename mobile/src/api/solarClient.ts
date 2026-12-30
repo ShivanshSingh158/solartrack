@@ -5,7 +5,7 @@ import type { AtmosphereMode } from "../theme/solarTheme";
 
 export const DEFAULT_LOCAL_URL =
   Platform.OS === "android" ? "http://10.0.2.2:3000/api/app/v2" : "http://localhost:3000/api/app/v2";
-export const DEFAULT_REMOTE_URL = "https://solartrack-j9wx.onrender.com/api/app/v2";
+export const DEFAULT_REMOTE_URL = "https://solartrack-two.vercel.app/api/app/v2";
 
 function detectMetroLanOrigin(): string | null {
   try {

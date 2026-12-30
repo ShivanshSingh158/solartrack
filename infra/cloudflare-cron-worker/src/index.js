@@ -14,7 +14,7 @@ async function fetchWithTimeout(url, options, timeoutMs = 25000) {
 }
 
 async function runAlertTick(env) {
-  const origin = String(env.SOLARTRACK_ORIGIN || "https://solartrack-j9wx.onrender.com").replace(/\/+$/, "");
+  const origin = String(env.SOLARTRACK_ORIGIN || "https://solartrack-two.vercel.app").replace(/\/+$/, "");
   const secret = String(env.CRON_SECRET || "").trim();
   if (!secret) {
     throw new Error("Missing CRON_SECRET binding in Cloudflare Worker environment.");
@@ -62,7 +62,7 @@ export default {
     return new Response(
       JSON.stringify({
         worker: "solartrack-alert-cron",
-        targetOrigin: env.SOLARTRACK_ORIGIN || "https://solartrack-j9wx.onrender.com",
+        targetOrigin: env.SOLARTRACK_ORIGIN || "https://solartrack-two.vercel.app",
         configured: Boolean(env.CRON_SECRET),
       }),
       { status: 200, headers: { "Content-Type": "application/json" } }
