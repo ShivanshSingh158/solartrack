@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const solarTruth = require("@solar-track/core/physics");
 const {
   DAY_RAW_CACHE_FILE,
@@ -894,8 +895,32 @@ async function runSimultaneousSync(
       },
     };
 
+    const snapshotDigest = crypto
+      .createHash("sha1")
+      .update(
+        JSON.stringify({
+          fp: nextFp,
+          weatherAt: weatherPayload?.fetchedAtIso || null,
+          alignment,
+          realElectrical: realElectrical || null,
+          alarms: alarmsData || null,
+          intelAt: embeddedIntelReport?.generatedAtIso || embeddedIntelReport?.computedAtIso || null,
+          upstreamAuthError,
+          upstreamNetworkError,
+        })
+      )
+      .digest("base64url")
+      .slice(0, 16);
+
+    const prevDigest = prevState?.snapshotDigest || null;
+    const snapshotChanged =
+      !prevDigest ||
+      prevDigest !== snapshotDigest ||
+      Boolean(force || dayRolloverDetected || preSunriseNeeded || newPacketEvent);
+
     stationSyncState.set(stationId, {
       lastSnapshot: snapshot,
+      snapshotDigest,
       fingerprint: nextFp,
       lastRawFetchAt,
       lastMonthFetchAt,
@@ -909,7 +934,9 @@ async function runSimultaneousSync(
     });
     persistSnapshotsToDisk(Boolean(force || !prevState || isSealTrigger || dayRolloverDetected));
 
-    broadcastSseEvent(stationId, "sync_snapshot", snapshot);
+    if (snapshotChanged || trigger !== "scheduled") {
+      broadcastSseEvent(stationId, "sync_snapshot", snapshot);
+    }
     if (dayRolloverDetected || preSunriseNeeded) {
       broadcastSseEvent(stationId, "day_rollover", {
         istClock,
