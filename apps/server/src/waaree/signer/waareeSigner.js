@@ -19,8 +19,9 @@ function initWasmSigner() {
   if (initPromise) return initPromise;
   initPromise = new Promise((resolve) => {
     try {
-      const wasmPath = path.join(__dirname, "signature.wasm");
-      const jsPath = path.join(__dirname, "waaree_signature.cjs");
+      const signerDir = process.env.SOLAR_SIGNER_DIR || __dirname;
+      const wasmPath = path.join(signerDir, "signature.wasm");
+      const jsPath = path.join(signerDir, "waaree_signature.cjs");
       if (!fs.existsSync(wasmPath) || !fs.existsSync(jsPath)) {
         resolve(false);
         return;

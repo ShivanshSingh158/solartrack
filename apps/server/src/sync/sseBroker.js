@@ -88,26 +88,35 @@ function handleSseStream(req, res, reqUrl, onConnectSync, stationIdsOverride = n
     return;
   }
 
+  const isServerless = process.env.VERCEL === "1";
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache, no-transform",
-    Connection: "keep-alive",
+    Connection: isServerless ? "close" : "keep-alive",
     "X-Accel-Buffering": "no",
   });
-  res.write(`retry: 5000\n\n`);
+  res.write(`retry: ${isServerless ? 30000 : 5000}\n\n`);
 
   for (const sid of targetStationIds) {
-    if (!sseSubscribers.has(sid)) {
-      sseSubscribers.set(sid, new Set());
+    if (!isServerless) {
+      if (!sseSubscribers.has(sid)) {
+        sseSubscribers.set(sid, new Set());
+      }
+      sseSubscribers.get(sid).add(res);
     }
-    sseSubscribers.get(sid).add(res);
 
     const existing = stationSyncState.get(sid)?.lastSnapshot;
     if (existing) {
       res.write(`event: sync_snapshot\ndata: ${JSON.stringify(existing)}\n\n`);
-    } else if (typeof onConnectSync === "function") {
+    } else if (!isServerless && typeof onConnectSync === "function") {
       onConnectSync(sid, { force: false, trigger: "sse_connect" }).catch(() => {});
     }
+  }
+
+  // On Vercel serverless, send cached snapshot immediately and close cleanly instead of pinning execution time.
+  if (isServerless) {
+    res.end();
+    return;
   }
 
   const heartbeat = setInterval(() => {

@@ -123,6 +123,18 @@ function scheduleRemoteWrite(keyName, data) {
   pendingTimers.set(keyName, timer);
 }
 
+/** Flush any debounced Upstash writes immediately (required before serverless invocations exit). */
+async function flushPendingRemoteWrites() {
+  if (!isUpstashEnabled() || pendingPayloads.size === 0) return;
+  const entries = Array.from(pendingPayloads.entries());
+  pendingPayloads.clear();
+  for (const timer of pendingTimers.values()) {
+    clearTimeout(timer);
+  }
+  pendingTimers.clear();
+  await Promise.allSettled(entries.map(([k, v]) => writeRemoteNow(k, v)));
+}
+
 /**
  * Hydrates local disk files from Upstash once at server startup so deployments/restarts
  * never lose accounts, encrypted 1-Click profiles, sessions, settings, or solar history.
@@ -180,5 +192,6 @@ module.exports = {
   isUpstashEnabled,
   resolveKeyForFilePath,
   scheduleRemoteWrite,
+  flushPendingRemoteWrites,
   hydrateStateFromUpstash,
 };

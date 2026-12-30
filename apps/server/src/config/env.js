@@ -1,9 +1,13 @@
+const os = require("os");
 const path = require("path");
 
 const ROOT_DIR = path.resolve(__dirname, "..", "..", "..", "..");
+const IS_VERCEL = process.env.VERCEL === "1";
 const DATA_DIR = process.env.SOLAR_DATA_DIR
   ? path.resolve(process.env.SOLAR_DATA_DIR)
-  : path.join(ROOT_DIR, "data");
+  : IS_VERCEL
+    ? path.join(os.tmpdir(), "solartrack-data")
+    : path.join(ROOT_DIR, "data");
 
 const CONFIG_DIR = path.join(DATA_DIR, "config");
 const SECRETS_DIR = path.join(DATA_DIR, "secrets");

@@ -6,6 +6,11 @@ node_modules/
 *.tsbuildinfo
 apps/server/public/
 public/assets/
+apps/web/dist/
+apps/web/api/index.js
+apps/web/api/index.cjs
+apps/web/api/signer/
+apps/web/api/seed-data/
 
 # Environment & runtime secrets
 .env

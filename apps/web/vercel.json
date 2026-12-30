@@ -2,8 +2,14 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
   "installCommand": "rm -rf node_modules package-lock.json && npm install --workspaces=false --no-audit --no-fund --include=optional",
-  "buildCommand": "npx vite build",
+  "buildCommand": "npx vite build && node scripts/build-vercel-api.mjs",
   "outputDirectory": "dist",
+  "functions": {
+    "api/index.js": {
+      "maxDuration": 60,
+      "includeFiles": "api/{signer,seed-data}/**"
+    }
+  },
   "headers": [
     {
       "source": "/assets/(.*)",
@@ -19,6 +25,9 @@
     }
   ],
   "rewrites": [
-    { "source": "/((?!assets/).*)", "destination": "/index.html" }
+    { "source": "/api/(.*)", "destination": "/api/index" },
+    { "source": "/healthz", "destination": "/api/index" },
+    { "source": "/robots.txt", "destination": "/api/index" },
+    { "source": "/((?!assets/|api/).*)", "destination": "/index.html" }
   ]
 }
