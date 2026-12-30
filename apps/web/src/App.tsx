@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import { ConfigProvider, type ThemeConfig } from 'antd';
 import {
   auditRawChannelsFromTelemetry,
@@ -9,14 +9,6 @@ import {
 import { MobileNav } from './features/layout/MobileNav';
 import { TopHeader } from './features/layout/TopHeader';
 import { OverviewTab } from './features/overview/OverviewTab';
-import { PerformanceTab } from './features/performance/PerformanceTab';
-import { HealthTab } from './features/health/HealthTab';
-import { FinancialsTab as SavingsTab } from './features/financials/FinancialsTab';
-import { SettingsTab } from './features/settings/SettingsTab';
-import { AddAccountModal } from './features/modals/AddAccountModal';
-import { DataCatalogModal } from './features/modals/DataCatalogModal';
-import { LocationEditModal } from './features/modals/LocationEditModal';
-import { DailyReportCardModal } from './features/modals/DailyReportCardModal';
 import { LoginScreen } from './features/auth/LoginScreen';
 import { OverviewSkeleton } from './features/overview/OverviewSkeleton';
 import { PacketNotificationToast } from './app/components/PacketNotificationToast';
@@ -25,6 +17,31 @@ import { useAppSettings } from './app/hooks/useAppSettings';
 import { useLiveTelemetry } from './app/hooks/useLiveTelemetry';
 import { useFleetData } from './app/hooks/useFleetData';
 import { ApiService } from './shared/api/solarApi';
+
+const PerformanceTab = lazy(() =>
+  import('./features/performance/PerformanceTab').then((m) => ({ default: m.PerformanceTab })),
+);
+const HealthTab = lazy(() =>
+  import('./features/health/HealthTab').then((m) => ({ default: m.HealthTab })),
+);
+const SavingsTab = lazy(() =>
+  import('./features/financials/FinancialsTab').then((m) => ({ default: m.FinancialsTab })),
+);
+const SettingsTab = lazy(() =>
+  import('./features/settings/SettingsTab').then((m) => ({ default: m.SettingsTab })),
+);
+const AddAccountModal = lazy(() =>
+  import('./features/modals/AddAccountModal').then((m) => ({ default: m.AddAccountModal })),
+);
+const DataCatalogModal = lazy(() =>
+  import('./features/modals/DataCatalogModal').then((m) => ({ default: m.DataCatalogModal })),
+);
+const LocationEditModal = lazy(() =>
+  import('./features/modals/LocationEditModal').then((m) => ({ default: m.LocationEditModal })),
+);
+const DailyReportCardModal = lazy(() =>
+  import('./features/modals/DailyReportCardModal').then((m) => ({ default: m.DailyReportCardModal })),
+);
 
 const VALID_TABS: readonly TabType[] = ['home', 'performance', 'health', 'savings', 'settings'];
 
@@ -360,6 +377,7 @@ export const App: React.FC = () => {
             />
           ))}
 
+        <Suspense fallback={<OverviewSkeleton />}>
         {activeTab === 'performance' && (
           <PerformanceTab
             timescale={timescale}
@@ -536,55 +554,64 @@ export const App: React.FC = () => {
             onLogout={handleLogout}
           />
         )}
+        </Suspense>
       </main>
 
       <MobileNav activeTab={activeTab} onSelectTab={handleSelectTab} />
 
-      <AddAccountModal
-        isOpen={isAddAccountOpen}
-        onClose={() => setIsAddAccountOpen(false)}
-        onAccountAdded={async () => {
-          await telemetry.loadAccounts();
-          await telemetry.handleFullRefresh();
-        }}
-      />
-
-      <DataCatalogModal
-        isOpen={isCatalogOpen}
-        onClose={() => setIsCatalogOpen(false)}
-        plantLabel={activePlantLabel}
-        channels={auditRawChannelsFromTelemetry(
-          telemetry.todayRawSeries || [],
-          telemetry.liveFlow || null,
-          telemetry.canonicalSnapshot,
+      <Suspense fallback={null}>
+        {isAddAccountOpen && (
+          <AddAccountModal
+            isOpen={isAddAccountOpen}
+            onClose={() => setIsAddAccountOpen(false)}
+            onAccountAdded={async () => {
+              await telemetry.loadAccounts();
+              await telemetry.handleFullRefresh();
+            }}
+          />
         )}
-      />
 
-      {isLocationModalOpen && (
-        <LocationEditModal
-          isOpen={isLocationModalOpen}
-          onClose={() => setIsLocationModalOpen(false)}
-          onLocationUpdated={handleLocationUpdated}
-          currentLocation={settings.currentLocation}
-        />
-      )}
+        {isCatalogOpen && (
+          <DataCatalogModal
+            isOpen={isCatalogOpen}
+            onClose={() => setIsCatalogOpen(false)}
+            plantLabel={activePlantLabel}
+            channels={auditRawChannelsFromTelemetry(
+              telemetry.todayRawSeries || [],
+              telemetry.liveFlow || null,
+              telemetry.canonicalSnapshot,
+            )}
+          />
+        )}
 
-      <DailyReportCardModal
-        isOpen={isReportCardOpen}
-        onClose={() => setIsReportCardOpen(false)}
-        dayYieldKwh={telemetry.canonicalSnapshot.reportCard.todayKwh}
-        tariffPerKwh={telemetry.canonicalSnapshot.config.tariffPerKwh}
-        peakKw={telemetry.canonicalSnapshot.reportCard.peakKw}
-        peakTime={telemetry.canonicalSnapshot.reportCard.peakTime}
-        activeHours={telemetry.canonicalSnapshot.tomorrow.sunshineHours.toFixed(1)}
-        systemCapacity={telemetry.canonicalSnapshot.config.capacityKwp}
-        tomorrowKwh={telemetry.canonicalSnapshot.reportCard.tomorrowKwh}
-        plantName={telemetry.canonicalSnapshot.config.locationName}
-        grade={telemetry.canonicalSnapshot.reportCard.grade}
-        gradeLabel={telemetry.canonicalSnapshot.reportCard.gradeLabel}
-        specificYield={telemetry.canonicalSnapshot.reportCard.specificYield}
-        dateStr={telemetry.canonicalSnapshot.clock.indianMediumLabel}
-      />
+        {isLocationModalOpen && (
+          <LocationEditModal
+            isOpen={isLocationModalOpen}
+            onClose={() => setIsLocationModalOpen(false)}
+            onLocationUpdated={handleLocationUpdated}
+            currentLocation={settings.currentLocation}
+          />
+        )}
+
+        {isReportCardOpen && (
+          <DailyReportCardModal
+            isOpen={isReportCardOpen}
+            onClose={() => setIsReportCardOpen(false)}
+            dayYieldKwh={telemetry.canonicalSnapshot.reportCard.todayKwh}
+            tariffPerKwh={telemetry.canonicalSnapshot.config.tariffPerKwh}
+            peakKw={telemetry.canonicalSnapshot.reportCard.peakKw}
+            peakTime={telemetry.canonicalSnapshot.reportCard.peakTime}
+            activeHours={telemetry.canonicalSnapshot.tomorrow.sunshineHours.toFixed(1)}
+            systemCapacity={telemetry.canonicalSnapshot.config.capacityKwp}
+            tomorrowKwh={telemetry.canonicalSnapshot.reportCard.tomorrowKwh}
+            plantName={telemetry.canonicalSnapshot.config.locationName}
+            grade={telemetry.canonicalSnapshot.reportCard.grade}
+            gradeLabel={telemetry.canonicalSnapshot.reportCard.gradeLabel}
+            specificYield={telemetry.canonicalSnapshot.reportCard.specificYield}
+            dateStr={telemetry.canonicalSnapshot.clock.indianMediumLabel}
+          />
+        )}
+      </Suspense>
       </div>
     </ConfigProvider>
   );

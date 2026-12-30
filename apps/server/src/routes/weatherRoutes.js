@@ -34,7 +34,10 @@ async function handleWeatherRoutes(req, res, reqUrl) {
     const force = reqUrl.searchParams.get("force") === "true";
     try {
       const payload = await computeAndServeSolarIntelligence(stationId, { force });
-      sendJson(res, 200, payload);
+      sendJson(res, 200, payload, {
+        etag: true,
+        cacheControl: force ? "no-store" : "private, max-age=300",
+      });
     } catch (err) {
       sendJson(res, 500, { errno: -1, error: err.message });
     }
@@ -57,7 +60,10 @@ async function handleWeatherRoutes(req, res, reqUrl) {
       lonOverride: lonParam ? parseFloat(lonParam) : null,
       resolvedOverride: resolved,
     });
-    sendJson(res, 200, weatherPayload);
+    sendJson(res, 200, weatherPayload, {
+      etag: true,
+      cacheControl: force ? "no-store" : "private, max-age=300",
+    });
     return true;
   }
 
@@ -89,7 +95,12 @@ async function handleWeatherRoutes(req, res, reqUrl) {
       azimuth,
       physicsOverrides
     );
-    sendJson(res, 200, { errno: 0, baseline: baseline || null });
+    sendJson(
+      res,
+      200,
+      { errno: 0, baseline: baseline || null },
+      { etag: true, cacheControl: force ? "no-store" : "private, max-age=3600" }
+    );
     return true;
   }
 
@@ -225,33 +236,42 @@ async function handleWeatherRoutes(req, res, reqUrl) {
         genSeries && Array.isArray(genSeries.data) && genSeries.data.length > 0
       );
 
-      sendJson(res, 200, {
-        errno: 0,
-        stationId,
-        commissioningYmd: minDateYmd,
-        minDateYmd,
-        maxDateYmd,
-        dateYmd: targetYmd,
-        isToday,
-        isPastDate: targetYmd < istClock.ymd,
-        capacityKwp,
-        dcCapacityKwp: phys.dcCapacityKwp,
-        acInverterCapacityKw: phys.acInverterCapacityKw,
-        location: settings.plantLocation,
-        weather: weatherDay,
-        waaree: {
-          eepromKwh,
-          hasEeprom: eepromKwh > 0.05,
-          rawSeries: Array.isArray(rawSeries) ? rawSeries : [],
-          hasRawCurve,
+      const isPastDate = targetYmd < istClock.ymd;
+      sendJson(
+        res,
+        200,
+        {
+          errno: 0,
+          stationId,
+          commissioningYmd: minDateYmd,
+          minDateYmd,
+          maxDateYmd,
+          dateYmd: targetYmd,
+          isToday,
+          isPastDate,
+          capacityKwp,
+          dcCapacityKwp: phys.dcCapacityKwp,
+          acInverterCapacityKw: phys.acInverterCapacityKw,
+          location: settings.plantLocation,
+          weather: weatherDay,
+          waaree: {
+            eepromKwh,
+            hasEeprom: eepromKwh > 0.05,
+            rawSeries: Array.isArray(rawSeries) ? rawSeries : [],
+            hasRawCurve,
+          },
+          calendar: {
+            ym: calYm,
+            days: calendarDays,
+          },
+          inBackoff: isBackoffActive(),
+          fetchedAtIso: !force && isPastDate ? (weatherDay?.fetchedAtIso || `${targetYmd}T23:59:59.000Z`) : new Date().toISOString(),
         },
-        calendar: {
-          ym: calYm,
-          days: calendarDays,
-        },
-        inBackoff: isBackoffActive(),
-        fetchedAtIso: new Date().toISOString(),
-      });
+        {
+          etag: true,
+          cacheControl: !force && isPastDate ? "private, max-age=3600" : "no-store",
+        }
+      );
     } catch (err) {
       sendJson(res, 500, { errno: -1, error: err.message });
     }

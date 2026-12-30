@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const solarTruth = require("@solar-track/core/physics");
 const {
   DAY_RAW_CACHE_FILE,
@@ -894,8 +895,54 @@ async function runSimultaneousSync(
       },
     };
 
+    const heavyDigest = crypto
+      .createHash("sha1")
+      .update(
+        JSON.stringify({
+          weatherAt: weatherPayload?.fetchedAtIso || null,
+          monthlyLen: waareeBlock?.monthlyDays?.length || 0,
+          monthlyLast: waareeBlock?.monthlyDays?.slice(-1)[0] || null,
+          yearLen: waareeBlock?.yearMonths?.length || 0,
+          todayRawLen: waareeBlock?.todayRaw?.reduce((s, r) => s + (r?.data?.length || 0), 0) || 0,
+          yestRawLen: waareeBlock?.yesterdayRaw?.reduce((s, r) => s + (r?.data?.length || 0), 0) || 0,
+          lastSyncedYmd: waareeBlock?.lastSyncedDay?.ymd || null,
+          realElectrical: realElectrical || null,
+          alarms: alarmsData || null,
+          intelAt: embeddedIntelReport?.generatedAtIso || embeddedIntelReport?.computedAtIso || null,
+          upstreamAuthError,
+          upstreamNetworkError,
+        })
+      )
+      .digest("base64url")
+      .slice(0, 16);
+
+    const snapshotDigest = crypto
+      .createHash("sha1")
+      .update(
+        JSON.stringify({
+          fp: nextFp,
+          heavyDigest,
+          alignment,
+        })
+      )
+      .digest("base64url")
+      .slice(0, 16);
+
+    const prevDigest = prevState?.snapshotDigest || null;
+    const prevHeavyDigest = prevState?.heavyDigest || null;
+    const snapshotChanged =
+      !prevDigest ||
+      prevDigest !== snapshotDigest ||
+      Boolean(force || dayRolloverDetected || preSunriseNeeded || newPacketEvent);
+    const heavyChanged =
+      !prevHeavyDigest ||
+      prevHeavyDigest !== heavyDigest ||
+      Boolean(force || dayRolloverDetected || preSunriseNeeded || !prevState);
+
     stationSyncState.set(stationId, {
       lastSnapshot: snapshot,
+      snapshotDigest,
+      heavyDigest,
       fingerprint: nextFp,
       lastRawFetchAt,
       lastMonthFetchAt,
@@ -909,7 +956,29 @@ async function runSimultaneousSync(
     });
     persistSnapshotsToDisk(Boolean(force || !prevState || isSealTrigger || dayRolloverDetected));
 
-    broadcastSseEvent(stationId, "sync_snapshot", snapshot);
+    if (snapshotChanged || trigger !== "scheduled") {
+      if (heavyChanged || trigger !== "scheduled") {
+        broadcastSseEvent(stationId, "sync_snapshot", snapshot);
+      } else {
+        // Slim delta (~350B instead of full ~150KB snapshot) when only live power/yield ticked
+        broadcastSseEvent(stationId, "sync_delta", {
+          stationId,
+          trigger,
+          syncedAtIso: snapshot.syncedAtIso,
+          syncedAtIstLabel: snapshot.syncedAtIstLabel,
+          istClock,
+          alignment,
+          waaree: {
+            summary: waareeBlock.summary,
+            flow: waareeBlock.flow,
+            inBackoff: waareeBlock.inBackoff,
+            backoffRemainingSec: waareeBlock.backoffRemainingSec,
+          },
+          events: snapshot.events,
+          syncHealth: snapshot.syncHealth,
+        });
+      }
+    }
     if (dayRolloverDetected || preSunriseNeeded) {
       broadcastSseEvent(stationId, "day_rollover", {
         istClock,

@@ -293,3 +293,66 @@ test("GET /api/healthz responds fast with healthy metadata and Website 1-Click q
   });
   assert.equal(revokedRes.status, 401);
 });
+
+test("Bandwidth optimizations: gzip, weak ETag/304, HEAD /api/healthz, robots.txt, and asset caching", async () => {
+  // 1. HEAD /api/healthz returns 200 with 0-byte body
+  const headHealth = await fetch(`${baseUrl}/api/healthz`, { method: "HEAD" });
+  assert.equal(headHealth.status, 200);
+  assert.equal(headHealth.headers.get("content-length"), "0");
+
+  // 2. robots.txt blocks bots/crawlers with cacheable response
+  const robotsRes = await fetch(`${baseUrl}/robots.txt`);
+  assert.equal(robotsRes.status, 200);
+  assert.ok((await robotsRes.text()).includes("Disallow: /"));
+  assert.ok(String(robotsRes.headers.get("cache-control") || "").includes("max-age=86400"));
+
+  // 3. Large read-only JSON endpoint returns gzip + ETag + private max-age and honors If-None-Match -> 304
+  const http = await import("node:http");
+  const rawGet = (urlPath, extraHeaders = {}) =>
+    new Promise((resolve, reject) => {
+      const req = http.get(`${baseUrl}${urlPath}`, { headers: extraHeaders }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () =>
+          resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) })
+        );
+      });
+      req.on("error", reject);
+    });
+
+  const dayPath = "/api/day-comparison?stationID=1e2b2018-5a70-43e9-96a3-f4da846ea954&date=2026-11-08";
+  const first = await rawGet(dayPath, { "Accept-Encoding": "gzip" });
+  assert.equal(first.status, 200);
+  assert.equal(first.headers["content-encoding"], "gzip");
+  assert.ok(String(first.headers.vary || "").toLowerCase().includes("accept-encoding"));
+  assert.ok(String(first.headers["cache-control"] || "").includes("max-age=3600"));
+  assert.ok(first.headers.etag, "Expected weak ETag on day-comparison");
+
+  const revalidated = await rawGet(dayPath, {
+    "Accept-Encoding": "gzip",
+    "If-None-Match": first.headers.etag,
+  });
+  assert.equal(revalidated.status, 304);
+  assert.equal(revalidated.body.length, 0);
+
+  // 4. Hashed /assets/*.js is served gzipped with immutable 1-year caching and 304 revalidation
+  const assetsDir = path.join(ROOT_DIR, "apps", "server", "public", "assets");
+  const jsAsset = fs.existsSync(assetsDir)
+    ? fs.readdirSync(assetsDir).find((f) => f.endsWith(".js") && fs.statSync(path.join(assetsDir, f)).size > 10000)
+    : null;
+  if (jsAsset) {
+    const assetRes = await rawGet(`/assets/${jsAsset}`, { "Accept-Encoding": "gzip" });
+    assert.equal(assetRes.status, 200);
+    assert.equal(assetRes.headers["content-encoding"], "gzip");
+    assert.ok(String(assetRes.headers["cache-control"] || "").includes("immutable"));
+    assert.ok(String(assetRes.headers["cache-control"] || "").includes("max-age=31536000"));
+    assert.ok(assetRes.headers.etag);
+
+    const asset304 = await rawGet(`/assets/${jsAsset}`, {
+      "Accept-Encoding": "gzip",
+      "If-None-Match": assetRes.headers.etag,
+    });
+    assert.equal(asset304.status, 304);
+    assert.equal(asset304.body.length, 0);
+  }
+});
