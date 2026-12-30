@@ -29,7 +29,7 @@ async function runAlertTick(env) {
   }
 
   const res = await fetchWithTimeout(
-    `${origin}/api/internal/alerts/tick`,
+    `${origin}/api/internal/alerts/tick?wait=1`,
     {
       method: "POST",
       headers: {
@@ -38,7 +38,7 @@ async function runAlertTick(env) {
       },
       body: JSON.stringify({ source: "cloudflare-cron" }),
     },
-    15000
+    30000
   );
 
   if (!res.ok) {

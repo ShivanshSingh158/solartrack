@@ -96,7 +96,7 @@ async function handleInternalRoutes(req, res, reqUrl) {
     return true;
   }
 
-  const waitForCompletion = reqUrl.searchParams.get("wait") === "1";
+  const waitForCompletion = reqUrl.searchParams.get("wait") === "1" || process.env.VERCEL === "1";
   const ist = getISTDateParts();
 
   if (waitForCompletion) {
