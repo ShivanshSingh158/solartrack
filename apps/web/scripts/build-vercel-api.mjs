@@ -59,10 +59,10 @@ for (const rel of seedFiles) {
   }
 }
 
-// 3. Bundle apps/web/api/_entry.cjs + apps/server + @solar-track/core -> api/index.js (CJS via api/package.json)
+// 3. Bundle apps/web/api/_entry.cjs + apps/server + @solar-track/core -> api/_bundle.js (loaded by committed api/index.js)
 await esbuild.build({
   entryPoints: [path.join(API_DIR, "_entry.cjs")],
-  outfile: path.join(API_DIR, "index.js"),
+  outfile: path.join(API_DIR, "_bundle.js"),
   bundle: true,
   platform: "node",
   format: "cjs",
@@ -73,5 +73,5 @@ await esbuild.build({
   logLevel: "info",
 });
 
-const stats = fs.statSync(path.join(API_DIR, "index.js"));
-console.log(`[build-vercel-api] Built api/index.js (${(stats.size / 1024).toFixed(1)} kB)`);
+const stats = fs.statSync(path.join(API_DIR, "_bundle.js"));
+console.log(`[build-vercel-api] Built api/_bundle.js (${(stats.size / 1024).toFixed(1)} kB)`);

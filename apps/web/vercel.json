@@ -7,7 +7,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 60,
-      "includeFiles": "api/{signer,seed-data}/**"
+      "includeFiles": "api/{_bundle.js,signer/**,seed-data/**}"
     }
   },
   "headers": [
