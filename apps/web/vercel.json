@@ -1,8 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
+  "installCommand": "rm -rf node_modules package-lock.json && npm install --workspaces=false --no-audit --no-fund --include=optional",
   "buildCommand": "npx vite build",
-  "outputDirectory": "../server/public",
+  "outputDirectory": "dist",
   "headers": [
     {
       "source": "/assets/(.*)",
