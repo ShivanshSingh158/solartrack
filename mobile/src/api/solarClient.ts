@@ -904,8 +904,12 @@ class SolarApiClient {
       ]);
       if (storedUrl) {
         const normalized = normalizeV2BaseUrl(storedUrl);
-        // Never trap physical devices on emulator-only 10.0.2.2
-        if (normalized.includes("10.0.2.2") || normalized.includes("localhost")) {
+        // Auto-migrate retired suspended Render cloud host to live Vercel backend
+        if (normalized.includes("solartrack-j9wx.onrender.com")) {
+          this.baseUrl = DEFAULT_REMOTE_URL;
+          AsyncStorage.setItem(STORAGE_KEYS.BASE_URL, this.baseUrl).catch(() => {});
+        } else if (normalized.includes("10.0.2.2") || normalized.includes("localhost")) {
+          // Never trap physical devices on emulator-only 10.0.2.2
           if (typeof __DEV__ !== "undefined" && __DEV__) {
             const alive = await this.quickHealthProbe(getOriginFromApiUrl(normalized));
             this.baseUrl = alive ? normalized : DEFAULT_REMOTE_URL;
