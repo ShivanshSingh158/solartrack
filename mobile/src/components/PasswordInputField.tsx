@@ -13,6 +13,9 @@ export interface PasswordInputFieldProps {
   showPassword: boolean;
   onToggleShowPassword: () => void;
   onSubmitEditing?: () => void;
+  onFocus?: () => void;
+  onBlur?: () => void;
+  inputRef?: React.RefObject<React.ComponentRef<typeof TextInput> | null>;
   returnKeyType?: "done" | "go" | "next" | "send";
   containerStyle?: ViewStyle;
 }
@@ -31,11 +34,15 @@ export const PasswordInputField: React.FC<PasswordInputFieldProps> = ({
   showPassword,
   onToggleShowPassword,
   onSubmitEditing,
+  onFocus,
+  onBlur,
+  inputRef,
   returnKeyType = "done",
   containerStyle,
 }) => (
   <View style={[styles.wrap, containerStyle]}>
     <TextInput
+      ref={inputRef}
       style={[
         styles.input,
         {
@@ -45,10 +52,12 @@ export const PasswordInputField: React.FC<PasswordInputFieldProps> = ({
       ]}
       placeholder={placeholder}
       placeholderTextColor={placeholderTextColor}
-      cursorColor="#059669"
-      selectionColor="rgba(5, 150, 105, 0.22)"
+      cursorColor="#2563EB"
+      selectionColor="rgba(37, 99, 235, 0.22)"
       value={value}
       onChangeText={onChangeText}
+      onFocus={onFocus}
+      onBlur={onBlur}
       secureTextEntry={!showPassword}
       autoComplete="off"
       importantForAutofill="no"

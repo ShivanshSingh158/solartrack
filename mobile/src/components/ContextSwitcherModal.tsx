@@ -6,7 +6,7 @@ import { LinkedPlantInfo } from "../api/solarClient";
 import { useAppLanguage } from "../context/LanguageContext";
 import { AtmospherePalette, TABULAR_NUMS } from "../theme/solarTheme";
 import { AnimatedBottomSheet } from "./AnimatedBottomSheet";
-import { SpringPressable } from "./AppleMotion";
+import { IosRowPressable, SpringPressable } from "./AppleMotion";
 
 interface ContextSwitcherModalProps {
   visible: boolean;
@@ -21,7 +21,7 @@ interface ContextSwitcherModalProps {
 
 export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.memo(
   ({ visible, plants, activeContext, isDark = false, palette, onSelect, onAddAccount, onClose }) => {
-    const { copy } = useAppLanguage();
+    const { lang, copy } = useAppLanguage();
     const mc = copy.modals;
     const totalCap = plants.reduce((s, p) => s + (p.capacityKwp || 3.0), 0);
     const pendingAddRef = useRef(false);
@@ -33,12 +33,11 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
       }
     }, [onAddAccount]);
 
-    const ink = palette?.textPrimary || (isDark ? "#F8FAFC" : "#111827");
-    const mutedInk = palette?.textMuted || (isDark ? "#94A3B8" : "#6B7280");
-    const boxBg = palette?.cardBg || (isDark ? "#111B2E" : "rgba(255, 255, 255, 0.88)");
-    const boxBorder = palette?.cardBorder || (isDark ? "rgba(255,255,255,0.12)" : "rgba(17, 24, 39, 0.06)");
-    const divBg = palette?.hairline || (isDark ? "rgba(255,255,255,0.09)" : "rgba(17, 24, 39, 0.08)");
-    const accent = palette?.accentColor || (isDark ? "#0EA5E9" : "#111827");
+    const ink = palette?.textPrimary || (isDark ? "#F8FAFC" : "#0F172A");
+    const mutedInk = palette?.textMuted || (isDark ? "#94A3B8" : "#64748B");
+    const boxBg = palette?.cardBg || (isDark ? "#111B2E" : "#FFFFFF");
+    const divBg = palette?.hairline || (isDark ? "rgba(255,255,255,0.09)" : "rgba(15, 23, 42, 0.08)");
+    const accent = palette?.accentColor || (isDark ? "#0EA5E9" : "#2563EB");
 
     return (
       <AnimatedBottomSheet visible={visible} isDark={isDark} onClose={onClose} onDismissed={handleDismissed}>
@@ -54,10 +53,12 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
           </SpringPressable>
         </View>
 
-        <View style={[styles.groupedRows, { backgroundColor: boxBg, borderColor: boxBorder }]}>
+        <View style={[styles.groupedRows, { backgroundColor: boxBg }]}>
           {plants.length > 1 && (
             <>
-              <SpringPressable
+              <IosRowPressable
+                isDark={isDark}
+                haptic="selection"
                 onPress={() => {
                   onSelect("combined");
                   onClose();
@@ -68,7 +69,12 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
                 ]}
               >
                 <View style={styles.rowText}>
-                  <Text style={[styles.rowTitle, { color: ink }]}>
+                  <Text
+                    style={[
+                      styles.rowTitle,
+                      { color: ink, fontWeight: activeContext === "combined" ? "600" : "500" },
+                    ]}
+                  >
                     {mc.combinedFleet} ({plants.length})
                   </Text>
                   <Text style={[styles.rowSub, { color: mutedInk }, TABULAR_NUMS]}>
@@ -76,7 +82,7 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
                   </Text>
                 </View>
                 {activeContext === "combined" && <Check size={18} color={accent} />}
-              </SpringPressable>
+              </IosRowPressable>
               <View style={[styles.divider, { backgroundColor: divBg }]} />
             </>
           )}
@@ -85,7 +91,9 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
             const selected = activeContext === p.stationId;
             return (
               <React.Fragment key={p.stationId}>
-                <SpringPressable
+                <IosRowPressable
+                  isDark={isDark}
+                  haptic="selection"
                   onPress={() => {
                     onSelect(p.stationId);
                     onClose();
@@ -96,13 +104,20 @@ export const ContextSwitcherModal: React.FC<ContextSwitcherModalProps> = React.m
                   ]}
                 >
                   <View style={styles.rowText}>
-                    <Text style={[styles.rowTitle, { color: ink }]}>{p.plantName}</Text>
+                    <Text
+                      style={[
+                        styles.rowTitle,
+                        { color: ink, fontWeight: selected ? "600" : "500" },
+                      ]}
+                    >
+                      {p.plantName}
+                    </Text>
                     <Text style={[styles.rowSub, { color: mutedInk }, TABULAR_NUMS]}>
-                      {p.capacityKwp.toFixed(2)} kWp · @{p.username || "Waaree ID"}
+                      {p.capacityKwp.toFixed(2)} kWp · @{p.username || (lang === "hi" ? "Waaree आईडी" : "Waaree ID")}
                     </Text>
                   </View>
                   {selected && <Check size={18} color={accent} />}
-                </SpringPressable>
+                </IosRowPressable>
                 {idx < plants.length - 1 && <View style={[styles.divider, { backgroundColor: divBg }]} />}
               </React.Fragment>
             );
@@ -132,25 +147,28 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   title: {
-    fontSize: 19,
-    fontWeight: "700",
-    color: "#111827",
-    letterSpacing: -0.4,
+    fontSize: 18,
+    fontWeight: "600",
+    color: "#0F172A",
+    letterSpacing: -0.35,
   },
   closeBtn: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: "rgba(17, 24, 39, 0.07)",
+    backgroundColor: "rgba(15, 23, 42, 0.06)",
     alignItems: "center",
     justifyContent: "center",
   },
   groupedRows: {
-    backgroundColor: "rgba(255, 255, 255, 0.88)",
-    borderRadius: 20,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 16,
     overflow: "hidden",
-    borderWidth: 1,
-    borderColor: "rgba(17, 24, 39, 0.06)",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.03,
+    shadowRadius: 8,
+    elevation: 1,
   },
   row: {
     flexDirection: "row",
@@ -160,7 +178,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
   },
   rowSelected: {
-    backgroundColor: "rgba(17, 24, 39, 0.04)",
+    backgroundColor: "#EFF6FF",
   },
   rowText: {
     flex: 1,
@@ -168,8 +186,8 @@ const styles = StyleSheet.create({
   },
   rowTitle: {
     fontSize: 15,
-    fontWeight: "600",
-    color: "#111827",
+    fontWeight: "500",
+    color: "#0F172A",
     letterSpacing: -0.2,
   },
   rowSub: {

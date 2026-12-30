@@ -494,18 +494,37 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                   </div>
                 </div>
 
-                {/* Expandable 2nd Waaree ID right inside 1-Click screen */}
-                <div className="rounded-2xl border border-slate-200/80 bg-white/70 overflow-hidden transition-all">
+                {/* 1-Click Primary Sign-In Focus (uxpeak: single hero CTA first, secondary link below) */}
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full min-h-[48px] py-3.5 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white font-bold text-sm tracking-tight transition duration-150 shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2 group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                >
+                  {isLoading ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                      <span>{loadingStage || 'Signing in...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{hasSecondFilled ? 'Sign In & Link 2nd ID' : 'Continue to Dashboard'}</span>
+                      <ArrowRight className="w-4 h-4 text-emerald-400 group-hover:translate-x-1 transition" />
+                    </>
+                  )}
+                </button>
+
+                {/* Quiet secondary disclosure for linking a 2nd ID during 1-Click */}
+                <div>
                   <button
                     type="button"
                     aria-expanded={showSecondAccount}
                     aria-controls={secondPanelId}
                     onClick={() => setShowSecondAccount((prev) => !prev)}
-                    className="w-full px-4 py-3 flex items-center justify-between text-xs font-semibold text-slate-700 hover:bg-slate-50/80 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-600"
+                    className="w-full px-3 py-2 rounded-xl flex items-center justify-between text-xs font-semibold text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition cursor-pointer focus-visible:outline-2 focus-visible:outline-emerald-600"
                   >
                     <span className="inline-flex items-center gap-2">
                       <Plus className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Add a 2nd Waaree account on sign-in</span>
+                      <span>Also link a 2nd Waaree ID</span>
                     </span>
                     <ChevronDown
                       className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
@@ -517,7 +536,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                   {showSecondAccount && (
                     <fieldset
                       id={secondPanelId}
-                      className="px-4 pb-4 pt-2 border-t border-slate-100 space-y-3 bg-slate-50/50"
+                      className="mt-2 rounded-2xl border border-slate-200/80 px-4 pb-4 pt-3 space-y-3 bg-slate-50/70"
                     >
                       <legend className="sr-only">Second Waaree Account Details</legend>
                       <div>
@@ -575,24 +594,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                     </fieldset>
                   )}
                 </div>
-
-                <button
-                  type="submit"
-                  disabled={isLoading}
-                  className="w-full min-h-[48px] py-3.5 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white font-bold text-sm tracking-tight transition duration-150 shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2 group focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-                >
-                  {isLoading ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      <span>{loadingStage || 'Signing in...'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>{hasSecondFilled ? '1-Click Sign In & Link 2nd ID' : '1-Click Sign In'}</span>
-                      <ArrowRight className="w-4 h-4 text-emerald-400 group-hover:translate-x-1 transition" />
-                    </>
-                  )}
-                </button>
 
                 <div className="pt-1 flex items-center justify-between text-xs text-slate-500">
                   <button

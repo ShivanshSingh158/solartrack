@@ -269,6 +269,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </button>
               {allPlants.slice(0, 4).map((plant, idx) => {
                 const isSelected = !isCombined && activeContext === plant.stationID;
+                const dotColor = idx === 0 ? 'bg-emerald-500' : 'bg-sky-500';
                 const shortName =
                   plant.plantName && plant.plantName.length > 14
                     ? `${plant.plantName.slice(0, 13)}…`
@@ -280,14 +281,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     role="tab"
                     aria-selected={isSelected}
                     onClick={() => onSelectContext(plant.stationID)}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
                       isSelected
-                        ? 'bg-white text-emerald-800 shadow-2xs font-bold'
+                        ? 'bg-white text-slate-900 shadow-2xs font-bold'
                         : 'text-slate-500 hover:text-slate-800'
                     }`}
                     title={plant.plantName}
                   >
-                    {shortName}
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} aria-hidden="true" />
+                    <span>{shortName}</span>
                   </button>
                 );
               })}

@@ -107,8 +107,12 @@ export interface ActiveIncident {
   stationId: string;
   plantName: string;
   severity: "info" | "warning" | "critical";
-  title: string;
-  body: string;
+  title?: string;
+  body?: string;
+  titleEn?: string;
+  titleHi?: string;
+  bodyEn?: string;
+  bodyHi?: string;
   openedAtMs?: number;
   openedAtIso?: string;
 }
@@ -904,7 +908,7 @@ class SolarApiClient {
       ]);
       if (storedUrl) {
         const normalized = normalizeV2BaseUrl(storedUrl);
-        // Auto-migrate retired suspended Render cloud host to live Vercel backend
+        // Auto-migrate retired suspended Render host to live Vercel backend
         if (normalized.includes("solartrack-j9wx.onrender.com")) {
           this.baseUrl = DEFAULT_REMOTE_URL;
           AsyncStorage.setItem(STORAGE_KEYS.BASE_URL, this.baseUrl).catch(() => {});

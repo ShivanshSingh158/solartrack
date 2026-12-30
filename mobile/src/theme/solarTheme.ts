@@ -323,16 +323,18 @@ const APPLE_SOLAR_DARK_BASE = {
 export const APPLE_OFFWHITE_LOGIN_PALETTE: AtmospherePalette = {
   mode: "sunny",
   ...APPLE_SOLAR_LIGHT_BASE,
-  accentGradient: ["#111827", "#064E3B"] as const,
-  canvasGradient: ["#FAF9F4", "#FFFFFF", "#F4F7EF"],
-  orbTopColor: "rgba(245, 158, 11, 0.14)",
-  orbBottomColor: "rgba(16, 185, 129, 0.08)",
-  orbTopHex: "#F59E0B",
-  orbTopOpacity: 0.14,
-  orbBottomHex: "#10B981",
+  accentColor: "#2563EB",
+  accentSoftBg: "#EFF6FF",
+  accentGradient: ["#1E40AF", "#2563EB"] as const,
+  canvasGradient: ["#F4F6FA", "#FFFFFF", "#EFF6FF"],
+  orbTopColor: "rgba(37, 99, 235, 0.12)",
+  orbBottomColor: "rgba(14, 165, 233, 0.08)",
+  orbTopHex: "#2563EB",
+  orbTopOpacity: 0.12,
+  orbBottomHex: "#0EA5E9",
   orbBottomOpacity: 0.08,
-  heroGradient: ["#FFFFFF", "#F8F8F6", "#F2F3EF"],
-  heroGlowColor: "rgba(245, 158, 11, 0.16)",
+  heroGradient: ["#FFFFFF", "#F8FAFC", "#F4F6FA"],
+  heroGlowColor: "rgba(37, 99, 235, 0.14)",
 };
 
 export const APPLE_MINT_LOGIN_PALETTE = APPLE_OFFWHITE_LOGIN_PALETTE;
@@ -528,6 +530,445 @@ export function getAtmospherePalette(mode: AtmosphereMode = "sunny"): Atmosphere
   return PALETTES[norm] || PALETTES.sunny;
 }
 
+export interface HomeStageThemeSpec {
+  mode: EffectiveAtmosphereMode;
+  isDarkBody: boolean;
+  isLightSky: boolean;
+  stageGradient: readonly [string, string, string];
+  mistSolid: string;
+  mistMid: string;
+  mistFade: string;
+  pillScrolledBg: string;
+  glowHex: string;
+  glowOpacity: number;
+  heroKwColor: string;
+  heroUnitColor: string;
+  heroPrimaryInk: string;
+  heroMutedInk: string;
+  arcTrackStroke: string;
+  innerRingStroke: string;
+  tickColor: string;
+  arcSweepGrad: readonly [string, string, string];
+  needleColor: string;
+  tipColor: string;
+  statusChipBg: string;
+  statusChipBorder: string;
+  pillIconColor: string;
+  skyPillBg: string;
+  skyPillBorder: string;
+  skyPillInk: string;
+  skyPillMutedInk: string;
+  segTrackBg: string;
+  segTrackBorder: string;
+  segActiveBg: string;
+  segActiveInk: string;
+  segInactiveInk: string;
+  noticeWarnBg: string;
+  noticeWarnBorder: string;
+  noticeWarnInk: string;
+  noticeWarnDot: string;
+  noticeWarnChevron: string;
+  noticeWarnBadgeBg: string;
+  noticeCritBg: string;
+  noticeCritBorder: string;
+  noticeCritInk: string;
+  noticeCritIcon: string;
+  bodyBg: string;
+  bodyFade: string;
+  cardBg: string;
+  subCardBg: string;
+  cardBorder: string;
+  hairline: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  positiveInk: string;
+  ctaGradient: readonly [string, string];
+  ctaShadowHex: string;
+  chipBg: string;
+  chipBorder: string;
+  chipInk: string;
+}
+
+const HOME_LIGHT_SURFACE = {
+  isDarkBody: false,
+  bodyBg: "#F4F6FA",
+  bodyFade: "rgba(244, 246, 250, 0)",
+  cardBg: "#FFFFFF",
+  subCardBg: "#F8FAFC",
+  cardBorder: "rgba(15, 23, 42, 0.06)",
+  hairline: "rgba(15, 23, 42, 0.07)",
+  textPrimary: "#0F172A",
+  textSecondary: "#334155",
+  textMuted: "#64748B",
+  positiveInk: "#059669",
+  ctaGradient: ["#1E40AF", "#2563EB"] as const,
+  ctaShadowHex: "#2563EB",
+  chipBg: "#EFF6FF",
+  chipBorder: "#BFDBFE",
+  chipInk: "#1D4ED8",
+} as const;
+
+const HOME_STAGE_LIGHT_CHROME = {
+  isLightSky: true,
+  glowOpacity: 0.22,
+  segTrackBg: "rgba(15, 23, 42, 0.07)",
+  segTrackBorder: "rgba(15, 23, 42, 0.06)",
+  segActiveBg: "#FFFFFF",
+  segActiveInk: "#0F172A",
+  skyPillBg: "rgba(255, 255, 255, 0.86)",
+  skyPillInk: "#0F172A",
+  skyPillMutedInk: "#334155",
+  noticeWarnBg: "rgba(255, 251, 235, 0.90)",
+  noticeWarnBorder: "rgba(217, 119, 6, 0.28)",
+  noticeWarnInk: "#92400E",
+  noticeWarnDot: "#D97706",
+  noticeWarnChevron: "#B45309",
+  noticeWarnBadgeBg: "rgba(217, 119, 6, 0.14)",
+  noticeCritBg: "rgba(254, 242, 242, 0.92)",
+  noticeCritBorder: "rgba(220, 38, 38, 0.26)",
+  noticeCritInk: "#991B1B",
+  noticeCritIcon: "#DC2626",
+} as const;
+
+const HOME_STAGE_DARK_CHROME = {
+  isLightSky: false,
+  glowOpacity: 0.24,
+  segTrackBg: "rgba(255, 255, 255, 0.16)",
+  segTrackBorder: "rgba(255, 255, 255, 0.24)",
+  segActiveBg: "#FFFFFF",
+  segActiveInk: "#0F172A",
+  segInactiveInk: "rgba(255, 255, 255, 0.88)",
+  skyPillBg: "rgba(255, 255, 255, 0.14)",
+  skyPillBorder: "rgba(255, 255, 255, 0.22)",
+  skyPillInk: "#FFFFFF",
+  skyPillMutedInk: "rgba(255, 255, 255, 0.88)",
+  noticeWarnBg: "rgba(245, 158, 11, 0.20)",
+  noticeWarnBorder: "rgba(253, 224, 71, 0.35)",
+  noticeWarnInk: "#FEF3C7",
+  noticeWarnDot: "#FDE047",
+  noticeWarnChevron: "#FEF3C7",
+  noticeWarnBadgeBg: "rgba(255, 255, 255, 0.20)",
+  noticeCritBg: "rgba(239, 68, 68, 0.24)",
+  noticeCritBorder: "rgba(252, 165, 165, 0.40)",
+  noticeCritInk: "#FEE2E2",
+  noticeCritIcon: "#FECACA",
+} as const;
+
+/**
+ * Fixed Home-matching light sheet + Cobalt primary accent palette used across all
+ * non-Home tabs (History, Check, Savings, Settings) and shared modals/shell so only
+ * Home's top weather stage changes with live weather & night mode.
+ */
+export const FIXED_LIGHT_TAB_PALETTE: AtmospherePalette = {
+  mode: "sunny",
+  isDark: false,
+  canvasGradient: ["#F4F6FA", "#F4F6FA", "#F4F6FA"],
+  orbTopColor: "rgba(37, 99, 235, 0.04)",
+  orbBottomColor: "rgba(37, 99, 235, 0.02)",
+  orbTopHex: "#2563EB",
+  orbTopOpacity: 0,
+  orbBottomHex: "#2563EB",
+  orbBottomOpacity: 0,
+  heroGradient: ["#1E40AF", "#2563EB", "#38BDF8"],
+  heroGlowColor: "#2563EB",
+  cardBg: "#FFFFFF",
+  cardBorder: "rgba(15, 23, 42, 0.06)",
+  subSurfaceBg: "#F8FAFC",
+  inputBg: "#FFFFFF",
+  chartGridColor: "rgba(15, 23, 42, 0.075)",
+  axisTextColor: "#64748B",
+  glassBg: "#FFFFFF",
+  glassBorderTop: "rgba(255, 255, 255, 0.98)",
+  glassBorderBottom: "rgba(15, 23, 42, 0.08)",
+  surfaceSubtle: "#F1F5F9",
+  hairline: "rgba(15, 23, 42, 0.08)",
+  textPrimary: "#0F172A",
+  textSecondary: "#334155",
+  textMuted: "#64748B",
+  accentColor: "#2563EB",
+  accentSoftBg: "#EFF6FF",
+  accentGradient: ["#1E40AF", "#2563EB"] as const,
+  solarGoldColor: "#D97706",
+  positiveColor: "#059669",
+  warningColor: "#D97706",
+  dangerColor: "#DC2626",
+  pillText: "#FFFFFF",
+  shadowColor: "#0F172A",
+};
+
+/**
+ * Only the Top Hero Sky Stage transitions automatically with live weather & day/night mode
+ * (website-synced sunlit pastel skies during daytime, midnight slate/storm at night & storms);
+ * lower cards and action buttons always stay on a clean, consistent high-contrast light sheet.
+ */
+export const HOME_STAGE_THEMES: Record<EffectiveAtmosphereMode, HomeStageThemeSpec> = {
+  sunny: {
+    mode: "sunny",
+    ...HOME_LIGHT_SURFACE,
+    ...HOME_STAGE_LIGHT_CHROME,
+    stageGradient: ["#FFFDF5", "#FEF3C7", "#FDE68A"],
+    mistSolid: "#FFFDF5",
+    mistMid: "rgba(255, 253, 245, 0.94)",
+    mistFade: "rgba(254, 243, 199, 0)",
+    pillScrolledBg: "rgba(255, 253, 245, 0.92)",
+    glowHex: "#F59E0B",
+    heroKwColor: "#92400E",
+    heroUnitColor: "#78350F",
+    heroPrimaryInk: "#451A03",
+    heroMutedInk: "#78350F",
+    arcTrackStroke: "rgba(120, 53, 15, 0.13)",
+    innerRingStroke: "rgba(120, 53, 15, 0.10)",
+    tickColor: "#78350F",
+    arcSweepGrad: ["#F59E0B", "#D97706", "#B45309"],
+    needleColor: "#451A03",
+    tipColor: "#D97706",
+    statusChipBg: "rgba(255, 255, 255, 0.68)",
+    statusChipBorder: "rgba(146, 64, 14, 0.12)",
+    pillIconColor: "#D97706",
+    skyPillBorder: "rgba(146, 64, 14, 0.12)",
+    segInactiveInk: "#78350F",
+  },
+  partly_cloudy: {
+    mode: "partly_cloudy",
+    ...HOME_LIGHT_SURFACE,
+    ...HOME_STAGE_LIGHT_CHROME,
+    stageGradient: ["#F0FDF4", "#DCFCE7", "#BAE6FD"],
+    mistSolid: "#F0FDF4",
+    mistMid: "rgba(240, 253, 244, 0.94)",
+    mistFade: "rgba(220, 252, 231, 0)",
+    pillScrolledBg: "rgba(240, 253, 244, 0.92)",
+    glowHex: "#38BDF8",
+    heroKwColor: "#065F46",
+    heroUnitColor: "#064E3B",
+    heroPrimaryInk: "#022C22",
+    heroMutedInk: "#064E3B",
+    arcTrackStroke: "rgba(6, 78, 59, 0.13)",
+    innerRingStroke: "rgba(6, 78, 59, 0.10)",
+    tickColor: "#064E3B",
+    arcSweepGrad: ["#10B981", "#059669", "#047857"],
+    needleColor: "#022C22",
+    tipColor: "#059669",
+    statusChipBg: "rgba(255, 255, 255, 0.70)",
+    statusChipBorder: "rgba(6, 95, 70, 0.12)",
+    pillIconColor: "#059669",
+    skyPillBorder: "rgba(6, 95, 70, 0.12)",
+    segInactiveInk: "#064E3B",
+  },
+  cloudy: {
+    mode: "cloudy",
+    ...HOME_LIGHT_SURFACE,
+    ...HOME_STAGE_LIGHT_CHROME,
+    stageGradient: ["#F8FAFC", "#EEF2F6", "#CBD5E1"],
+    mistSolid: "#F8FAFC",
+    mistMid: "rgba(248, 250, 252, 0.94)",
+    mistFade: "rgba(238, 242, 246, 0)",
+    pillScrolledBg: "rgba(248, 250, 252, 0.92)",
+    glowHex: "#94A3B8",
+    heroKwColor: "#1E293B",
+    heroUnitColor: "#475569",
+    heroPrimaryInk: "#0F172A",
+    heroMutedInk: "#475569",
+    arcTrackStroke: "rgba(15, 23, 42, 0.12)",
+    innerRingStroke: "rgba(15, 23, 42, 0.09)",
+    tickColor: "#475569",
+    arcSweepGrad: ["#64748B", "#475569", "#334155"],
+    needleColor: "#0F172A",
+    tipColor: "#475569",
+    statusChipBg: "rgba(255, 255, 255, 0.72)",
+    statusChipBorder: "rgba(15, 23, 42, 0.10)",
+    pillIconColor: "#475569",
+    skyPillBg: "rgba(255, 255, 255, 0.88)",
+    skyPillBorder: "rgba(15, 23, 42, 0.10)",
+    segInactiveInk: "#475569",
+  },
+  hazy: {
+    mode: "hazy",
+    ...HOME_LIGHT_SURFACE,
+    ...HOME_STAGE_LIGHT_CHROME,
+    stageGradient: ["#FFF8ED", "#FFEDD5", "#FDBA74"],
+    mistSolid: "#FFF8ED",
+    mistMid: "rgba(255, 248, 237, 0.94)",
+    mistFade: "rgba(255, 237, 213, 0)",
+    pillScrolledBg: "rgba(255, 248, 237, 0.92)",
+    glowHex: "#FB923C",
+    heroKwColor: "#C2410C",
+    heroUnitColor: "#7C2D12",
+    heroPrimaryInk: "#431407",
+    heroMutedInk: "#7C2D12",
+    arcTrackStroke: "rgba(124, 45, 18, 0.13)",
+    innerRingStroke: "rgba(124, 45, 18, 0.10)",
+    tickColor: "#7C2D12",
+    arcSweepGrad: ["#FB923C", "#EA580C", "#C2410C"],
+    needleColor: "#431407",
+    tipColor: "#EA580C",
+    statusChipBg: "rgba(255, 255, 255, 0.72)",
+    statusChipBorder: "rgba(194, 65, 12, 0.12)",
+    pillIconColor: "#EA580C",
+    skyPillBorder: "rgba(194, 65, 12, 0.12)",
+    segInactiveInk: "#7C2D12",
+  },
+  showers: {
+    mode: "showers",
+    ...HOME_LIGHT_SURFACE,
+    ...HOME_STAGE_LIGHT_CHROME,
+    stageGradient: ["#E0F2FE", "#BAE6FD", "#7DD3FC"],
+    mistSolid: "#E0F2FE",
+    mistMid: "rgba(224, 242, 254, 0.94)",
+    mistFade: "rgba(186, 230, 253, 0)",
+    pillScrolledBg: "rgba(224, 242, 254, 0.92)",
+    glowHex: "#38BDF8",
+    heroKwColor: "#0369A1",
+    heroUnitColor: "#0C4A6E",
+    heroPrimaryInk: "#082F49",
+    heroMutedInk: "#0C4A6E",
+    arcTrackStroke: "rgba(8, 47, 73, 0.13)",
+    innerRingStroke: "rgba(8, 47, 73, 0.10)",
+    tickColor: "#0C4A6E",
+    arcSweepGrad: ["#38BDF8", "#0284C7", "#0369A1"],
+    needleColor: "#082F49",
+    tipColor: "#0284C7",
+    statusChipBg: "rgba(255, 255, 255, 0.70)",
+    statusChipBorder: "rgba(3, 105, 161, 0.14)",
+    pillIconColor: "#0284C7",
+    skyPillBorder: "rgba(3, 105, 161, 0.14)",
+    segInactiveInk: "#0C4A6E",
+  },
+  rainy: {
+    mode: "rainy",
+    ...HOME_LIGHT_SURFACE,
+    ...HOME_STAGE_LIGHT_CHROME,
+    stageGradient: ["#DBEAFE", "#93C5FD", "#60A5FA"],
+    mistSolid: "#DBEAFE",
+    mistMid: "rgba(219, 234, 254, 0.94)",
+    mistFade: "rgba(147, 197, 253, 0)",
+    pillScrolledBg: "rgba(219, 234, 254, 0.92)",
+    glowHex: "#3B82F6",
+    heroKwColor: "#1D4ED8",
+    heroUnitColor: "#1E3A8A",
+    heroPrimaryInk: "#082F49",
+    heroMutedInk: "#1E3A8A",
+    arcTrackStroke: "rgba(30, 58, 138, 0.14)",
+    innerRingStroke: "rgba(30, 58, 138, 0.10)",
+    tickColor: "#1E3A8A",
+    arcSweepGrad: ["#60A5FA", "#2563EB", "#1D4ED8"],
+    needleColor: "#082F49",
+    tipColor: "#1D4ED8",
+    statusChipBg: "rgba(255, 255, 255, 0.74)",
+    statusChipBorder: "rgba(29, 78, 216, 0.14)",
+    pillIconColor: "#1D4ED8",
+    skyPillBg: "rgba(255, 255, 255, 0.88)",
+    skyPillBorder: "rgba(29, 78, 216, 0.14)",
+    segInactiveInk: "#1E3A8A",
+  },
+  snow: {
+    mode: "snow",
+    ...HOME_LIGHT_SURFACE,
+    ...HOME_STAGE_LIGHT_CHROME,
+    stageGradient: ["#F8FAFC", "#E0F2FE", "#A5F3FC"],
+    mistSolid: "#F8FAFC",
+    mistMid: "rgba(248, 250, 252, 0.94)",
+    mistFade: "rgba(224, 242, 254, 0)",
+    pillScrolledBg: "rgba(248, 250, 252, 0.92)",
+    glowHex: "#06B6D4",
+    heroKwColor: "#0369A1",
+    heroUnitColor: "#164E63",
+    heroPrimaryInk: "#082F49",
+    heroMutedInk: "#164E63",
+    arcTrackStroke: "rgba(22, 78, 99, 0.13)",
+    innerRingStroke: "rgba(22, 78, 99, 0.10)",
+    tickColor: "#164E63",
+    arcSweepGrad: ["#22D3EE", "#0284C7", "#0369A1"],
+    needleColor: "#082F49",
+    tipColor: "#0284C7",
+    statusChipBg: "rgba(255, 255, 255, 0.74)",
+    statusChipBorder: "rgba(3, 105, 161, 0.12)",
+    pillIconColor: "#0284C7",
+    skyPillBg: "rgba(255, 255, 255, 0.88)",
+    skyPillBorder: "rgba(3, 105, 161, 0.12)",
+    segInactiveInk: "#164E63",
+  },
+  sunset: {
+    mode: "sunset",
+    ...HOME_LIGHT_SURFACE,
+    ...HOME_STAGE_LIGHT_CHROME,
+    stageGradient: ["#FFF1F2", "#FFE4E6", "#FDA4AF"],
+    mistSolid: "#FFF1F2",
+    mistMid: "rgba(255, 241, 242, 0.94)",
+    mistFade: "rgba(255, 228, 230, 0)",
+    pillScrolledBg: "rgba(255, 241, 242, 0.92)",
+    glowHex: "#FB7185",
+    heroKwColor: "#BE123C",
+    heroUnitColor: "#881337",
+    heroPrimaryInk: "#4C0519",
+    heroMutedInk: "#881337",
+    arcTrackStroke: "rgba(136, 19, 55, 0.13)",
+    innerRingStroke: "rgba(136, 19, 55, 0.10)",
+    tickColor: "#881337",
+    arcSweepGrad: ["#FB7185", "#E11D48", "#BE123C"],
+    needleColor: "#4C0519",
+    tipColor: "#E11D48",
+    statusChipBg: "rgba(255, 255, 255, 0.72)",
+    statusChipBorder: "rgba(190, 18, 60, 0.12)",
+    pillIconColor: "#E11D48",
+    skyPillBorder: "rgba(190, 18, 60, 0.12)",
+    segInactiveInk: "#881337",
+  },
+  thunderstorm: {
+    mode: "thunderstorm",
+    ...HOME_LIGHT_SURFACE,
+    ...HOME_STAGE_DARK_CHROME,
+    stageGradient: ["#090D16", "#172033", "#1E293B"],
+    mistSolid: "#090D16",
+    mistMid: "rgba(9, 13, 22, 0.94)",
+    mistFade: "rgba(23, 32, 51, 0)",
+    pillScrolledBg: "rgba(9, 13, 22, 0.92)",
+    glowHex: "#FACC15",
+    heroKwColor: "#FDE047",
+    heroUnitColor: "#CBD5E1",
+    heroPrimaryInk: "#FFFFFF",
+    heroMutedInk: "#CBD5E1",
+    arcTrackStroke: "rgba(255, 255, 255, 0.16)",
+    innerRingStroke: "rgba(255, 255, 255, 0.12)",
+    tickColor: "#FFFFFF",
+    arcSweepGrad: ["#EAB308", "#FACC15", "#FDE047"],
+    needleColor: "#FFFFFF",
+    tipColor: "#FFFFFF",
+    statusChipBg: "rgba(255, 255, 255, 0.14)",
+    statusChipBorder: "rgba(255, 255, 255, 0.22)",
+    pillIconColor: "#FACC15",
+  },
+  night: {
+    mode: "night",
+    ...HOME_LIGHT_SURFACE,
+    ...HOME_STAGE_DARK_CHROME,
+    stageGradient: ["#070B14", "#0F172A", "#1E293B"],
+    mistSolid: "#070B14",
+    mistMid: "rgba(7, 11, 20, 0.94)",
+    mistFade: "rgba(15, 23, 42, 0)",
+    pillScrolledBg: "rgba(7, 11, 20, 0.92)",
+    glowHex: "#38BDF8",
+    heroKwColor: "#FFFFFF",
+    heroUnitColor: "#94A3B8",
+    heroPrimaryInk: "#FFFFFF",
+    heroMutedInk: "#94A3B8",
+    arcTrackStroke: "rgba(255, 255, 255, 0.15)",
+    innerRingStroke: "rgba(255, 255, 255, 0.11)",
+    tickColor: "#FFFFFF",
+    arcSweepGrad: ["#94A3B8", "#CBD5E1", "#E2E8F0"],
+    needleColor: "#FFFFFF",
+    tipColor: "#FFFFFF",
+    statusChipBg: "rgba(255, 255, 255, 0.12)",
+    statusChipBorder: "rgba(255, 255, 255, 0.22)",
+    pillIconColor: "#C7D2FE",
+  },
+};
+
+export function getHomeStageTheme(mode: AtmosphereMode = "sunny"): HomeStageThemeSpec {
+  const norm = normalizeAtmosphereMode(mode);
+  return HOME_STAGE_THEMES[norm] || HOME_STAGE_THEMES.sunny;
+}
+
 export const FONT_FAMILY = {
   en: {
     regular: "PlusJakartaSans_400Regular",
@@ -558,6 +999,11 @@ export function fontRole(lang: "en" | "hi", weight: FontWeightRole = "regular"):
     : { fontFamily: family, fontWeight: undefined };
 }
 
+/**
+ * Pure tabular numerals style for numeric readouts (English figures).
+ * Never sets `fontFamily` on mixed-language prose so Hindi Devanagari labels
+ * stay in `NotoSansDevanagari` inside `SolarText`.
+ */
 export function numericFont(weight: FontWeightRole = "bold"): TextStyle {
   return {
     fontFamily: FONT_FAMILY.en[weight],
@@ -567,7 +1013,49 @@ export function numericFont(weight: FontWeightRole = "bold"): TextStyle {
 }
 
 export const TABULAR_NUMS: TextStyle = {
-  fontFamily: FONT_FAMILY.en.bold,
-  fontWeight: undefined,
   fontVariant: ["tabular-nums"],
 };
+
+export const UX_RADII = {
+  outer: 24,
+  inner: 16,
+  inset: 14,
+  pill: 9999,
+} as const;
+
+export const UX_SPACE = {
+  xs: 4,
+  sm: 8,
+  md: 12,
+  lg: 16,
+  xl: 20,
+  xxl: 24,
+  screenGutter: 18,
+  minTouch: 44,
+  headerRowHeight: 40,
+} as const;
+
+/** Unified safe-area top padding so [EN | हिंदी] sits at the exact same Y coordinate across all 5 tabs */
+export function getTabTopPadding(topInset: number): number {
+  return Math.max(topInset + 10, 22);
+}
+
+/** Unified 5-role visual typography hierarchy (DesignCourse / Refactoring UI / Mizko) */
+export const UX_TYPE = {
+  display: { fontSize: 38, lineHeight: 42, fontWeight: "700" as const, letterSpacing: -1.0 },
+  title: { fontSize: 28, lineHeight: 33, fontWeight: "700" as const, letterSpacing: -0.65 },
+  cardVal: { fontSize: 18, lineHeight: 23, fontWeight: "600" as const, letterSpacing: -0.3 },
+  rowTitle: { fontSize: 15, lineHeight: 20, fontWeight: "500" as const, letterSpacing: -0.15 },
+  caption: { fontSize: 12.5, lineHeight: 17, fontWeight: "400" as const, letterSpacing: 0 },
+  eyebrow: { fontSize: 12, lineHeight: 16, fontWeight: "600" as const, letterSpacing: 0.1 },
+} as const;
+
+export const UX_DOCK_DARK = {
+  bg: "rgba(15, 23, 42, 0.84)",
+  border: "rgba(255, 255, 255, 0.12)",
+  divider: "rgba(255, 255, 255, 0.14)",
+  label: "#94A3B8",
+  value: "#FFFFFF",
+  unit: "#CBD5E1",
+  positive: "#6EE7B7",
+} as const;

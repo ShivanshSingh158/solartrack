@@ -331,15 +331,22 @@ export const SolarIntelligenceModal: React.FC<SolarIntelligenceModalProps> = ({
                 </p>
               </div>
 
-              {hoveredEntry && (
-                <div className="text-xs font-medium text-slate-700 bg-white px-3 py-1.5 rounded-xl border border-slate-200/80 shadow-2xs">
-                  <span className="font-bold text-slate-900">{hoveredEntry.shortLabel}:</span>{' '}
-                  Actual <strong className="text-emerald-700 font-bold">{hoveredEntry.realKwh !== null ? `${hoveredEntry.realKwh.toFixed(1)} kWh` : 'In Progress'}</strong>
-                  {hoveredEntry.realVsModelPct !== null ? ` (${hoveredEntry.realVsModelPct}% of model)` : ''} ·{' '}
-                  Target {hoveredEntry.weatherCleanKwh.toFixed(1)} kWh ·{' '}
-                  Dust −{hoveredEntry.particleSurfaceLossPct.toFixed(1)}%
-                </div>
-              )}
+              <div className="min-h-[34px] flex items-center text-xs font-medium text-slate-700 bg-white px-3 py-1.5 rounded-xl border border-slate-200/80 shadow-2xs">
+                {hoveredEntry ? (
+                  <>
+                    <span className="font-bold text-slate-900 mr-1.5">{hoveredEntry.shortLabel}:</span>
+                    Actual{' '}
+                    <strong className="text-emerald-700 font-bold mx-1">
+                      {hoveredEntry.realKwh !== null ? `${hoveredEntry.realKwh.toFixed(1)} kWh` : 'In Progress'}
+                    </strong>
+                    {hoveredEntry.realVsModelPct !== null ? ` (${hoveredEntry.realVsModelPct}% of model)` : ''} ·{' '}
+                    Target {hoveredEntry.weatherCleanKwh.toFixed(1)} kWh · Dust −
+                    {hoveredEntry.particleSurfaceLossPct.toFixed(1)}%
+                  </>
+                ) : (
+                  <span className="text-slate-500">Hover any bar to inspect sky potential vs actual yield</span>
+                )}
+              </div>
             </div>
 
             {/* Seamless 21-Day Bar Strip */}

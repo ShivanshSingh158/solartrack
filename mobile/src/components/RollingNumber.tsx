@@ -154,11 +154,20 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
     const chars = useMemo(() => fullStr.split(""), [fullStr]);
     const staggerStep = fontSize <= 17 ? 8 : 12;
 
-    // Match baseline cleanly whether suffix is same size (e.g. "saved") or smaller unit ("kWh", "kW")
+    // Match baseline cleanly whether suffix is same size (e.g. "saved"), smaller ("kWh"), or large hero unit ("kW")
     const isEqualSizeSuffix = Math.abs(fontSize - suffixFontSize) <= 1.5;
     const suffixTopAdjust = isEqualSizeSuffix
       ? 0
+      : fontSize >= 36
+      ? Math.round((fontSize - suffixFontSize) * 0.42)
       : Math.max(1, Math.round((fontSize - suffixFontSize) * 0.24));
+    const sepFontFamily =
+      flatStyle.fontWeight === "800" ||
+      flatStyle.fontWeight === 800 ||
+      flatStyle.fontWeight === "900" ||
+      flatStyle.fontWeight === 900
+        ? FONT_FAMILY.en.extrabold
+        : FONT_FAMILY.en.bold;
     const trimmedSuffix = suffix.trimStart();
     const skipSuffixGap = trimmedSuffix.startsWith("%");
 
@@ -237,7 +246,7 @@ export const RollingNumber: React.FC<RollingNumberProps> = React.memo(
                     flatStyle,
                     styles.cleanGlyph,
                     {
-                      fontFamily: FONT_FAMILY.en.bold,
+                      fontFamily: sepFontFamily,
                       height: digitHeight,
                       lineHeight: digitHeight,
                       fontVariant: ["tabular-nums"],

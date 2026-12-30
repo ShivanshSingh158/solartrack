@@ -1,19 +1,33 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { ActivityIndicator, View, StyleSheet, ScrollView, Alert, TextInput, Platform } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  Animated,
+  Easing,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { Text } from "../components/SolarText";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
+  Activity,
   Bell,
   Check,
   ChevronDown,
-  Lock,
+  ChevronRight,
+  Droplets,
+  FileText,
+  IndianRupee,
   MapPin,
   Pencil,
   Search,
   Sliders,
-  UserCheck,
-  Users,
+  SunMedium,
   X,
 } from "lucide-react-native";
 import {
@@ -25,9 +39,17 @@ import {
   SavingsPayload,
 } from "../api/solarClient";
 import { secureVault, triggerHaptic } from "../api/secureVault";
-import { useSolarActions, useSolarMeta } from "../context/SolarAppContext";
-import { TabBackInterceptorGate, TabFocusObserver } from "../context/TabActiveContext";
-import { OtaManualStatus, checkAndApplyOTAUpdate, getOTAUpdateInfo } from "../services/otaUpdateService";
+import { useSolarActions, useSolarMeta, useSolarOverview } from "../context/SolarAppContext";
+import {
+  TabBackInterceptorGate,
+  TabFocusObserver,
+  TabScrollToTopGate,
+} from "../context/TabActiveContext";
+import {
+  OtaManualStatus,
+  checkAndApplyOTAUpdate,
+  getOTAUpdateInfo,
+} from "../services/otaUpdateService";
 import {
   disableSolarNotifications,
   getNotificationDiagnostics,
@@ -43,88 +65,135 @@ import {
   AppleSwitch,
   afterTabTransition,
   configureNextEase,
+  IosRowPressable,
+  scrollAnimatedToTop,
   SpringPressable,
 } from "../components/AppleMotion";
+import { AnimatedBottomSheet } from "../components/AnimatedBottomSheet";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
 import { ShimmerHost, SkeletonBox } from "../components/SkeletonBox";
-import { AtmospherePalette, fontRole, getAtmospherePalette, TABULAR_NUMS } from "../theme/solarTheme";
+import { showSolarToast } from "../components/SolarToastHud";
+import {
+  AtmospherePalette,
+  FIXED_LIGHT_TAB_PALETTE,
+  fontRole,
+  getTabTopPadding,
+  UX_SPACE,
+} from "../theme/solarTheme";
 import { formatDateTimeIST, getTodayIstParts } from "../utils/indianFormat";
 
-type EditableSectionKey = "location" | "plant" | "savings" | "wash" | null;
-type SettingsGroupKey = "system" | "alerts" | "accounts" | "app";
+function formatPlantDisplayName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "Solar Plant";
+  return /^[a-z]/.test(trimmed)
+    ? `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`
+    : trimmed;
+}
+
+type EditableSectionKey = "location" | "plant" | "savings" | "capital" | "wash" | null;
+type ActiveSheetKey =
+  | "location"
+  | "plant"
+  | "savings"
+  | "capital"
+  | "wash"
+  | "pushDiag"
+  | "rename"
+  | null;
+
+export interface PendingSettingsAction {
+  stationId?: string;
+  sheet: "location" | "capital";
+  seq: number;
+}
 
 interface SettingsScreenProps {
+  onOpenContextSwitcher?: () => void;
   onOpenLinkAccount: () => void;
+  pendingAction?: PendingSettingsAction | null;
+  onConsumePendingAction?: () => void;
 }
 
 type SettingsStyles = ReturnType<typeof makeSettingsStyles>;
 
-interface SectionLockBarProps {
+interface SettingSummaryRowProps {
+  Icon: React.ComponentType<{ size?: number; color?: string }>;
+  iconColor: string;
   title: string;
-  isEditing: boolean;
-  justSaved: boolean;
-  editLabel: string;
-  cancelLabel: string;
-  savedLabel: string;
+  valueText: string;
+  valueColor?: string;
+  badgeText?: string;
+  badgeAmber?: boolean;
+  savedChipLabel?: string;
+  isSaved?: boolean;
+  showDivider?: boolean;
   palette: AtmospherePalette;
   styles: SettingsStyles;
-  onEdit: () => void;
-  onCancel: () => void;
+  onPress: () => void;
 }
 
-const SectionLockBar: React.FC<SectionLockBarProps> = ({
+const SettingSummaryRow: React.FC<SettingSummaryRowProps> = ({
+  Icon,
+  iconColor,
   title,
-  isEditing,
-  justSaved,
-  editLabel,
-  cancelLabel,
-  savedLabel,
+  valueText,
+  valueColor,
+  badgeText,
+  badgeAmber = false,
+  savedChipLabel,
+  isSaved = false,
+  showDivider = true,
   palette,
   styles,
-  onEdit,
-  onCancel,
+  onPress,
 }) => (
-  <View style={styles.sectionHeaderRow}>
-    <View style={styles.sectionHeaderLeft}>
-      <Text style={styles.eyebrow} numberOfLines={1}>
-        {title}
-      </Text>
-      {justSaved && !isEditing ? (
-        <View style={styles.savedChip}>
-          <Check size={11} color={palette.positiveColor} />
-          <Text style={styles.savedChipText}>{savedLabel}</Text>
-        </View>
-      ) : null}
+  <IosRowPressable
+    onPress={onPress}
+    style={[
+      styles.summaryRow,
+      showDivider && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.hairline },
+    ]}
+  >
+    <View style={styles.bareRowIcon}>
+      <Icon size={18} color={iconColor} />
     </View>
-    <SpringPressable
-      onPress={isEditing ? onCancel : onEdit}
-      style={[styles.lockActionPill, isEditing && styles.lockActionPillCancel]}
-    >
-      {isEditing ? (
-        <>
-          <X size={12} color={palette.textMuted} />
-          <Text style={styles.lockCancelText}>{cancelLabel}</Text>
-        </>
-      ) : (
-        <>
-          <Lock size={11} color={palette.accentColor} />
-          <Pencil size={11} color={palette.accentColor} />
-          <Text style={[styles.editActionText, { color: palette.accentColor }]}>{editLabel}</Text>
-        </>
-      )}
-    </SpringPressable>
-  </View>
+    <View style={styles.summaryRowMid}>
+      <View style={styles.summaryTitleLine}>
+        <Text style={styles.summaryRowTitle} numberOfLines={2}>
+          {title}
+        </Text>
+        {isSaved && savedChipLabel ? (
+          <View style={styles.savedChip}>
+            <Check size={10} color={palette.positiveColor} />
+            <Text style={styles.savedChipText}>{savedChipLabel}</Text>
+          </View>
+        ) : null}
+      </View>
+      <Text
+        style={[
+          styles.summaryRowSub,
+          valueColor ? { color: valueColor } : null,
+          badgeAmber && { color: palette.isDark ? "#FCD34D" : "#B45309", fontWeight: "500" },
+        ]}
+        numberOfLines={1}
+      >
+        {badgeText ? badgeText : valueText}
+      </Text>
+    </View>
+    <ChevronRight size={17} color="#C7C7CC" />
+  </IosRowPressable>
 );
 
-export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpenLinkAccount }) => {
+export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(
+  ({ onOpenContextSwitcher, onOpenLinkAccount, pendingAction, onConsumePendingAction }) => {
   const {
     user,
     activeContext,
     hasOverview,
-    atmosphereMode,
     dataVersion,
     isForeground,
   } = useSolarMeta();
+  const overview = useSolarOverview();
   const {
     updateUserProfile,
     invalidateAndSyncAll,
@@ -138,18 +207,80 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   const { lang, copy } = useAppLanguage();
   const isHi = lang === "hi";
   const sc = copy.settings;
-  const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
+  const palette = FIXED_LIGHT_TAB_PALETTE;
   const styles = useMemo(() => makeSettingsStyles(palette, lang), [palette, lang]);
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
+  const sheetScrollMaxH = Math.min(480, Math.round((windowHeight || 780) * 0.62));
+  const savingsSheetScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const capitalSheetScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const plantSheetScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const washSheetScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+
+  const scrollSheetTo = useCallback(
+    (ref: React.RefObject<React.ComponentRef<typeof ScrollView> | null>, y: number) => {
+      setTimeout(() => {
+        ref.current?.scrollTo({ y: Math.max(0, y), animated: true });
+      }, 90);
+    },
+    []
+  );
+
+  const scrollRef = useRef<any>(null);
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+  const [isHeaderCollapsed, setIsHeaderCollapsed] = useState(false);
+  const isHeaderCollapsedRef = useRef(false);
+  const pillTextOpacity = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    const sub = scrollY.addListener(({ value }) => {
+      const next = isHeaderCollapsedRef.current ? value > 22 : value >= 38;
+      if (next !== isHeaderCollapsedRef.current) {
+        isHeaderCollapsedRef.current = next;
+        setIsHeaderCollapsed(next);
+        pillTextOpacity.setValue(0.25);
+        Animated.timing(pillTextOpacity, {
+          toValue: 1,
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }).start();
+      }
+    });
+    return () => scrollY.removeListener(sub);
+  }, [scrollY, pillTextOpacity]);
+
+  const heroTitleOpacity = useMemo(
+    () =>
+      scrollY.interpolate({
+        inputRange: [10, 42],
+        outputRange: [1, 0],
+        extrapolate: "clamp",
+      }),
+    [scrollY]
+  );
+
+  const handleScrollTop = useCallback(() => {
+    scrollAnimatedToTop(scrollRef);
+  }, []);
+
+  const handleScroll = useMemo(
+    () =>
+      Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+        useNativeDriver: true,
+      }),
+    [scrollY]
+  );
 
   const [settings, setSettings] = useState<AppSettingsPayload | null>(() =>
     solarClient.readMemCache<AppSettingsPayload>("settings")
   );
-  const [editingSection, setEditingSection] = useState<EditableSectionKey>(null);
+  const [activeSheet, setActiveSheet] = useState<ActiveSheetKey>(null);
   const [savingSection, setSavingSection] = useState<EditableSectionKey>(null);
   const [savedSection, setSavedSection] = useState<EditableSectionKey>(null);
 
-  // Draft form state (always hydrated fresh from latest saved `settings` when unlocking Edit)
+  // Draft form state (always hydrated fresh from latest saved `settings` when opening a sheet)
   const [locQuery, setLocQuery] = useState("");
   const [locStatus, setLocStatus] = useState<string | null>(null);
   const [plantNameDraft, setPlantNameDraft] = useState("");
@@ -166,6 +297,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   const [washCostDraft, setWashCostDraft] = useState("");
   const [escalationDraft, setEscalationDraft] = useState("");
   const [co2FactorDraft, setCo2FactorDraft] = useState("");
+  const [showAdvancedSavingFields, setShowAdvancedSavingFields] = useState(false);
 
   const [washTriggerDraft, setWashTriggerDraft] = useState(7);
   const [offlineDelayDraft, setOfflineDelayDraft] = useState(30);
@@ -176,7 +308,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   const [alertHistory, setAlertHistory] = useState<AlertHistoryEntry[]>([]);
   const [serverDevicesCount, setServerDevicesCount] = useState(0);
   const [lastAutoTickIso, setLastAutoTickIso] = useState<string | null>(null);
-  const [lastPushError, setLastPushError] = useState<{ atIso: string; error: string; message: string } | null>(null);
+  const [lastPushError, setLastPushError] = useState<{
+    atIso: string;
+    error: string;
+    message: string;
+  } | null>(null);
   const [notifDiag, setNotifDiag] = useState<{
     permissionGranted: boolean;
     isExpoGo: boolean;
@@ -184,11 +320,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   } | null>(null);
   const [sendingTestPush, setSendingTestPush] = useState(false);
   const [delayCountdownSec, setDelayCountdownSec] = useState<number | null>(null);
-  const [openGroup, setOpenGroup] = useState<SettingsGroupKey | null>(null);
+  const [alertPrefsOpen, setAlertPrefsOpen] = useState<boolean>(false);
   const lastMetaFetchRef = useRef<number>(0);
   const lastSyncedVersionRef = useRef<number>(-1);
   const dataVersionRef = useRef<number>(dataVersion);
   dataVersionRef.current = dataVersion;
+
   const [otaStatus, setOtaStatus] = useState<OtaManualStatus>("idle");
   const [otaMsg, setOtaMsg] = useState<string | null>(null);
   const otaInfo = useMemo(() => getOTAUpdateInfo(), []);
@@ -230,13 +367,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
       const targetSid = scope && scope !== "global" ? scope : undefined;
       lastMetaFetchRef.current = Date.now();
       lastSyncedVersionRef.current = dataVersionRef.current;
-      solarClient.getSettings(targetSid).then((s) => {
+      const settingsPromise = solarClient.getSettings(targetSid).then((s) => {
         if (s) {
           setSettings(s);
-          if (editingSection === null) syncDraftsFromSettings(s);
+          if (activeSheet === null) syncDraftsFromSettings(s);
         }
       });
-      Promise.all([
+      const diagPromise = Promise.all([
         secureVault.canUseBiometrics(),
         secureVault.isBiometricsEnabled(),
         getNotificationsPreference(),
@@ -254,14 +391,33 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           setLastPushError(histRes.lastPushError || null);
         }
       });
+      return Promise.all([settingsPromise, diagPromise]);
     },
-    [editScopeSid, editingSection, syncDraftsFromSettings]
+    [editScopeSid, activeSheet, syncDraftsFromSettings]
   );
+
+  const handlePullRefresh = useCallback(async () => {
+    setPullRefreshing(true);
+    triggerHaptic("light");
+    try {
+      await Promise.all([invalidateAndSyncAll(true), refreshSettingsMeta()]);
+      triggerHaptic("success");
+      showSolarToast({
+        message: isHi ? "सेटिंग्स अपडेट हुईं" : "Settings synced",
+        tone: "success",
+        durationMs: 2000,
+      });
+    } catch {
+      triggerHaptic("error");
+    } finally {
+      setPullRefreshing(false);
+    }
+  }, [invalidateAndSyncAll, refreshSettingsMeta, isHi]);
 
   const handleSelectEditScope = useCallback(
     (nextScope: string) => {
       triggerHaptic("light");
-      setEditingSection(null);
+      setActiveSheet(null);
       setEditScopeSid(nextScope);
       refreshSettingsMeta(nextScope);
     },
@@ -280,48 +436,100 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     return () => task.cancel();
   }, [dataVersion, refreshSettingsMeta]);
 
-  const handleTabFocus = useCallback(() => {
-    if (isMultiPlant && activeContext && activeContext !== "combined" && activeContext !== editScopeSid) {
-      setEditScopeSid(activeContext);
-      refreshSettingsMeta(activeContext);
-      return;
+  const prevGlobalCtxRef = useRef<string>(activeContext);
+  useEffect(() => {
+    if (prevGlobalCtxRef.current === activeContext) return;
+    prevGlobalCtxRef.current = activeContext;
+    if (isMultiPlant) {
+      const nextScope = activeContext === "combined" ? "global" : activeContext;
+      if (nextScope !== editScopeSid) {
+        setEditScopeSid(nextScope);
+        refreshSettingsMeta(nextScope);
+      }
     }
+  }, [activeContext, isMultiPlant, editScopeSid, refreshSettingsMeta]);
+
+  const handleTabFocus = useCallback(() => {
     const versionBehind = lastSyncedVersionRef.current !== dataVersion;
     if (versionBehind || Date.now() - lastMetaFetchRef.current > 35000) {
       refreshSettingsMeta();
     }
-  }, [isMultiPlant, activeContext, editScopeSid, dataVersion, refreshSettingsMeta]);
+  }, [dataVersion, refreshSettingsMeta]);
 
-  const markSectionSaved = useCallback((sec: EditableSectionKey) => {
-    configureNextEase("snappy");
-    setSavedSection(sec);
-    setTimeout(() => {
-      configureNextEase("ease");
-      setSavedSection((curr) => (curr === sec ? null : curr));
-    }, 3500);
-  }, []);
+  const markSectionSaved = useCallback(
+    (sec: EditableSectionKey) => {
+      setSavedSection(sec);
+      showSolarToast({
+        message: isHi ? "सेटिंग्स सेव हो गईं" : "Settings saved",
+        tone: "success",
+        durationMs: 2100,
+      });
+      setTimeout(() => {
+        setSavedSection((curr) => (curr === sec ? null : curr));
+      }, 3500);
+    },
+    [isHi]
+  );
 
-  const beginEditSection = useCallback(
-    (sec: Exclude<EditableSectionKey, null>) => {
-      if (!settings) return;
-      triggerHaptic("light");
-      syncDraftsFromSettings(settings);
+  const openEditorSheet = useCallback(
+    (sheet: Exclude<ActiveSheetKey, null>) => {
+      if (!settings && sheet !== "pushDiag" && sheet !== "rename") return;
+      if (settings) syncDraftsFromSettings(settings);
       setLocQuery("");
       setLocStatus(null);
-      configureNextEase("spring");
-      setEditingSection(sec);
+      setShowAdvancedSavingFields(false);
+      setActiveSheet(sheet);
     },
     [settings, syncDraftsFromSettings]
   );
 
-  const cancelEditSection = useCallback(() => {
+  const handleOpenPendingSetup = useCallback(
+    async (stationId: string, sheet: "location" | "capital") => {
+      triggerHaptic("light");
+      setEditScopeSid(stationId);
+      const fresh = await solarClient.getSettings(stationId !== "global" ? stationId : undefined);
+      if (fresh) {
+        setSettings(fresh);
+        syncDraftsFromSettings(fresh);
+      }
+      setLocQuery("");
+      setLocStatus(null);
+      setActiveSheet(sheet);
+    },
+    [syncDraftsFromSettings]
+  );
+
+  const lastHandledActionSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!pendingAction || pendingAction.seq === lastHandledActionSeqRef.current) return;
+    lastHandledActionSeqRef.current = pendingAction.seq;
+    const rawSid = pendingAction.stationId;
+    const fallbackSid = user.plants?.[0]?.stationId || "global";
+    const targetSid = isMultiPlant
+      ? rawSid && rawSid !== "combined"
+        ? rawSid
+        : fallbackSid
+      : "global";
+    const raf = requestAnimationFrame(() => {
+      void handleOpenPendingSetup(targetSid, pendingAction.sheet);
+      onConsumePendingAction?.();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [
+    pendingAction,
+    isMultiPlant,
+    user.plants,
+    user.stationId,
+    handleOpenPendingSetup,
+    onConsumePendingAction,
+  ]);
+
+  const closeActiveSheet = useCallback(() => {
     triggerHaptic("light");
     if (settings) syncDraftsFromSettings(settings);
     setLocStatus(null);
-    configureNextEase("spring");
-    setEditingSection(null);
+    setActiveSheet(null);
   }, [settings, syncDraftsFromSettings]);
-
 
   const commitPartialSettings = useCallback(
     async (sec: Exclude<EditableSectionKey, null>, partial: Partial<AppSettingsPayload>) => {
@@ -330,10 +538,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
       const updated = await solarClient.updateSettings(partial, targetSid);
       setSavingSection(null);
       if (updated) {
-        configureNextEase("spring");
         setSettings(updated);
         syncDraftsFromSettings(updated);
-        setEditingSection(null);
+        setActiveSheet(null);
         triggerHaptic("success");
         markSectionSaved(sec);
         invalidateAndSyncAll(true).catch(() => {});
@@ -410,20 +617,28 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     };
 
     await commitPartialSettings("plant", partial);
-  }, [plantNameDraft, dcCapDraft, acCapDraft, tiltDraft, azimuthDraft, mountingDraft, isHi, commitPartialSettings]);
+  }, [
+    plantNameDraft,
+    dcCapDraft,
+    acCapDraft,
+    tiltDraft,
+    azimuthDraft,
+    mountingDraft,
+    isHi,
+    commitPartialSettings,
+  ]);
 
   const handleSaveSavingsOptions = useCallback(async () => {
     const tariff = parseFloat(tariffDraft);
-    const sysCost = parseFloat(sysCostDraft);
-    const subsidy = parseFloat(subsidyDraft);
-    const washCost = parseFloat(washCostDraft);
     const escalation = parseFloat(escalationDraft);
     const co2Factor = parseFloat(co2FactorDraft);
 
     if (!Number.isFinite(tariff) || tariff < 0.5) {
       Alert.alert(
         isHi ? "सही रेट डालें" : "Check Electricity Rate",
-        isHi ? "1 यूनिट का सही रेट ₹ में डालें (जैसे ₹7.35)।" : "Enter a valid rate in ₹ per unit (e.g. ₹7.35)."
+        isHi
+          ? "1 यूनिट का सही रेट ₹ में डालें (जैसे ₹7.35)।"
+          : "Enter a valid rate in ₹ per unit (e.g. ₹7.35)."
       );
       return;
     }
@@ -431,15 +646,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     const partial: Partial<AppSettingsPayload> = {
       tariffPerKwh: parseFloat(Math.min(40, Math.max(0.5, tariff)).toFixed(2)),
       billingCycleDay: Math.max(1, Math.min(28, billingDayDraft)),
-      ...(Number.isFinite(sysCost) && sysCost >= 1000
-        ? { systemCost: Math.round(Math.min(100000000, sysCost)) }
-        : {}),
-      ...(Number.isFinite(subsidy) && subsidy >= 0
-        ? { govtSubsidyInr: Math.round(Math.min(50000000, subsidy)) }
-        : {}),
-      ...(Number.isFinite(washCost) && washCost >= 0
-        ? { panelWashCostInr: Math.round(Math.min(50000, washCost)) }
-        : {}),
       ...(Number.isFinite(escalation) && escalation >= 0
         ? { tariffEscalationPct: parseFloat(Math.min(20, escalation).toFixed(1)) }
         : {}),
@@ -449,24 +655,38 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     };
 
     await commitPartialSettings("savings", partial);
-  }, [
-    tariffDraft,
-    billingDayDraft,
-    sysCostDraft,
-    subsidyDraft,
-    washCostDraft,
-    escalationDraft,
-    co2FactorDraft,
-    isHi,
-    commitPartialSettings,
-  ]);
+  }, [tariffDraft, billingDayDraft, escalationDraft, co2FactorDraft, isHi, commitPartialSettings]);
+
+  const handleSaveCapitalCost = useCallback(async () => {
+    const sysCost = parseFloat(sysCostDraft);
+    const subsidy = parseFloat(subsidyDraft);
+    if (!Number.isFinite(sysCost) || sysCost < 1000) {
+      Alert.alert(
+        isHi ? "सही लागत लिखें" : "Check System Cost",
+        isHi ? "कम से कम ₹1,000 या वास्तविक सोलर लागत लिखें।" : "Enter total installation cost in ₹ (at least ₹1,000)."
+      );
+      return;
+    }
+    const partial: Partial<AppSettingsPayload> = {
+      systemCost: Math.round(Math.min(100000000, sysCost)),
+      govtSubsidyInr:
+        Number.isFinite(subsidy) && subsidy >= 0
+          ? Math.round(Math.min(50000000, subsidy))
+          : 0,
+    };
+    await commitPartialSettings("capital", partial);
+  }, [sysCostDraft, subsidyDraft, isHi, commitPartialSettings]);
 
   const handleSaveWashThresholds = useCallback(async () => {
+    const washCost = parseFloat(washCostDraft);
     await commitPartialSettings("wash", {
       washRecommendPct: parseFloat(Math.min(25, Math.max(1, washTriggerDraft)).toFixed(1)),
       offlineDelayMinutes: Math.round(Math.min(240, Math.max(5, offlineDelayDraft))),
+      ...(Number.isFinite(washCost) && washCost >= 0
+        ? { panelWashCostInr: Math.round(Math.min(50000, washCost)) }
+        : {}),
     });
-  }, [washTriggerDraft, offlineDelayDraft, commitPartialSettings]);
+  }, [washTriggerDraft, offlineDelayDraft, washCostDraft, commitPartialSettings]);
 
   const handleToggleAlerts = useCallback(
     async (nextVal: boolean) => {
@@ -481,7 +701,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           return;
         }
         setAlertsEnabled(true);
-        configureNextEase("spring");
         triggerHaptic("success");
         const syncRes = await syncPushDeviceWithServer({
           lang,
@@ -506,7 +725,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           );
         }
       } else {
-        configureNextEase("spring");
         setAlertsEnabled(false);
         await disableSolarNotifications();
         setServerDevicesCount(0);
@@ -539,56 +757,59 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
     [settings]
   );
 
-  const handleTestNotification = useCallback(async (delaySec = 0) => {
-    if (sendingTestPush || delayCountdownSec !== null) return;
-    setSendingTestPush(true);
-    try {
-      const outcome = await sendTestSolarNotification({ lang, context: activeContext, delaySec });
-      const diag = await getNotificationDiagnostics();
-      setNotifDiag(diag);
+  const handleTestNotification = useCallback(
+    async (delaySec = 0) => {
+      if (sendingTestPush || delayCountdownSec !== null) return;
+      setSendingTestPush(true);
+      try {
+        const outcome = await sendTestSolarNotification({ lang, context: activeContext, delaySec });
+        const diag = await getNotificationDiagnostics();
+        setNotifDiag(diag);
 
-      if (outcome.ok && outcome.scheduled && delaySec > 0) {
-        triggerHaptic("success");
+        if (outcome.ok && outcome.scheduled && delaySec > 0) {
+          triggerHaptic("success");
+          setSendingTestPush(false);
+          setDelayCountdownSec(delaySec);
+          return;
+        }
+
+        const histRes = await solarClient.getNotificationHistory(12);
+        if (histRes) {
+          setAlertHistory(histRes.history);
+          setServerDevicesCount(histRes.activeDevicesCount);
+          setLastAutoTickIso(histRes.lastAutoTickIso || null);
+          setLastPushError(histRes.lastPushError || null);
+        }
+        if (outcome.ok) {
+          triggerHaptic("success");
+          Alert.alert(
+            isHi ? "टेस्ट अलर्ट भेजा गया" : "Test Notification Sent",
+            isHi
+              ? "सर्वर ने आपके फोन पर नोटिफिकेशन भेज दिया है।"
+              : "Server sent a test notification to your phone."
+          );
+        } else if (outcome.isExpoGo) {
+          Alert.alert(
+            isHi ? "Expo Go सीमा" : "Expo Go Limitation",
+            isHi
+              ? "Android Expo Go में रिमोट पुश ब्लॉक होता है। EAS APK बिल्ड इंस्टॉल करके टेस्ट करें।"
+              : "Expo Go on Android blocks remote FCM push. Install your EAS APK build to receive background notifications."
+          );
+        } else {
+          Alert.alert(
+            isHi ? "नोटिफिकेशन चालू नहीं है" : "Notification Check Failed",
+            outcome.error ||
+              (isHi
+                ? "फोन सेटिंग में नोटिफिकेशन की अनुमति दें और फिर जांचें।"
+                : "Allow notifications in Phone Settings and try again.")
+          );
+        }
+      } finally {
         setSendingTestPush(false);
-        setDelayCountdownSec(delaySec);
-        return;
       }
-
-      const histRes = await solarClient.getNotificationHistory(12);
-      if (histRes) {
-        setAlertHistory(histRes.history);
-        setServerDevicesCount(histRes.activeDevicesCount);
-        setLastAutoTickIso(histRes.lastAutoTickIso || null);
-        setLastPushError(histRes.lastPushError || null);
-      }
-      if (outcome.ok) {
-        triggerHaptic("success");
-        Alert.alert(
-          isHi ? "टेस्ट अलर्ट भेजा गया" : "Test Notification Sent",
-          isHi
-            ? "सर्वर ने आपके फोन पर नोटिफिकेशन भेज दिया है।"
-            : "Server sent a test notification to your phone."
-        );
-      } else if (outcome.isExpoGo) {
-        Alert.alert(
-          isHi ? "Expo Go सीमा" : "Expo Go Limitation",
-          isHi
-            ? "Android Expo Go में रिमोट पुश ब्लॉक होता है। EAS APK बिल्ड इंस्टॉल करके टेस्ट करें।"
-            : "Expo Go on Android blocks remote FCM push. Install your EAS APK build to receive background notifications."
-        );
-      } else {
-        Alert.alert(
-          isHi ? "नोटिफिकेशन चालू नहीं है" : "Notification Check Failed",
-          outcome.error ||
-            (isHi
-              ? "फोन सेटिंग में नोटिफिकेशन की अनुमति दें और फिर जांचें।"
-              : "Allow notifications in Phone Settings and try again.")
-        );
-      }
-    } finally {
-      setSendingTestPush(false);
-    }
-  }, [sendingTestPush, delayCountdownSec, lang, activeContext, isHi]);
+    },
+    [sendingTestPush, delayCountdownSec, lang, activeContext, isHi]
+  );
 
   useEffect(() => {
     if (delayCountdownSec === null) return;
@@ -662,14 +883,21 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
           {
             onStart: () => setExportingPdfPeriod(period),
             onFinish: () => setExportingPdfPeriod(null),
-            onSuccessHaptic: () => triggerHaptic("success"),
+            onSuccessHaptic: () => {
+              triggerHaptic("success");
+              showSolarToast({
+                message: isHi ? "PDF रिपोर्ट सेव हो गई" : "PDF report saved",
+                tone: "success",
+                durationMs: 2200,
+              });
+            },
           }
         );
       } finally {
         setExportingPdfPeriod(null);
       }
     },
-    [activeContext, exportingPdfPeriod, lang]
+    [activeContext, exportingPdfPeriod, lang, isHi]
   );
 
   const handleCheckUpdates = useCallback(async () => {
@@ -739,7 +967,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
               const res = await solarClient.unlinkAccount(accountId);
               if (res.ok && res.user) {
                 triggerHaptic("success");
+                setEditScopeSid("global");
                 updateUserProfile(res.user);
+                void invalidateAndSyncAll(true);
+                showSolarToast({
+                  message: isHi ? "आईडी हटाई गई" : "Account removed",
+                  tone: "info",
+                  durationMs: 2200,
+                });
               } else {
                 Alert.alert(
                   isHi ? "ध्यान दें" : "Notice",
@@ -751,32 +986,46 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
         ]
       );
     },
-    [updateUserProfile, isHi, copy.common.cancel]
+    [updateUserProfile, invalidateAndSyncAll, isHi, copy.common.cancel]
   );
 
-  const handleSaveRename = useCallback(
-    async (sid: string) => {
-      const trimmed = renameDraft.trim();
-      if (!trimmed || renamingBusy) return;
-      setRenamingBusy(true);
-      const res = await solarClient.renamePlant(sid, trimmed);
-      setRenamingBusy(false);
-      if (res.ok) {
-        triggerHaptic("success");
-        setRenamingSid(null);
-        if (res.user) updateUserProfile(res.user);
-        refreshSettingsMeta();
-      } else {
-        Alert.alert(copy.common.syncError, res.error || "Could not rename.");
-      }
-    },
-    [renameDraft, renamingBusy, updateUserProfile, refreshSettingsMeta, copy.common.syncError]
-  );
+  const handleSaveRename = useCallback(async () => {
+    if (!renamingSid) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed || renamingBusy) return;
+    setRenamingBusy(true);
+    const res = await solarClient.renamePlant(renamingSid, trimmed);
+    setRenamingBusy(false);
+    if (res.ok) {
+      triggerHaptic("success");
+      setRenamingSid(null);
+      setActiveSheet(null);
+      if (res.user) updateUserProfile(res.user);
+      void invalidateAndSyncAll(true);
+      refreshSettingsMeta();
+      showSolarToast({
+        message: isHi ? "नाम अपडेट हुआ" : "Plant renamed",
+        tone: "success",
+        durationMs: 2100,
+      });
+    } else {
+      Alert.alert(copy.common.syncError, res.error || "Could not rename.");
+    }
+  }, [
+    renamingSid,
+    renameDraft,
+    renamingBusy,
+    updateUserProfile,
+    invalidateAndSyncAll,
+    refreshSettingsMeta,
+    isHi,
+    copy.common.syncError,
+  ]);
 
-  const toggleGroup = useCallback((group: SettingsGroupKey) => {
+  const toggleAlertPrefs = useCallback(() => {
     triggerHaptic("light");
     configureNextEase("spring");
-    setOpenGroup((prev) => (prev === group ? null : group));
+    setAlertPrefsOpen((v) => !v);
   }, []);
 
   const handleSoftSignOut = useCallback(() => {
@@ -810,1431 +1059,1648 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = React.memo(({ onOpe
   }, [onLogout, isHi, copy.common.cancel]);
 
   const accounts = user.accounts || [];
-
   const savedFinancialsOk =
     settings != null && settings.financialsConfigured !== false && settings.systemCost != null;
   const savedNetCapex = savedFinancialsOk
     ? Math.max(0, Math.round((settings!.systemCost || 0) - (settings!.govtSubsidyInr || 0)))
     : null;
   const draftCostParsed = parseFloat(sysCostDraft);
-  const draftNetCapex = Number.isFinite(draftCostParsed) && draftCostParsed > 0
-    ? Math.max(0, Math.round(draftCostParsed - (parseFloat(subsidyDraft) || 0)))
-    : null;
+  const draftNetCapex =
+    Number.isFinite(draftCostParsed) && draftCostParsed > 0
+      ? Math.max(0, Math.round(draftCostParsed - (parseFloat(subsidyDraft) || 0)))
+      : null;
+
+  const dcParsed = parseFloat(dcCapDraft);
+  const acParsed = parseFloat(acCapDraft);
+  const dcAcRatio =
+    Number.isFinite(dcParsed) && Number.isFinite(acParsed) && acParsed > 0
+      ? (dcParsed / acParsed).toFixed(2)
+      : null;
+
+  const pushHealthy = alertsEnabled && notifDiag?.permissionGranted && serverDevicesCount > 0;
+  const headerTitle = formatPlantDisplayName(
+    overview?.meta?.plantName || settings?.plantDisplayName || cachedOverviewMeta?.plantName || user.plantName || "Solar Plant"
+  );
+  const isMultiSystem = (user.plants?.length ?? 1) >= 2;
+  const statusDotColor =
+    overview?.meta?.dataState === "ESTIMATED" || overview?.meta?.dataState === "CACHED"
+      ? "#FBBF24"
+      : "#10B981";
+  const topPad = getTabTopPadding(insets.top);
+  const headerSolidEnd = topPad + 44;
+  const headerBackdropHeight = headerSolidEnd + 20;
+  const headerSolidLocation = Number((headerSolidEnd / headerBackdropHeight).toFixed(3));
+  const headerMistOpacity = scrollY.interpolate({
+    inputRange: [10, 46],
+    outputRange: [0, 1],
+    extrapolate: "clamp",
+  });
 
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
-      showsVerticalScrollIndicator={false}
-      keyboardShouldPersistTaps="handled"
-    >
-      <TabFocusObserver onFocus={handleTabFocus} />
-      <TabBackInterceptorGate
-        enabled={editingSection !== null}
-        register={registerBackInterceptor}
-        onBack={() => {
-          cancelEditSection();
-          return true;
-        }}
-      />
-      {/* Clean Aligned Header */}
-      <View style={styles.headerRow}>
-        <View style={styles.headerTitleWrap}>
-          <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
-            {sc.title}
-          </Text>
-          <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
-            {sc.subtitlePrefix} @{user.username}
-          </Text>
-        </View>
-        <LanguageSwitchPill compact isDark={palette.isDark} />
-      </View>
+    <>
+      <View style={styles.screenRoot}>
+        <TabFocusObserver onFocus={handleTabFocus} />
+        <TabBackInterceptorGate
+          enabled={activeSheet !== null}
+          register={registerBackInterceptor}
+          onBack={() => {
+            closeActiveSheet();
+            return true;
+          }}
+        />
+        <TabScrollToTopGate tabId="settings" onScrollTop={handleScrollTop} />
 
-      <ShimmerHost isDark={palette.isDark} active={!settings && isForeground}>
-          {/* Unified Top Summary Hero Card (mirrors live saved values immediately) */}
-          <View style={styles.heroCard}>
-            <View style={styles.heroTopRow}>
-              <Text style={styles.heroPlantName} numberOfLines={1}>
-                {settings?.plantDisplayName || cachedOverviewMeta?.plantName || user.plantName}
-              </Text>
-              <View style={styles.heroLocBadge}>
-                <MapPin size={11} color={palette.positiveColor} />
-                <Text style={styles.heroLocText} numberOfLines={1}>
-                  {settings?.plantLocation?.name || cachedOverviewMeta?.location || "India"}
-                </Text>
-              </View>
-            </View>
-            <View style={styles.heroColsRow}>
-              <View style={styles.heroCol}>
-                <Text style={styles.heroColLabel} numberOfLines={1}>
-                  {sc.dcPanelsLabel}
-                </Text>
-                {!settings ? (
-                  <SkeletonBox width={64} height={20} borderRadius={5} />
-                ) : (
-                  <Text style={[styles.heroColVal, TABULAR_NUMS]} numberOfLines={1}>
-                    {settings.dcCapacityKwp.toFixed(2)} kWp
-                  </Text>
-                )}
-              </View>
-              <View style={styles.colDivider} />
-              <View style={styles.heroCol}>
-                <Text style={styles.heroColLabel} numberOfLines={1}>
-                  {sc.tariffLabel}
-                </Text>
-                {!settings ? (
-                  <SkeletonBox width={58} height={20} borderRadius={5} />
-                ) : (
-                  <Text style={[styles.heroColVal, TABULAR_NUMS, { color: palette.positiveColor }]} numberOfLines={1}>
-                    ₹{settings.tariffPerKwh.toFixed(2)}
-                  </Text>
-                )}
-              </View>
-              <View style={styles.colDivider} />
-              <View style={styles.heroCol}>
-                <Text style={styles.heroColLabel} numberOfLines={1}>
-                  {sc.netInvLabel}
-                </Text>
-                {!settings ? (
-                  <SkeletonBox width={64} height={20} borderRadius={5} />
-                ) : (
-                  <Text
-                    style={[styles.heroColVal, TABULAR_NUMS]}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.85}
-                  >
-                    {savedNetCapex != null ? `₹${savedNetCapex.toLocaleString("en-IN")}` : sc.costNotSet}
-                  </Text>
-                )}
-              </View>
-            </View>
-          </View>
+        {/* Pinned Top Header With Smooth #F4F6FA Mist Veil */}
+        <View pointerEvents="box-none" style={[styles.pinnedHeader, { paddingTop: topPad }]}>
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.headerMistWrap,
+              { height: headerBackdropHeight, opacity: headerMistOpacity },
+            ]}
+          >
+            <LinearGradient
+              colors={[
+                "rgba(244, 246, 250, 0.99)",
+                "rgba(244, 246, 250, 0.95)",
+                "rgba(244, 246, 250, 0)",
+              ]}
+              locations={[0, headerSolidLocation, 1]}
+              style={StyleSheet.absoluteFill}
+            />
+          </Animated.View>
 
-          {/* GROUP 1: SYSTEM & BILLING (Accordion) */}
-          <View style={styles.groupCard}>
+          <View style={styles.headerTopRow}>
             <SpringPressable
-              onPress={() => toggleGroup("system")}
-              accessibilityLabel={sc.secSystemCap}
-              accessibilityState={{ expanded: openGroup === "system" }}
-              style={styles.groupHeaderRow}
+              onPress={isMultiSystem ? onOpenContextSwitcher : undefined}
+              disabled={!isMultiSystem || !onOpenContextSwitcher}
+              hitSlop={8}
+              accessibilityLabel={
+                isMultiSystem ? `${headerTitle} · ${copy.modals.selectSystem}` : headerTitle
+              }
+              containerStyle={styles.plantPillWrap}
+              style={[styles.plantLightPill, !isMultiSystem && { paddingRight: 12 }]}
             >
-              <View
-                style={[
-                  styles.groupIconWrap,
-                  {
-                    backgroundColor: palette.isDark
-                      ? "rgba(52, 211, 153, 0.16)"
-                      : "#ECFDF5",
-                  },
-                ]}
+              <View style={[styles.liveDot, { backgroundColor: statusDotColor }]} />
+              <Animated.Text
+                style={[styles.plantPillText, { opacity: pillTextOpacity }]}
+                numberOfLines={1}
               >
-                <Sliders size={16} color={palette.positiveColor} />
-              </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.groupTitle} numberOfLines={1}>
-                  {sc.secSystemCap}
-                </Text>
-                <Text style={styles.groupSub} numberOfLines={1}>
-                  {settings
-                    ? `₹${settings.tariffPerKwh.toFixed(2)}/kWh · ${settings.dcCapacityKwp.toFixed(2)} kWp · ${
-                        settings.plantLocation?.name || "India"
-                      }`
-                    : sc.secSystemSub}
-                </Text>
-              </View>
-              <View style={{ transform: [{ rotate: openGroup === "system" ? "180deg" : "0deg" }] }}>
-                <ChevronDown size={18} color={palette.textMuted} />
-              </View>
+                {isHeaderCollapsed ? `${sc.title} · ${headerTitle}` : headerTitle}
+              </Animated.Text>
+              {isMultiSystem ? <ChevronDown size={13} color="#475569" strokeWidth={2.2} /> : null}
             </SpringPressable>
 
-            {openGroup === "system" ? (
-              <View style={[styles.groupBody, { borderTopColor: palette.hairline }]}>
-                {isMultiPlant && user.plants && (
-                  <View style={{ paddingTop: 12, paddingBottom: 6 }}>
-                    <Text style={styles.eyebrow}>{sc.editScopeTitle}</Text>
-                    <AppleSegmentedControl
-                      options={[
-                        { id: "global", label: sc.globalScope },
-                        ...user.plants.slice(0, 3).map((pl, idx) => ({
-                          id: pl.stationId,
-                          label: `ID ${idx + 1}: ${pl.plantName}${pl.setupStatus && !pl.setupStatus.isFullyConfigured ? " · Setup" : ""}`,
-                        })),
-                      ]}
-                      selectedId={editScopeSid}
-                      onSelect={handleSelectEditScope}
-                      isDark={palette.isDark}
-                    />
-                    {editScopeSid === "global" ? (
-                      <Text style={[styles.subCaption, { color: palette.textMuted, marginTop: 6 }]}>
-                        {sc.globalScopeHint}
-                      </Text>
-                    ) : null}
-                  </View>
-                )}
-          <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <SectionLockBar
-              title={sc.savingOptsCap}
-              isEditing={editingSection === "savings"}
-              justSaved={savedSection === "savings"}
-              editLabel={sc.editBtn}
-              cancelLabel={sc.lockCancelBtn}
-              savedLabel={sc.savedInline}
-              palette={palette}
-              styles={styles}
-              onEdit={() => beginEditSection("savings")}
-              onCancel={cancelEditSection}
-            />
-
-            {!settings ? (
-              <SkeletonBox width="100%" height={90} borderRadius={12} />
-            ) : editingSection === "savings" ? (
-              <View style={styles.editPanel}>
-                <View style={styles.inputRow}>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.tariffLabel}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, TABULAR_NUMS]}
-                      keyboardType="decimal-pad"
-                      value={tariffDraft}
-                      onChangeText={setTariffDraft}
-                    />
-                  </View>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.billDayLabel}
-                    </Text>
-                    <View style={styles.stepperBox}>
-                      <SpringPressable
-                        onPress={() => setBillingDayDraft((d) => Math.max(1, d - 1))}
-                        style={styles.stepMiniBtn}
-                      >
-                        <Text style={styles.stepMiniChar}>−</Text>
-                      </SpringPressable>
-                      <Text style={[styles.stepMiniVal, TABULAR_NUMS]}>
-                        {sc.dayPrefix} {billingDayDraft}
-                      </Text>
-                      <SpringPressable
-                        onPress={() => setBillingDayDraft((d) => Math.min(28, d + 1))}
-                        style={styles.stepMiniBtn}
-                      >
-                        <Text style={styles.stepMiniChar}>+</Text>
-                      </SpringPressable>
-                    </View>
-                  </View>
-                </View>
-
-                <View style={styles.inputRow}>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.sysCostLabel}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, TABULAR_NUMS]}
-                      keyboardType="number-pad"
-                      placeholder={sc.costPh}
-                      placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
-                      value={sysCostDraft}
-                      onChangeText={setSysCostDraft}
-                    />
-                  </View>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.subsidyLabel}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, TABULAR_NUMS]}
-                      keyboardType="number-pad"
-                      value={subsidyDraft}
-                      onChangeText={setSubsidyDraft}
-                    />
-                  </View>
-                </View>
-
-                <View style={styles.inputRow}>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.washCostLabel}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, TABULAR_NUMS]}
-                      keyboardType="number-pad"
-                      value={washCostDraft}
-                      onChangeText={setWashCostDraft}
-                    />
-                  </View>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.rateRiseLabel}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, TABULAR_NUMS]}
-                      keyboardType="decimal-pad"
-                      value={escalationDraft}
-                      onChangeText={setEscalationDraft}
-                    />
-                  </View>
-                </View>
-
-                <View style={styles.inputRow}>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.co2FactorLabel}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, TABULAR_NUMS]}
-                      keyboardType="decimal-pad"
-                      value={co2FactorDraft}
-                      onChangeText={setCo2FactorDraft}
-                    />
-                  </View>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.netInvLabel}
-                    </Text>
-                    <View style={[styles.readonlyBox, { justifyContent: "center" }]}>
-                      <Text style={[styles.readonlyBoxText, TABULAR_NUMS]}>
-                        {draftNetCapex != null ? `₹${draftNetCapex.toLocaleString("en-IN")}` : sc.costNotSet}
-                      </Text>
-                    </View>
-                  </View>
-                </View>
-
-                <SpringPressable
-                  onPress={handleSaveSavingsOptions}
-                  disabled={savingSection === "savings"}
-                  style={[styles.savePrimaryBtn, { backgroundColor: palette.accentColor }]}
-                >
-                  <Text style={styles.savePrimaryText}>
-                    {savingSection === "savings" ? sc.savingBtn : sc.saveLockBtn}
-                  </Text>
-                </SpringPressable>
-              </View>
-            ) : (
-              <View style={styles.quadGrid}>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.tariffLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS, { color: palette.positiveColor }]} numberOfLines={1}>
-                    ₹{settings.tariffPerKwh.toFixed(2)} / kWh
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.billDayLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    {sc.dayPrefix} {settings.billingCycleDay}
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.sysCostLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    {savedFinancialsOk ? `₹${settings.systemCost!.toLocaleString("en-IN")}` : sc.costNotSet}
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.subsidyLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS, { color: palette.positiveColor }]} numberOfLines={1}>
-                    {savedFinancialsOk ? `-₹${settings.govtSubsidyInr.toLocaleString("en-IN")}` : "--"}
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.washCostLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    ₹{Math.round(settings.panelWashCostInr ?? 0).toLocaleString("en-IN")}
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.rateRiseLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    {(settings.tariffEscalationPct ?? 0).toFixed(1)}% / yr
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.co2FactorLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    {(settings.co2KgPerKwh ?? 0.85).toFixed(2)} kg
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.netInvLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    {savedNetCapex != null ? `₹${savedNetCapex.toLocaleString("en-IN")}` : sc.costNotSet}
-                  </Text>
-                </View>
-              </View>
-            )}
+            <LanguageSwitchPill compact isDark={false} />
           </View>
+        </View>
 
-          {/* 2. PLANT & ARRAY SPECS (LOCKED SUMMARY <-> EDIT <-> SAVE & LOCK) */}
-          <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <SectionLockBar
-              title={sc.plantFinCap}
-              isEditing={editingSection === "plant"}
-              justSaved={savedSection === "plant"}
-              editLabel={sc.editBtn}
-              cancelLabel={sc.lockCancelBtn}
-              savedLabel={sc.savedInline}
-              palette={palette}
-              styles={styles}
-              onEdit={() => beginEditSection("plant")}
-              onCancel={cancelEditSection}
+        <Animated.ScrollView
+          ref={scrollRef}
+          style={styles.container}
+          contentContainerStyle={[styles.content, { paddingTop: topPad + 48 }]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          scrollEventThrottle={16}
+          onScroll={handleScroll}
+          refreshControl={
+            <RefreshControl
+              refreshing={pullRefreshing}
+              onRefresh={handlePullRefresh}
+              tintColor="#2563EB"
+              colors={["#2563EB"]}
+              progressBackgroundColor="#FFFFFF"
+              progressViewOffset={topPad + 48}
             />
+          }
+        >
+          <Animated.View style={[styles.titleBlock, { opacity: heroTitleOpacity }]}>
+            <Text style={styles.title} numberOfLines={1}>
+              {sc.title}
+            </Text>
+            <Text numeric style={styles.subtitleLine} numberOfLines={1}>
+              @{user.username}
+            </Text>
+          </Animated.View>
 
-            {!settings ? (
-              <SkeletonBox width="100%" height={70} borderRadius={12} />
-            ) : editingSection === "plant" ? (
-              <View style={styles.editPanel}>
-                <View>
-                  <Text style={styles.inputLabel}>{sc.plantNameLabel}</Text>
-                  <TextInput
-                    style={styles.input}
-                    placeholder={sc.plantNamePh}
-                    placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
-                    value={plantNameDraft}
-                    onChangeText={setPlantNameDraft}
-                  />
-                </View>
-
-                <View style={styles.inputRow}>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.dcPanelsLabel}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, TABULAR_NUMS]}
-                      keyboardType="decimal-pad"
-                      value={dcCapDraft}
-                      onChangeText={setDcCapDraft}
-                    />
-                  </View>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.acInvLabel}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, TABULAR_NUMS]}
-                      keyboardType="decimal-pad"
-                      value={acCapDraft}
-                      onChangeText={setAcCapDraft}
-                    />
-                  </View>
-                </View>
-
-                <View style={styles.inputRow}>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.tiltLabel}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, TABULAR_NUMS]}
-                      keyboardType="decimal-pad"
-                      value={tiltDraft}
-                      onChangeText={setTiltDraft}
-                    />
-                  </View>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.azimuthLabel}
-                    </Text>
-                    <TextInput
-                      style={[styles.input, TABULAR_NUMS]}
-                      keyboardType="numbers-and-punctuation"
-                      value={azimuthDraft}
-                      onChangeText={setAzimuthDraft}
-                    />
-                  </View>
-                </View>
-
-                <View>
-                  <Text style={styles.inputLabel}>{sc.mountingLabel}</Text>
-                  <View style={styles.mountRow}>
-                    {(["open_rack", "flush_rcc"] as const).map((mk) => {
-                      const active = mountingDraft === mk;
-                      return (
-                        <SpringPressable
-                          key={mk}
-                          onPress={() => setMountingDraft(mk)}
-                          style={[
-                            styles.mountChip,
-                            active && { backgroundColor: palette.accentColor, borderColor: palette.accentColor },
-                          ]}
-                        >
-                          <Text style={[styles.mountChipText, active && { color: palette.pillText }]}>
-                            {mk === "open_rack" ? sc.mountOpen : sc.mountRoof}
-                          </Text>
-                        </SpringPressable>
-                      );
-                    })}
-                  </View>
-                </View>
-
-                <SpringPressable
-                  onPress={handleSavePlantSpecs}
-                  disabled={savingSection === "plant"}
-                  style={[styles.savePrimaryBtn, { backgroundColor: palette.accentColor }]}
-                >
-                  <Text style={styles.savePrimaryText}>
-                    {savingSection === "plant" ? sc.savingBtn : sc.saveLockBtn}
-                  </Text>
-                </SpringPressable>
-              </View>
-            ) : (
-              <View style={styles.quadGrid}>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.plantNameLabel}
-                  </Text>
-                  <Text style={styles.kvVal} numberOfLines={1}>
-                    {settings.plantDisplayName || user.plantName}
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.dcPanelsLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    {settings.dcCapacityKwp.toFixed(2)} kWp
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.acInvLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    {(settings.acInverterCapacityKw ?? settings.dcCapacityKwp).toFixed(2)} kW
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.tiltLabel} / {sc.azimuthLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]} numberOfLines={1}>
-                    {(settings.arrayTiltDeg ?? 26.5).toFixed(1)}° / {settings.arrayAzimuthDeg ?? 0}°
-                  </Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.mountingLabel}
-                  </Text>
-                  <Text style={styles.kvVal} numberOfLines={1}>
-                    {settings.mountingType === "flush_rcc" ? sc.mountRoof : sc.mountOpen}
-                  </Text>
-                </View>
-              </View>
-            )}
-          </View>
-
-          {/* 3. ROOFTOP LOCATION (LOCKED <-> EDIT) */}
-          <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <SectionLockBar
-              title={sc.locCap}
-              isEditing={editingSection === "location"}
-              justSaved={savedSection === "location"}
-              editLabel={sc.editBtn}
-              cancelLabel={sc.lockCancelBtn}
-              savedLabel={sc.savedInline}
-              palette={palette}
-              styles={styles}
-              onEdit={() => beginEditSection("location")}
-              onCancel={cancelEditSection}
-            />
-
-            {!settings ? (
-              <SkeletonBox width="100%" height={40} borderRadius={12} />
-            ) : editingSection === "location" ? (
-              <View style={styles.editPanel}>
-                <View style={styles.locSearchRow}>
-                  <View style={styles.locInputWrap}>
-                    <Search size={15} color={palette.textMuted} style={{ marginRight: 7 }} />
-                    <TextInput
-                      style={styles.locInput}
-                      placeholder={sc.locPh}
-                      placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
-                      value={locQuery}
-                      onChangeText={setLocQuery}
-                      returnKeyType="search"
-                      onSubmitEditing={handleLookupAndSaveLocation}
-                    />
-                  </View>
-                  <SpringPressable
-                    onPress={handleLookupAndSaveLocation}
-                    disabled={savingSection === "location"}
-                    style={[styles.locLookupBtn, { backgroundColor: palette.accentColor }]}
-                  >
-                    <Text style={styles.locLookupBtnText}>
-                      {savingSection === "location" ? "..." : sc.setSite}
-                    </Text>
-                  </SpringPressable>
-                </View>
-                {locStatus ? (
-                  <Text style={[styles.subCaption, { color: palette.positiveColor }]}>{locStatus}</Text>
-                ) : null}
-              </View>
-            ) : settings.locationConfigured === false ? (
-              <View style={{ gap: 8 }}>
-                <Text style={[styles.subCaption, { color: palette.isDark ? "#FCD34D" : "#B45309" }]}>
-                  {sc.locNotSet}
-                </Text>
-                {settings.plantLocation?.name && settings.plantLocation.name !== "Solar Site" ? (
-                  <SpringPressable
-                    onPress={() => void commitPartialSettings("location", { plantLocation: settings.plantLocation })}
-                    style={{
-                      alignSelf: "flex-start",
-                      paddingHorizontal: 12,
-                      paddingVertical: 6,
-                      borderRadius: 999,
-                      backgroundColor: palette.isDark ? "rgba(16, 185, 129, 0.16)" : "#ECFDF5",
-                    }}
-                  >
-                    <Text style={{ fontSize: 11.5, fontWeight: "700", color: palette.positiveColor }}>
-                      {sc.copyId1Loc} ({settings.plantLocation.name})
-                    </Text>
-                  </SpringPressable>
-                ) : null}
-              </View>
-            ) : (
-              <View style={styles.locLockedRow}>
-                <MapPin size={15} color={palette.positiveColor} />
-                <Text style={styles.locCurrentName} numberOfLines={1}>
-                  {settings.plantLocation?.name || "Solar Site"}
-                </Text>
-                <Text style={[styles.locCoords, TABULAR_NUMS]} numberOfLines={1}>
-                  ({Number(settings.plantLocation?.lat || 0).toFixed(3)}°N,{" "}
-                  {Number(settings.plantLocation?.lon || 0).toFixed(3)}°E)
-                </Text>
-              </View>
-            )}
-          </View>
-
-          {/* 4. PANEL WASH LOG & LOCKABLE THRESHOLDS */}
-          <View style={[styles.sectionBlock, { borderBottomColor: palette.hairline }]}>
-            <SectionLockBar
-              title={sc.washCap}
-              isEditing={editingSection === "wash"}
-              justSaved={savedSection === "wash"}
-              editLabel={sc.editBtn}
-              cancelLabel={sc.lockCancelBtn}
-              savedLabel={sc.savedInline}
-              palette={palette}
-              styles={styles}
-              onEdit={() => beginEditSection("wash")}
-              onCancel={cancelEditSection}
-            />
-
-            {editingSection === "wash" && settings ? (
-              <View style={[styles.editPanel, { marginBottom: 14 }]}>
-                <View style={styles.inputRow}>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.washThresholdLabel}
-                    </Text>
-                    <View style={styles.stepperBox}>
-                      <SpringPressable
-                        onPress={() => setWashTriggerDraft((v) => Math.max(1, +(v - 0.5).toFixed(1)))}
-                        style={styles.stepMiniBtn}
-                      >
-                        <Text style={styles.stepMiniChar}>−</Text>
-                      </SpringPressable>
-                      <Text style={[styles.stepMiniVal, TABULAR_NUMS]}>
-                        {washTriggerDraft.toFixed(1)}%
-                      </Text>
-                      <SpringPressable
-                        onPress={() => setWashTriggerDraft((v) => Math.min(25, +(v + 0.5).toFixed(1)))}
-                        style={styles.stepMiniBtn}
-                      >
-                        <Text style={styles.stepMiniChar}>+</Text>
-                      </SpringPressable>
-                    </View>
-                  </View>
-                  <View style={styles.inputCol}>
-                    <Text style={styles.inputLabel} numberOfLines={1}>
-                      {sc.offlineDelayLabel}
-                    </Text>
-                    <View style={styles.stepperBox}>
-                      <SpringPressable
-                        onPress={() => setOfflineDelayDraft((v) => Math.max(5, v - 5))}
-                        style={styles.stepMiniBtn}
-                      >
-                        <Text style={styles.stepMiniChar}>−</Text>
-                      </SpringPressable>
-                      <Text style={[styles.stepMiniVal, TABULAR_NUMS]}>{offlineDelayDraft}m</Text>
-                      <SpringPressable
-                        onPress={() => setOfflineDelayDraft((v) => Math.min(240, v + 5))}
-                        style={styles.stepMiniBtn}
-                      >
-                        <Text style={styles.stepMiniChar}>+</Text>
-                      </SpringPressable>
-                    </View>
-                  </View>
-                </View>
-
-                <SpringPressable
-                  onPress={handleSaveWashThresholds}
-                  disabled={savingSection === "wash"}
-                  style={[styles.savePrimaryBtn, { backgroundColor: palette.accentColor }]}
-                >
-                  <Text style={styles.savePrimaryText}>
-                    {savingSection === "wash" ? sc.savingBtn : sc.saveLockBtn}
-                  </Text>
-                </SpringPressable>
-              </View>
-            ) : settings ? (
-              <View style={[styles.quadGrid, { marginBottom: 14 }]}>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.washThresholdLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]}>{settings.washRecommendPct.toFixed(1)}%</Text>
-                </View>
-                <View style={styles.quadCell}>
-                  <Text style={styles.kvLabel} numberOfLines={1}>
-                    {sc.offlineDelayLabel}
-                  </Text>
-                  <Text style={[styles.kvVal, TABULAR_NUMS]}>{settings.offlineDelayMinutes} min</Text>
-                </View>
-              </View>
-            ) : null}
-            </View>
-              </View>
-            ) : null}
-          </View>
-        </ShimmerHost>
-
-        {/* GROUP 2: ALERTS & NOTIFICATIONS (Accordion) */}
-        <View style={styles.groupCard}>
-          <SpringPressable
-            onPress={() => toggleGroup("alerts")}
-            accessibilityLabel={sc.secAlertsCap}
-            accessibilityState={{ expanded: openGroup === "alerts" }}
-            style={styles.groupHeaderRow}
-          >
-            <View
-              style={[
-                styles.groupIconWrap,
-                {
-                  backgroundColor: palette.isDark
-                    ? "rgba(56, 189, 248, 0.16)"
-                    : "#EFF6FF",
-                },
-              ]}
-            >
-              <Bell size={16} color={palette.isDark ? "#38BDF8" : "#0284C7"} />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.groupTitle} numberOfLines={1}>
-                {sc.secAlertsCap}
-              </Text>
-              <Text style={styles.groupSub} numberOfLines={1}>
-                {alertsEnabled
-                  ? serverDevicesCount > 0
-                    ? `${sc.diagReady} · ${alertHistory.length} logs`
-                    : notifDiag?.isExpoGo
-                    ? "Expo Go (Install APK for push)"
-                    : sc.secAlertsSub
-                  : sc.secAlertsSub}
-              </Text>
-            </View>
-            <View
-              style={[
-                styles.statusDotPill,
-                {
-                  backgroundColor:
-                    alertsEnabled && notifDiag?.permissionGranted && serverDevicesCount > 0
-                      ? palette.isDark
-                        ? "rgba(52, 211, 153, 0.16)"
-                        : "#ECFDF5"
-                      : palette.isDark
-                      ? "rgba(251, 191, 36, 0.16)"
-                      : "#FFFBEB",
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.statusDotText,
-                  {
-                    color:
-                      alertsEnabled && notifDiag?.permissionGranted && serverDevicesCount > 0
-                        ? palette.positiveColor
-                        : palette.isDark
-                        ? "#FCD34D"
-                        : "#B45309",
-                  },
+          {/* Clear Top Scope Switcher ONLY when 2+ plants linked */}
+          {isMultiPlant && user.plants ? (
+            <View style={styles.scopeBarWrap}>
+              <Text style={styles.sectionGroupTitle}>{sc.editScopeTitle}</Text>
+              <AppleSegmentedControl
+                options={[
+                  { id: "global", label: sc.globalScope },
+                  ...user.plants.slice(0, 3).map((pl, idx) => ({
+                    id: pl.stationId,
+                    label: `ID ${idx + 1}: ${formatPlantDisplayName(pl.plantName)}${
+                      pl.setupStatus && !pl.setupStatus.isFullyConfigured ? " · !" : ""
+                    }`,
+                  })),
                 ]}
-              >
-                {alertsEnabled && notifDiag?.permissionGranted && serverDevicesCount > 0 ? "ON" : "CHECK"}
-              </Text>
-            </View>
-            <View style={{ transform: [{ rotate: openGroup === "alerts" ? "180deg" : "0deg" }] }}>
-              <ChevronDown size={18} color={palette.textMuted} />
-            </View>
-          </SpringPressable>
-
-          {openGroup === "alerts" ? (
-            <View style={[styles.groupBody, { borderTopColor: palette.hairline }]}>
-              {/* Push Health & Background Cron Diagnostics */}
-              <View style={styles.notifDiagBox}>
-                <View style={styles.diagRow}>
-                  <Text style={styles.diagText}>
-                    {notifDiag?.permissionGranted ? `✓ ${sc.diagReady}` : `⚠ ${sc.diagNeedPerm}`}
-                    {serverDevicesCount > 0 ? ` (${serverDevicesCount} device)` : ""}
-                  </Text>
-                </View>
-                <Text style={[styles.diagSub, TABULAR_NUMS]}>
-                  {sc.diagLastCheck}:{" "}
-                  {lastAutoTickIso
-                    ? formatDateTimeIST(lastAutoTickIso)
-                    : isHi
-                    ? "इंतज़ार में"
-                    : "Waiting for cron"}
-                </Text>
-                {lastPushError ? (
-                  <Text style={styles.diagErrorText}>
-                    Push error: {lastPushError.message}
-                  </Text>
-                ) : null}
-                {notifDiag?.isExpoGo ? (
-                  <Text style={styles.diagWarnText}>
-                    {isHi
-                      ? "Expo Go में बैकग्राउंड पुश नहीं आता — EAS APK इस्तेमाल करें।"
-                      : "Expo Go cannot receive remote FCM push — test on EAS APK build."}
-                  </Text>
-                ) : null}
-              </View>
-
-              <View style={styles.rowBetween}>
-                <View style={{ flex: 1, minWidth: 0, marginRight: 12 }}>
-                  <Text style={styles.rowTitle}>{sc.pushTitle}</Text>
-                  <Text style={styles.subCaption}>{sc.pushSub}</Text>
-                </View>
-                <AppleSwitch
-                  value={alertsEnabled}
-                  onValueChange={handleToggleAlerts}
-                  activeTrackColor={palette.accentColor}
-                  accessibilityLabel={sc.pushTitle}
-                />
-              </View>
-
-              {settings ? (
-                <View style={styles.serverFlagsList}>
-                  <View style={styles.flagRow}>
-                    <Text style={styles.flagLabel}>{sc.flagSunset}</Text>
-                    <AppleSwitch
-                      value={settings.alertSunsetSummary !== false}
-                      onValueChange={(v) => handleToggleServerAlertFlag("alertSunsetSummary", v)}
-                      activeTrackColor={palette.accentColor}
-                      accessibilityLabel={sc.flagSunset}
-                    />
-                  </View>
-                  <View style={styles.flagRow}>
-                    <Text style={styles.flagLabel}>{sc.flagOffline}</Text>
-                    <AppleSwitch
-                      value={settings.alertOfflineDelay}
-                      onValueChange={(v) => handleToggleServerAlertFlag("alertOfflineDelay", v)}
-                      activeTrackColor={palette.accentColor}
-                      accessibilityLabel={sc.flagOffline}
-                    />
-                  </View>
-                  <View style={styles.flagRow}>
-                    <Text style={styles.flagLabel}>{sc.flagPreMidnight}</Text>
-                    <AppleSwitch
-                      value={settings.alertPreMidnightWifi !== false}
-                      onValueChange={(v) => handleToggleServerAlertFlag("alertPreMidnightWifi", v)}
-                      activeTrackColor={palette.accentColor}
-                      accessibilityLabel={sc.flagPreMidnight}
-                    />
-                  </View>
-                  <View style={styles.flagRow}>
-                    <Text style={styles.flagLabel}>{sc.flagMorning}</Text>
-                    <AppleSwitch
-                      value={settings.alertMorningYield}
-                      onValueChange={(v) => handleToggleServerAlertFlag("alertMorningYield", v)}
-                      activeTrackColor={palette.accentColor}
-                      accessibilityLabel={sc.flagMorning}
-                    />
-                  </View>
-                  <View style={styles.flagRow}>
-                    <Text style={styles.flagLabel}>{sc.flagVoltage}</Text>
-                    <AppleSwitch
-                      value={settings.alertVoltageSpike}
-                      onValueChange={(v) => handleToggleServerAlertFlag("alertVoltageSpike", v)}
-                      activeTrackColor={palette.accentColor}
-                      accessibilityLabel={sc.flagVoltage}
-                    />
-                  </View>
-                  <View style={styles.flagRow}>
-                    <Text style={styles.flagLabel}>{sc.flagUnderperf}</Text>
-                    <AppleSwitch
-                      value={Boolean(settings.alertUnderperformance)}
-                      onValueChange={(v) => handleToggleServerAlertFlag("alertUnderperformance", v)}
-                      activeTrackColor={palette.accentColor}
-                      accessibilityLabel={sc.flagUnderperf}
-                    />
-                  </View>
-                </View>
+                selectedId={editScopeSid}
+                onSelect={handleSelectEditScope}
+                isDark={false}
+              />
+              {editScopeSid === "global" ? (
+                <Text style={styles.subCaption}>{sc.globalScopeHint}</Text>
               ) : null}
+            </View>
+          ) : null}
 
-              <View style={styles.testPushRow}>
+          <ShimmerHost isDark={false} active={!settings && isForeground}>
+            {/* Unified Borderless Identity Hero Card */}
+            <View style={styles.heroCard}>
+              <View style={styles.heroTopRow}>
+                <Text style={styles.heroPlantName} numberOfLines={1}>
+                  {formatPlantDisplayName(
+                    settings?.plantDisplayName || cachedOverviewMeta?.plantName || user.plantName || "Solar Plant"
+                  )}
+                </Text>
                 <SpringPressable
-                  onPress={() => handleTestNotification(0)}
-                  disabled={sendingTestPush || delayCountdownSec !== null}
-                  style={[styles.testBtnPrimary, { backgroundColor: palette.accentColor }]}
-                >
-                  <Text style={styles.testBtnPrimaryText} numberOfLines={1}>
-                    {sendingTestPush ? sc.sendingTest : sc.testNotif}
-                  </Text>
-                </SpringPressable>
-
-                <SpringPressable
-                  onPress={() => handleTestNotification(5)}
-                  disabled={sendingTestPush || delayCountdownSec !== null}
-                  style={styles.testBtnSecondary}
-                >
-                  <Text style={styles.testBtnSecondaryText} numberOfLines={1}>
-                    {delayCountdownSec !== null
-                      ? `${delayCountdownSec}s — Lock/Home`
-                      : sc.testDelayedBtn}
-                  </Text>
-                </SpringPressable>
-              </View>
-
-              {delayCountdownSec !== null ? (
-                <Text
+                  onPress={() => openEditorSheet("location")}
                   style={[
-                    styles.subCaption,
-                    { color: palette.positiveColor, fontWeight: "700", marginTop: 6 },
+                    styles.heroLocBadge,
+                    settings?.locationConfigured === false && styles.heroLocBadgeAmber,
                   ]}
                 >
-                  {sc.sendingDelayed}
-                </Text>
-              ) : null}
-
-              <View style={styles.alertHistoryBox}>
-                <Text style={styles.alertHistoryTitle}>{sc.alertHistoryCap}</Text>
-                {alertHistory.length === 0 ? (
-                  <Text style={styles.subCaption}>{sc.noAlertsYet}</Text>
-                ) : (
-                  alertHistory.slice(0, 6).map((item) => {
-                    const isDelivered = item.receiptStatus === "delivered";
-                    const isFailed =
-                      item.receiptStatus === "failed" || item.deliveryStatus === "failed";
-                    const statusLabel = isDelivered
-                      ? isHi
-                        ? "पहुँचा"
-                        : "Delivered"
-                      : isFailed
-                      ? isHi
-                        ? "फेल"
-                        : "Failed"
-                      : item.deliveryStatus === "no_devices"
-                      ? isHi
-                        ? "डिवाइस नहीं"
-                        : "No device"
-                      : isHi
-                      ? "भेजा गया"
-                      : "Sent";
-                    const statusColor = isDelivered
-                      ? palette.positiveColor
-                      : isFailed
-                      ? palette.dangerColor
-                      : palette.textMuted;
-                    return (
-                      <View
-                        key={item.id}
-                        style={[styles.alertHistoryRow, { borderTopColor: palette.hairline }]}
-                      >
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={styles.alertItemTitle} numberOfLines={1}>
-                            {item.title}
-                          </Text>
-                          <Text style={styles.alertItemBody} numberOfLines={2}>
-                            {item.body}
-                          </Text>
-                          <Text style={[styles.alertItemTime, TABULAR_NUMS, { marginTop: 3 }]}>
-                            {formatDateTimeIST(item.createdAtMs || item.createdAtIso || item.ymd)}
-                          </Text>
-                        </View>
-                        <View style={styles.alertStatusCol}>
-                          <Text style={[styles.alertStatusTag, { color: statusColor }]}>
-                            {statusLabel}
-                          </Text>
-                        </View>
-                      </View>
-                    );
-                  })
-                )}
-              </View>
-            </View>
-          ) : null}
-        </View>
-
-        {/* GROUP 3: LINKED WAAREE IDS (Accordion) */}
-        <View style={styles.groupCard}>
-          <SpringPressable
-            onPress={() => toggleGroup("accounts")}
-            accessibilityLabel={sc.secAccountsCap}
-            accessibilityState={{ expanded: openGroup === "accounts" }}
-            style={styles.groupHeaderRow}
-          >
-            <View
-              style={[
-                styles.groupIconWrap,
-                {
-                  backgroundColor: palette.isDark
-                    ? "rgba(129, 140, 248, 0.18)"
-                    : "#F5F3FF",
-                },
-              ]}
-            >
-              <Users size={16} color={palette.isDark ? "#A5B4FC" : "#6366F1"} />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.groupTitle} numberOfLines={1}>
-                {sc.secAccountsCap} ({accounts.length || 1})
-              </Text>
-              <Text style={styles.groupSub} numberOfLines={1}>
-                {accounts.length > 0
-                  ? accounts.map((a) => `@${a.username}`).join(" · ")
-                  : sc.secAccountsSub}
-              </Text>
-            </View>
-            <View style={{ transform: [{ rotate: openGroup === "accounts" ? "180deg" : "0deg" }] }}>
-              <ChevronDown size={18} color={palette.textMuted} />
-            </View>
-          </SpringPressable>
-
-          {openGroup === "accounts" ? (
-            <View style={[styles.groupBody, { borderTopColor: palette.hairline }]}>
-              <View style={styles.rowBetween}>
-                <Text style={[styles.eyebrow, { marginBottom: 0 }]}>
-                  {sc.linkedCap} ({accounts.length || 1})
-                </Text>
-                <SpringPressable onPress={handleTestConnections} disabled={testingConn}>
-                  <Text style={[styles.actionLink, { color: palette.accentColor }]}>
-                    {testingConn ? sc.testing : sc.testConn}
+                  <MapPin
+                    size={12}
+                    color={settings?.locationConfigured === false ? "#D97706" : "#2563EB"}
+                  />
+                  <Text
+                    style={[
+                      styles.heroLocText,
+                      settings?.locationConfigured === false && { color: "#B45309" },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {settings?.plantLocation?.name || cachedOverviewMeta?.location || (isHi ? "भारत" : "India")}
                   </Text>
                 </SpringPressable>
               </View>
 
-              <View style={{ marginTop: 8 }}>
-                {accounts.length > 0 ? (
-                  accounts.map((acc) => (
-                    <View
-                      key={acc.id}
-                      style={[
-                        styles.accountRow,
-                        { borderBottomColor: palette.hairline, flexDirection: "column", alignItems: "stretch" },
-                      ]}
-                    >
-                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                        <Text style={[styles.accUser, { flex: 1 }]} numberOfLines={1}>
-                          @{acc.username}
-                        </Text>
-                        {accounts.length > 1 && (
-                          <SpringPressable onPress={() => handleUnlink(acc.id, acc.username)}>
-                            <Text style={styles.unlinkText}>{sc.unlink}</Text>
-                          </SpringPressable>
-                        )}
-                      </View>
-                      {acc.plants.map((pl) => {
-                        const isEditingName = renamingSid === pl.stationId;
-                        return (
-                          <View key={pl.stationId} style={{ marginTop: 6 }}>
-                            {isEditingName ? (
-                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                                <TextInput
-                                  style={[styles.input, { flex: 1, height: 36, paddingVertical: 6 }]}
-                                  value={renameDraft}
-                                  onChangeText={setRenameDraft}
-                                  placeholder={pl.plantName}
-                                />
-                                <SpringPressable
-                                  onPress={() => void handleSaveRename(pl.stationId)}
-                                  disabled={renamingBusy}
-                                  style={[
-                                    styles.lockActionPill,
-                                    { backgroundColor: palette.accentColor, borderColor: palette.accentColor },
-                                  ]}
-                                >
-                                  <Text style={[styles.editActionText, { color: palette.pillText }]}>
-                                    {copy.common.save}
-                                  </Text>
-                                </SpringPressable>
-                                <SpringPressable
-                                  onPress={() => setRenamingSid(null)}
-                                  style={styles.lockActionPill}
-                                >
-                                  <Text style={styles.lockCancelText}>{copy.common.cancel}</Text>
-                                </SpringPressable>
-                              </View>
-                            ) : (
-                              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                                <Text style={[styles.accPlants, TABULAR_NUMS, { flex: 1 }]} numberOfLines={1}>
-                                  {pl.plantName} ({pl.capacityKwp} kWp)
-                                </Text>
-                                <SpringPressable
-                                  onPress={() => {
-                                    setRenamingSid(pl.stationId);
-                                    setRenameDraft(pl.plantName);
-                                  }}
-                                >
-                                  <Text style={[styles.actionLink, { color: palette.accentColor, fontSize: 12 }]}>
-                                    {sc.renameBtn}
-                                  </Text>
-                                </SpringPressable>
-                              </View>
-                            )}
-                          </View>
-                        );
-                      })}
-                    </View>
-                  ))
-                ) : (
-                  <Text style={styles.accUser}>
-                    @{user.username} · {user.plantName}
+              <View style={styles.heroDockDivider} />
+
+              <View style={styles.heroColsBox}>
+                <View style={styles.heroCol}>
+                  <Text style={styles.heroColLabel} numberOfLines={1}>
+                    {sc.dcPanelsLabel}
                   </Text>
-                )}
+                  {!settings ? (
+                    <SkeletonBox width={64} height={20} borderRadius={5} />
+                  ) : (
+                    <Text numeric style={styles.heroColVal} numberOfLines={1}>
+                      {settings.dcCapacityKwp.toFixed(2)} kWp
+                    </Text>
+                  )}
+                </View>
+                <View style={styles.colDivider} />
+                <View style={styles.heroCol}>
+                  <Text style={styles.heroColLabel} numberOfLines={1}>
+                    {sc.tariffLabel}
+                  </Text>
+                  {!settings ? (
+                    <SkeletonBox width={58} height={20} borderRadius={5} />
+                  ) : (
+                    <Text numeric style={[styles.heroColVal, { color: "#059669" }]} numberOfLines={1}>
+                      ₹{settings.tariffPerKwh.toFixed(2)}
+                    </Text>
+                  )}
+                </View>
+                <View style={styles.colDivider} />
+                <View style={styles.heroCol}>
+                  <Text style={styles.heroColLabel} numberOfLines={1}>
+                    {sc.netInvLabel}
+                  </Text>
+                  {!settings ? (
+                    <SkeletonBox width={64} height={20} borderRadius={5} />
+                  ) : savedNetCapex != null ? (
+                    <Text numeric style={styles.heroColVal} numberOfLines={1}>
+                      ₹{savedNetCapex.toLocaleString("en-IN")}
+                    </Text>
+                  ) : (
+                    <Text
+                      style={[styles.heroColVal, { fontSize: 13.5, color: "#B45309" }]}
+                      numberOfLines={1}
+                    >
+                      {sc.costNotSet}
+                    </Text>
+                  )}
+                </View>
               </View>
+            </View>
 
-              {connResult ? (
-                <Text style={[styles.connResultText, { color: palette.positiveColor }]}>
-                  {connResult}
-                </Text>
-              ) : null}
+            {/* Goal-Gradient Setup Checklist when any linked plant lacks location or cost */}
+            {(() => {
+              const pendingPlant = (user.plants || []).find(
+                (pl) => pl.setupStatus && !pl.setupStatus.isFullyConfigured
+              );
+              if (!pendingPlant) return null;
+              const st = pendingPlant.setupStatus!;
+              const locDone = Boolean(st.locationConfigured);
+              const finDone = Boolean(st.financialsConfigured);
+              const doneSteps = 1 + (locDone ? 1 : 0) + (finDone ? 1 : 0);
+              const pct = Math.round((doneSteps / 3) * 100);
+              const targetSheet: "location" | "capital" = !locDone ? "location" : "capital";
+              return (
+                <View style={styles.setupCard}>
+                  <View style={styles.heroTopRow}>
+                    <Text style={styles.setupEyebrow} numberOfLines={1}>
+                      {isHi ? `सेटअप बाकी · ${pct}%` : `Setup Progress · ${pct}%`}
+                    </Text>
+                    <SpringPressable
+                      onPress={() => void handleOpenPendingSetup(pendingPlant.stationId, targetSheet)}
+                      style={styles.setupFinishBtn}
+                    >
+                      <Text style={styles.setupFinishText}>
+                        {isHi ? "सेट करें" : "Finish Setup"}
+                      </Text>
+                      <ChevronRight size={13} color="#FFFFFF" strokeWidth={2.4} />
+                    </SpringPressable>
+                  </View>
+                  <Text style={[styles.heroPlantName, { marginTop: 2 }]} numberOfLines={1}>
+                    {formatPlantDisplayName(pendingPlant.plantName)}
+                  </Text>
+                  <View style={styles.setupBarTrack}>
+                    <View style={[styles.setupBarFill, { width: `${pct}%` }]} />
+                  </View>
+                  <Text style={styles.setupStepsLine}>
+                    1. Waaree ✓ · 2. {locDone ? "Location ✓" : "Location needed"} · 3.{" "}
+                    {finDone ? "Cost ✓" : "Cost needed"}
+                  </Text>
+                </View>
+              );
+            })()}
 
-              <SpringPressable onPress={onOpenLinkAccount} haptic="medium" style={styles.addAccountWrap}>
-                <LinearGradient
-                  colors={palette.accentGradient}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 0 }}
-                  style={styles.addAccountBtn}
+            {/* SECTION 1: SYSTEM & BILLING INSET GROUPED LIST */}
+            <Text style={styles.sectionGroupTitle}>{sc.secSystemCap}</Text>
+            <View style={styles.groupCard}>
+              {!settings ? (
+                <View style={{ padding: 16, gap: 12 }}>
+                  <SkeletonBox width="100%" height={42} borderRadius={10} />
+                  <SkeletonBox width="100%" height={42} borderRadius={10} />
+                  <SkeletonBox width="100%" height={42} borderRadius={10} />
+                </View>
+              ) : (
+                <>
+                  <SettingSummaryRow
+                    Icon={IndianRupee}
+                    iconColor="#059669"
+                    title={sc.savingOptsCap}
+                    valueText={`₹${settings.tariffPerKwh.toFixed(2)}/kWh · ${sc.dayPrefix} ${settings.billingCycleDay}`}
+                    valueColor="#059669"
+                    isSaved={savedSection === "savings"}
+                    savedChipLabel={sc.savedInline}
+                    palette={palette}
+                    styles={styles}
+                    onPress={() => openEditorSheet("savings")}
+                  />
+
+                  <SettingSummaryRow
+                    Icon={Sliders}
+                    iconColor="#D97706"
+                    title={sc.sysCostLabel.replace(/\s*\(₹\)$/, "")}
+                    valueText={
+                      savedNetCapex != null
+                        ? `₹${savedNetCapex.toLocaleString("en-IN")} (${sc.netInvLabel})`
+                        : sc.costNotSet
+                    }
+                    badgeAmber={!savedFinancialsOk}
+                    isSaved={savedSection === "capital"}
+                    savedChipLabel={sc.savedInline}
+                    palette={palette}
+                    styles={styles}
+                    onPress={() => openEditorSheet("capital")}
+                  />
+
+                  <SettingSummaryRow
+                    Icon={SunMedium}
+                    iconColor="#2563EB"
+                    title={sc.plantFinCap}
+                    valueText={`${settings.dcCapacityKwp.toFixed(2)} kWp · ${(settings.arrayTiltDeg ?? 26.5).toFixed(1)}° · ${
+                      settings.mountingType === "flush_rcc" ? sc.mountRoof : sc.mountOpen
+                    }`}
+                    isSaved={savedSection === "plant"}
+                    savedChipLabel={sc.savedInline}
+                    palette={palette}
+                    styles={styles}
+                    onPress={() => openEditorSheet("plant")}
+                  />
+
+                  <SettingSummaryRow
+                    Icon={MapPin}
+                    iconColor="#059669"
+                    title={sc.locCap}
+                    valueText={
+                      settings.locationConfigured === false
+                        ? sc.locNotSet
+                        : `${settings.plantLocation?.name || "Solar Site"} (${Number(
+                            settings.plantLocation?.lat || 0
+                          ).toFixed(2)}°N, ${Number(settings.plantLocation?.lon || 0).toFixed(2)}°E)`
+                    }
+                    badgeAmber={settings.locationConfigured === false}
+                    isSaved={savedSection === "location"}
+                    savedChipLabel={sc.savedInline}
+                    palette={palette}
+                    styles={styles}
+                    onPress={() => openEditorSheet("location")}
+                  />
+
+                  <SettingSummaryRow
+                    Icon={Droplets}
+                    iconColor="#4F46E5"
+                    title={sc.washCap}
+                    valueText={`${settings.washRecommendPct.toFixed(1)}% · ${settings.offlineDelayMinutes} min · ₹${Math.round(
+                      settings.panelWashCostInr ?? 0
+                    ).toLocaleString("en-IN")}`}
+                    showDivider={false}
+                    isSaved={savedSection === "wash"}
+                    savedChipLabel={sc.savedInline}
+                    palette={palette}
+                    styles={styles}
+                    onPress={() => openEditorSheet("wash")}
+                  />
+                </>
+              )}
+            </View>
+          </ShimmerHost>
+
+          {/* SECTION 2: ALERTS & NOTIFICATIONS INSET GROUPED LIST */}
+          <View style={styles.sectionHeaderInline}>
+            <Text style={styles.sectionGroupTitleInline}>{sc.secAlertsCap}</Text>
+            <Text
+              style={[
+                styles.statusInlineText,
+                { color: pushHealthy ? "#059669" : "#B45309" },
+              ]}
+            >
+              {pushHealthy ? "ON" : "Check"}
+            </Text>
+          </View>
+          <View style={styles.groupCard}>
+            <View style={[styles.iosRow, styles.rowBottomBorder]}>
+              <View style={styles.bareRowIcon}>
+                <Bell size={18} color="#2563EB" />
+              </View>
+              <View style={styles.summaryRowMid}>
+                <Text style={styles.rowTitle}>{sc.pushTitle}</Text>
+                <Text style={styles.subCaption}>{sc.pushSub}</Text>
+              </View>
+              <AppleSwitch
+                value={alertsEnabled}
+                onValueChange={handleToggleAlerts}
+                activeTrackColor="#2563EB"
+                accessibilityLabel={sc.pushTitle}
+              />
+            </View>
+
+            {settings ? (
+              <>
+                <IosRowPressable
+                  onPress={toggleAlertPrefs}
+                  accessibilityState={{ expanded: alertPrefsOpen }}
+                  style={[styles.iosRow, styles.rowBottomBorder]}
                 >
-                  <Text style={styles.addAccountText}>{sc.linkAnother}</Text>
-                </LinearGradient>
+                  <View style={styles.bareRowIcon} />
+                  <View style={styles.summaryRowMid}>
+                    <Text style={styles.rowTitle}>
+                      {isHi ? "अलर्ट प्रकार चुनें" : "Alert Preferences"}
+                    </Text>
+                    <Text style={styles.subCaption} numberOfLines={1}>
+                      {alertsEnabled ? sc.diagReady : sc.secAlertsSub}
+                    </Text>
+                  </View>
+                  <View style={{ transform: [{ rotate: alertPrefsOpen ? "180deg" : "0deg" }] }}>
+                    <ChevronDown size={16} color="#94A3B8" strokeWidth={2.2} />
+                  </View>
+                </IosRowPressable>
+
+                {alertPrefsOpen ? (
+                  <View
+                    style={[
+                      styles.serverFlagsList,
+                      { opacity: alertsEnabled ? 1 : 0.55 },
+                    ]}
+                  >
+                    {(
+                      [
+                        ["alertSunsetSummary", sc.flagSunset, settings.alertSunsetSummary !== false],
+                        ["alertOfflineDelay", sc.flagOffline, Boolean(settings.alertOfflineDelay)],
+                        ["alertPreMidnightWifi", sc.flagPreMidnight, settings.alertPreMidnightWifi !== false],
+                        ["alertMorningYield", sc.flagMorning, Boolean(settings.alertMorningYield)],
+                        ["alertVoltageSpike", sc.flagVoltage, Boolean(settings.alertVoltageSpike)],
+                        ["alertUnderperformance", sc.flagUnderperf, Boolean(settings.alertUnderperformance)],
+                      ] as const
+                    ).map(([flagKey, label, val]) => (
+                      <View key={flagKey} style={styles.flagRow}>
+                        <Text style={styles.flagLabel} numberOfLines={2}>
+                          {label}
+                        </Text>
+                        <AppleSwitch
+                          value={val}
+                          onValueChange={(v) => handleToggleServerAlertFlag(flagKey, v)}
+                          activeTrackColor="#2563EB"
+                          accessibilityLabel={label}
+                        />
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+
+            <IosRowPressable
+              onPress={() => openEditorSheet("pushDiag")}
+              style={styles.iosRow}
+            >
+              <View style={styles.bareRowIcon}>
+                <Activity size={17} color={pushHealthy ? "#059669" : "#D97706"} />
+              </View>
+              <View style={styles.summaryRowMid}>
+                <Text style={styles.rowTitle} numberOfLines={1}>
+                  {sc.testNotif} · {sc.alertHistoryCap}
+                </Text>
+                <Text style={styles.subCaption} numberOfLines={1}>
+                  {notifDiag?.permissionGranted ? sc.diagReady : sc.diagNeedPerm} ·{" "}
+                  <Text numeric>{alertHistory.length}</Text> {isHi ? "लॉग" : "logs"}
+                  {serverDevicesCount > 0 ? ` · ${serverDevicesCount} ${isHi ? "फ़ोन" : "dev"}` : ""}
+                </Text>
+              </View>
+              <ChevronRight size={17} color="#C7C7CC" />
+            </IosRowPressable>
+          </View>
+
+          {/* SECTION 3: LINKED WAAREE IDS INSET GROUPED LIST */}
+          <View style={styles.sectionHeaderInline}>
+            <Text style={styles.sectionGroupTitleInline}>
+              {sc.secAccountsCap} (<Text numeric>{accounts.length || 1}</Text>)
+            </Text>
+            <SpringPressable onPress={handleTestConnections} disabled={testingConn} hitSlop={8}>
+              <Text style={styles.headerTextAction}>
+                {testingConn ? sc.testing : sc.testConn}
+              </Text>
+            </SpringPressable>
+          </View>
+          <View style={styles.groupCard}>
+            {accounts.length > 0 ? (
+              accounts.map((acc) => (
+                <View key={acc.id} style={styles.accountRow}>
+                  <View style={styles.rowBetween}>
+                    <Text style={[styles.accUser, { flex: 1 }]} numberOfLines={1}>
+                      @{acc.username}
+                    </Text>
+                    {accounts.length > 1 ? (
+                      <SpringPressable onPress={() => handleUnlink(acc.id, acc.username)}>
+                        <Text style={styles.unlinkText}>{sc.unlink}</Text>
+                      </SpringPressable>
+                    ) : null}
+                  </View>
+                  {acc.plants.map((pl) => (
+                    <View key={pl.stationId} style={styles.accStationLine}>
+                      <Text style={[styles.accPlants, { flex: 1 }]} numberOfLines={1}>
+                        {formatPlantDisplayName(pl.plantName)} (<Text numeric>{pl.capacityKwp} kWp</Text>)
+                      </Text>
+                      <SpringPressable
+                        onPress={() => {
+                          triggerHaptic("light");
+                          setRenamingSid(pl.stationId);
+                          setRenameDraft(pl.plantName);
+                          setActiveSheet("rename");
+                        }}
+                        style={styles.inlineRenameAction}
+                        hitSlop={6}
+                      >
+                        <Pencil size={12} color="#2563EB" />
+                        <Text style={[styles.actionLink, { color: "#2563EB", fontSize: 12.5 }]}>
+                          {sc.renameBtn}
+                        </Text>
+                      </SpringPressable>
+                    </View>
+                  ))}
+                </View>
+              ))
+            ) : (
+              <View style={styles.accountRow}>
+                <Text style={styles.accUser}>
+                  @{user.username} · {formatPlantDisplayName(user.plantName || "Solar Plant")}
+                </Text>
+              </View>
+            )}
+
+            {connResult ? (
+              <View style={styles.connNoticeRow}>
+                <Text style={[styles.connResultText, { color: "#059669" }]}>{connResult}</Text>
+              </View>
+            ) : null}
+
+            <IosRowPressable onPress={onOpenLinkAccount} haptic="medium" style={styles.iosLinkRow}>
+              <Text style={styles.iosLinkActionText}>{sc.linkAnother}</Text>
+            </IosRowPressable>
+          </View>
+
+          {/* SECTION 4: REPORTS & APP INSET GROUPED LIST */}
+          <Text style={styles.sectionGroupTitle}>{sc.secAppCap}</Text>
+          <View style={styles.groupCard}>
+            <IosRowPressable
+              onPress={() => handleExportPdf("month")}
+              disabled={Boolean(exportingPdfPeriod)}
+              accessibilityRole="button"
+              accessibilityLabel={sc.exportPdfMonthly}
+              style={[
+                styles.iosRow,
+                styles.rowBottomBorder,
+                { opacity: exportingPdfPeriod ? 0.55 : 1 },
+              ]}
+            >
+              <View style={styles.bareRowIcon}>
+                <FileText size={17} color="#2563EB" />
+              </View>
+              <View style={styles.summaryRowMid}>
+                <Text style={styles.rowTitle}>{sc.exportPdfMonthly}</Text>
+                <Text style={styles.subCaption} numberOfLines={1}>
+                  {sc.exportPdfSub}
+                </Text>
+              </View>
+              {exportingPdfPeriod ? (
+                <ActivityIndicator size="small" color="#2563EB" />
+              ) : (
+                <ChevronRight size={17} color="#C7C7CC" />
+              )}
+            </IosRowPressable>
+
+            <View style={[styles.iosRow, styles.rowBottomBorder]}>
+              <View style={styles.summaryRowMid}>
+                <Text style={styles.rowTitle}>{sc.updatesCap}</Text>
+                <Text style={styles.subCaption} numberOfLines={1}>
+                  {sc.versionLabel} <Text numeric>{otaInfo.appVersion}</Text>
+                  {otaMsg ? ` · ${otaMsg}` : ""}
+                </Text>
+              </View>
+              <SpringPressable
+                onPress={handleCheckUpdates}
+                disabled={otaStatus === "checking" || otaStatus === "downloading"}
+                hitSlop={8}
+              >
+                <Text style={styles.headerTextAction}>
+                  {otaStatus === "checking" || otaStatus === "downloading"
+                    ? "..."
+                    : otaStatus === "ready"
+                    ? "OK"
+                    : sc.checkUpdates}
+                </Text>
               </SpringPressable>
             </View>
-          ) : null}
-        </View>
 
-        {/* GROUP 4: APP & ACCOUNT (Version, Export, Biometric Lock on Sign-In, Sign Out) */}
-        <View style={styles.groupCard}>
-          <SpringPressable
-            onPress={() => toggleGroup("app")}
-            accessibilityLabel={sc.secAppCap}
-            accessibilityState={{ expanded: openGroup === "app" }}
-            style={styles.groupHeaderRow}
-          >
-            <View
-              style={[
-                styles.groupIconWrap,
-                {
-                  backgroundColor: palette.isDark
-                    ? "rgba(148, 163, 184, 0.16)"
-                    : "#F1F5F9",
-                },
-              ]}
+            <View style={styles.iosRow}>
+              <View style={styles.summaryRowMid}>
+                <Text style={styles.rowTitle}>{sc.bioTitle}</Text>
+                <Text style={styles.subCaption}>
+                  {biometricsAvailable ? sc.bioSubAvail : sc.bioSubNone}
+                </Text>
+              </View>
+              <AppleSwitch
+                value={biometricsEnabled}
+                onValueChange={handleToggleBiometrics}
+                disabled={!biometricsAvailable}
+                activeTrackColor="#2563EB"
+                accessibilityLabel={sc.bioTitle}
+              />
+            </View>
+          </View>
+
+          {/* SECTION 5: CLASSIC IOS SIGN-OUT & DESTRUCTIVE GROUP */}
+          <View style={[styles.groupCard, { marginTop: 4 }]}>
+            <IosRowPressable
+              onPress={handleSoftSignOut}
+              style={[styles.iosCenterActionRow, styles.rowBottomBorder]}
             >
-              <UserCheck size={16} color={palette.textPrimary} />
+              <Text style={styles.softLogoutText}>{sc.signOutKeep}</Text>
+            </IosRowPressable>
+            <IosRowPressable onPress={handleForgetSignOut} style={styles.iosCenterActionRow}>
+              <Text style={[styles.forgetText, { color: "#DC2626" }]}>{sc.forgetDevice}</Text>
+            </IosRowPressable>
+          </View>
+        </Animated.ScrollView>
+
+        {/* Bottom Dock Fade Scrim */}
+        <LinearGradient
+          colors={["rgba(244, 246, 250, 0)", "#F4F6FA"]}
+          locations={[0, 0.72]}
+          pointerEvents="none"
+          style={styles.bottomFadeScrim}
+        />
+      </View>
+
+      {/* SHEET 1: TARIFF & BILLING CYCLE */}
+      <AnimatedBottomSheet
+        visible={activeSheet === "savings"}
+        onClose={closeActiveSheet}
+        keyboardAvoiding
+        isDark={palette.isDark}
+      >
+        <View style={styles.sheetHeader}>
+          <Text style={styles.sheetTitle}>{sc.savingOptsCap}</Text>
+          <SpringPressable onPress={closeActiveSheet} style={styles.sheetCloseBtn}>
+            <X size={18} color={palette.textMuted} />
+          </SpringPressable>
+        </View>
+        <ScrollView
+          ref={savingsSheetScrollRef}
+          style={{ maxHeight: sheetScrollMaxH }}
+          contentContainerStyle={{ paddingBottom: 24 }}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.sheetForm}>
+          <View>
+            <Text style={styles.inputLabel}>{sc.tariffLabel}</Text>
+            <TextInput
+              style={styles.input}
+              keyboardType="decimal-pad"
+              value={tariffDraft}
+              onChangeText={setTariffDraft}
+              placeholder="7.35"
+              placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
+            />
+            <View style={styles.presetChipRow}>
+              {[6, 7.5, 9, 10].map((rate) => {
+                const active = Math.abs((parseFloat(tariffDraft) || 0) - rate) < 0.05;
+                return (
+                  <SpringPressable
+                    key={rate}
+                    onPress={() => setTariffDraft(String(rate))}
+                    style={[
+                      styles.quickChipBtn,
+                      active && { backgroundColor: palette.accentColor, borderColor: palette.accentColor },
+                    ]}
+                  >
+                    <Text numeric style={[styles.quickChipText, active && { color: palette.pillText }]}>
+                      ₹{rate}
+                    </Text>
+                  </SpringPressable>
+                );
+              })}
             </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.groupTitle} numberOfLines={1}>
-                {sc.secAppCap}
+          </View>
+
+          <View>
+            <Text style={styles.inputLabel}>{sc.billDayLabel}</Text>
+            <View style={styles.stepperBox}>
+              <SpringPressable
+                onPress={() => setBillingDayDraft((d) => Math.max(1, d - 1))}
+                style={styles.stepMiniBtn}
+              >
+                <Text style={styles.stepMiniChar}>−</Text>
+              </SpringPressable>
+              <Text style={styles.stepMiniVal}>
+                {sc.dayPrefix} <Text numeric>{billingDayDraft}</Text>
               </Text>
-              <Text style={styles.groupSub} numberOfLines={1}>
-                {sc.versionLabel} {otaInfo.appVersion} · {sc.exportPdf}
-              </Text>
+              <SpringPressable
+                onPress={() => setBillingDayDraft((d) => Math.min(28, d + 1))}
+                style={styles.stepMiniBtn}
+              >
+                <Text style={styles.stepMiniChar}>+</Text>
+              </SpringPressable>
             </View>
-            <View style={{ transform: [{ rotate: openGroup === "app" ? "180deg" : "0deg" }] }}>
-              <ChevronDown size={18} color={palette.textMuted} />
-            </View>
+          </View>
+
+          <SpringPressable
+            onPress={() => setShowAdvancedSavingFields((v) => !v)}
+            style={styles.advancedLinkRow}
+          >
+            <Text style={[styles.actionLink, { color: palette.accentColor }]}>
+              {isHi ? "उन्नत आर्थिक विकल्प" : "Escalation & CO₂ Factor"}
+            </Text>
+            <ChevronDown
+              size={16}
+              color={palette.accentColor}
+              style={{ transform: [{ rotate: showAdvancedSavingFields ? "180deg" : "0deg" }] }}
+            />
           </SpringPressable>
 
-          {openGroup === "app" ? (
-            <View style={[styles.groupBody, { borderTopColor: palette.hairline }]}>
-              <View style={styles.rowBetween}>
-                <View style={{ flex: 1, minWidth: 0, marginRight: 10 }}>
-                  <Text style={styles.rowTitle}>{sc.updatesCap}</Text>
-                  <Text style={[styles.subCaption, TABULAR_NUMS]} numberOfLines={1}>
-                    {sc.versionLabel} {otaInfo.appVersion}
-                  </Text>
-                </View>
-                <SpringPressable
-                  onPress={handleCheckUpdates}
-                  disabled={otaStatus === "checking" || otaStatus === "downloading"}
-                >
-                  <Text style={[styles.actionLink, { color: palette.accentColor }]}>
-                    {otaStatus === "checking" || otaStatus === "downloading"
-                      ? "..."
-                      : otaStatus === "ready"
-                      ? "OK"
-                      : sc.checkUpdates}
-                  </Text>
-                </SpringPressable>
-              </View>
-              {otaMsg ? (
-                <Text style={[styles.subCaption, { color: palette.positiveColor, marginTop: 6 }]}>
-                  {otaMsg}
-                </Text>
-              ) : null}
-
-              <View
-                style={[
-                  styles.bioInlineBlock,
-                  { borderTopColor: palette.hairline, marginTop: 14, paddingTop: 14 },
-                ]}
-              >
-                <Text style={styles.rowTitle}>{sc.exportPdf}</Text>
-                <Text style={styles.subCaption}>{sc.exportPdfSub}</Text>
-                <View style={styles.pdfBtnRow}>
-                  {(
-                    [
-                      { period: "day", label: sc.exportPdfDaily },
-                      { period: "week", label: sc.exportPdfWeekly },
-                      { period: "month", label: sc.exportPdfMonthly },
-                    ] as Array<{ period: SolarReportPeriod; label: string }>
-                  ).map((item) => {
-                    const busy = exportingPdfPeriod === item.period;
-                    return (
-                      <SpringPressable
-                        key={item.period}
-                        onPress={() => handleExportPdf(item.period)}
-                        disabled={Boolean(exportingPdfPeriod)}
-                        accessibilityRole="button"
-                        accessibilityLabel={item.label}
-                        style={[
-                          styles.pdfPillBtn,
-                          {
-                            borderColor: palette.cardBorder,
-                            backgroundColor: palette.inputBg,
-                            opacity: exportingPdfPeriod && !busy ? 0.55 : 1,
-                          },
-                        ]}
-                      >
-                        {busy ? (
-                          <ActivityIndicator size="small" color={palette.accentColor} />
-                        ) : (
-                          <Text style={[styles.pdfPillText, { color: palette.accentColor }]}>
-                            {item.label}
-                          </Text>
-                        )}
-                      </SpringPressable>
-                    );
-                  })}
-                </View>
-              </View>
-
-              <View style={[styles.rowBetween, styles.bioInlineBlock, { borderTopColor: palette.hairline }]}>
-                <View style={{ flex: 1, minWidth: 0, marginRight: 12 }}>
-                  <Text style={styles.rowTitle}>{sc.bioTitle}</Text>
-                  <Text style={styles.subCaption}>
-                    {biometricsAvailable ? sc.bioSubAvail : sc.bioSubNone}
-                  </Text>
-                </View>
-                <AppleSwitch
-                  value={biometricsEnabled}
-                  onValueChange={handleToggleBiometrics}
-                  disabled={!biometricsAvailable}
-                  activeTrackColor={palette.accentColor}
-                  accessibilityLabel={sc.bioTitle}
+          {showAdvancedSavingFields ? (
+            <View style={{ gap: 12 }}>
+              <View>
+                <Text style={styles.inputLabel}>{sc.rateRiseLabel}</Text>
+                <TextInput
+                  style={styles.input}
+                  keyboardType="decimal-pad"
+                  value={escalationDraft}
+                  onChangeText={setEscalationDraft}
+                  onFocus={() => scrollSheetTo(savingsSheetScrollRef, 180)}
                 />
               </View>
-
-              <View style={styles.logoutSection}>
-                <SpringPressable onPress={handleSoftSignOut} style={styles.softLogoutBtn}>
-                  <Text style={styles.softLogoutText}>{sc.signOutKeep}</Text>
-                </SpringPressable>
-                <SpringPressable onPress={handleForgetSignOut} style={styles.forgetBtn}>
-                  <Text style={[styles.forgetText, { color: palette.dangerColor }]}>{sc.forgetDevice}</Text>
-                </SpringPressable>
+              <View>
+                <Text style={styles.inputLabel}>{sc.co2FactorLabel}</Text>
+                <TextInput
+                  style={styles.input}
+                  keyboardType="decimal-pad"
+                  value={co2FactorDraft}
+                  onChangeText={setCo2FactorDraft}
+                  onFocus={() => scrollSheetTo(savingsSheetScrollRef, 240)}
+                />
               </View>
             </View>
           ) : null}
+
+          <SpringPressable
+            onPress={handleSaveSavingsOptions}
+            disabled={savingSection === "savings"}
+            style={[styles.savePrimaryBtn, { backgroundColor: palette.accentColor }]}
+          >
+            <Text style={styles.savePrimaryText}>
+              {savingSection === "savings" ? sc.savingBtn : sc.saveLockBtn}
+            </Text>
+          </SpringPressable>
+          </View>
+        </ScrollView>
+      </AnimatedBottomSheet>
+
+      {/* SHEET 2: SYSTEM COST & SUBSIDY */}
+      <AnimatedBottomSheet
+        visible={activeSheet === "capital"}
+        onClose={closeActiveSheet}
+        keyboardAvoiding
+        isDark={palette.isDark}
+      >
+        <View style={styles.sheetHeader}>
+          <Text style={styles.sheetTitle}>{sc.sysCostLabel.replace(/\s*\(₹\)$/, "")}</Text>
+          <SpringPressable onPress={closeActiveSheet} style={styles.sheetCloseBtn}>
+            <X size={18} color={palette.textMuted} />
+          </SpringPressable>
         </View>
-      </ScrollView>
-    );
-});
+        <ScrollView
+          ref={capitalSheetScrollRef}
+          style={{ maxHeight: sheetScrollMaxH }}
+          contentContainerStyle={{ paddingBottom: 24 }}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.sheetForm}>
+          <View>
+            <Text style={styles.inputLabel}>{sc.sysCostLabel}</Text>
+            <TextInput
+              style={styles.input}
+              keyboardType="number-pad"
+              placeholder={sc.costPh}
+              placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
+              value={sysCostDraft}
+              onChangeText={setSysCostDraft}
+            />
+          </View>
+          <View>
+            <Text style={styles.inputLabel}>{sc.subsidyLabel}</Text>
+            <TextInput
+              style={styles.input}
+              keyboardType="number-pad"
+              placeholder="0"
+              placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
+              value={subsidyDraft}
+              onChangeText={setSubsidyDraft}
+              onFocus={() => scrollSheetTo(capitalSheetScrollRef, 80)}
+            />
+          </View>
+          <View style={styles.readonlyBox}>
+            <Text style={styles.kvLabel}>{sc.netInvLabel}</Text>
+            <Text style={[styles.readonlyBoxText, { color: palette.positiveColor }]}>
+              {draftNetCapex != null ? `₹${draftNetCapex.toLocaleString("en-IN")}` : sc.costNotSet}
+            </Text>
+          </View>
+          <SpringPressable
+            onPress={handleSaveCapitalCost}
+            disabled={savingSection === "capital"}
+            style={[styles.savePrimaryBtn, { backgroundColor: palette.accentColor }]}
+          >
+            <Text style={styles.savePrimaryText}>
+              {savingSection === "capital" ? sc.savingBtn : sc.saveLockBtn}
+            </Text>
+          </SpringPressable>
+          </View>
+        </ScrollView>
+      </AnimatedBottomSheet>
+
+      {/* SHEET 3: INVERTER & ARRAY SPECS */}
+      <AnimatedBottomSheet
+        visible={activeSheet === "plant"}
+        onClose={closeActiveSheet}
+        keyboardAvoiding
+        isDark={palette.isDark}
+      >
+        <View style={styles.sheetHeader}>
+          <Text style={styles.sheetTitle}>{sc.plantFinCap}</Text>
+          <SpringPressable onPress={closeActiveSheet} style={styles.sheetCloseBtn}>
+            <X size={18} color={palette.textMuted} />
+          </SpringPressable>
+        </View>
+        <ScrollView
+          ref={plantSheetScrollRef}
+          style={{ maxHeight: sheetScrollMaxH }}
+          contentContainerStyle={{ paddingBottom: 24 }}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.sheetForm}>
+            <View>
+              <Text style={styles.inputLabel}>{sc.plantNameLabel}</Text>
+              <TextInput
+                style={styles.input}
+                placeholder={sc.plantNamePh}
+                placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
+                value={plantNameDraft}
+                onChangeText={setPlantNameDraft}
+              />
+            </View>
+            <View>
+              <Text style={styles.inputLabel}>
+                {sc.dcPanelsLabel}
+                {dcAcRatio ? ` · DC/AC ${dcAcRatio}×` : ""}
+              </Text>
+              <TextInput
+                style={styles.input}
+                keyboardType="decimal-pad"
+                value={dcCapDraft}
+                onChangeText={setDcCapDraft}
+                onFocus={() => scrollSheetTo(plantSheetScrollRef, 40)}
+              />
+            </View>
+            <View>
+              <Text style={styles.inputLabel}>{sc.acInvLabel}</Text>
+              <TextInput
+                style={styles.input}
+                keyboardType="decimal-pad"
+                value={acCapDraft}
+                onChangeText={setAcCapDraft}
+                onFocus={() => scrollSheetTo(plantSheetScrollRef, 95)}
+              />
+            </View>
+            <View>
+              <Text style={styles.inputLabel}>{sc.tiltLabel}</Text>
+              <TextInput
+                style={styles.input}
+                keyboardType="decimal-pad"
+                value={tiltDraft}
+                onChangeText={setTiltDraft}
+                onFocus={() => scrollSheetTo(plantSheetScrollRef, 160)}
+              />
+            </View>
+            <View>
+              <Text style={styles.inputLabel}>{sc.azimuthLabel}</Text>
+              <TextInput
+                style={styles.input}
+                keyboardType="numbers-and-punctuation"
+                value={azimuthDraft}
+                onChangeText={setAzimuthDraft}
+                onFocus={() => scrollSheetTo(plantSheetScrollRef, 225)}
+              />
+              <View style={styles.presetChipRow}>
+                {[
+                  { deg: "0", lbl: isHi ? "दक्षिण 0°" : "South 0°" },
+                  { deg: "-90", lbl: isHi ? "पूर्व -90°" : "East -90°" },
+                  { deg: "90", lbl: isHi ? "पश्चिम 90°" : "West +90°" },
+                ].map((opt) => {
+                  const active = azimuthDraft.trim() === opt.deg;
+                  return (
+                    <SpringPressable
+                      key={opt.deg}
+                      onPress={() => setAzimuthDraft(opt.deg)}
+                      style={[
+                        styles.quickChipBtn,
+                        active && { backgroundColor: palette.accentColor, borderColor: palette.accentColor },
+                      ]}
+                    >
+                      <Text style={[styles.quickChipText, active && { color: palette.pillText }]}>
+                        {opt.lbl}
+                      </Text>
+                    </SpringPressable>
+                  );
+                })}
+              </View>
+            </View>
+            <View>
+              <Text style={styles.inputLabel}>{sc.mountingLabel}</Text>
+              <View style={styles.mountRow}>
+                {(["open_rack", "flush_rcc"] as const).map((mk) => {
+                  const active = mountingDraft === mk;
+                  return (
+                    <SpringPressable
+                      key={mk}
+                      onPress={() => setMountingDraft(mk)}
+                      style={[
+                        styles.mountChip,
+                        active && { backgroundColor: palette.accentColor, borderColor: palette.accentColor },
+                      ]}
+                    >
+                      <Text style={[styles.mountChipText, active && { color: palette.pillText }]}>
+                        {mk === "open_rack" ? sc.mountOpen : sc.mountRoof}
+                      </Text>
+                    </SpringPressable>
+                  );
+                })}
+              </View>
+            </View>
+            <SpringPressable
+              onPress={handleSavePlantSpecs}
+              disabled={savingSection === "plant"}
+              style={[styles.savePrimaryBtn, { backgroundColor: palette.accentColor }]}
+            >
+              <Text style={styles.savePrimaryText}>
+                {savingSection === "plant" ? sc.savingBtn : sc.saveLockBtn}
+              </Text>
+            </SpringPressable>
+          </View>
+        </ScrollView>
+      </AnimatedBottomSheet>
+
+      {/* SHEET 4: ROOFTOP SITE LOCATION */}
+      <AnimatedBottomSheet
+        visible={activeSheet === "location"}
+        onClose={closeActiveSheet}
+        keyboardAvoiding
+        isDark={palette.isDark}
+      >
+        <View style={styles.sheetHeader}>
+          <Text style={styles.sheetTitle}>{sc.locCap}</Text>
+          <SpringPressable onPress={closeActiveSheet} style={styles.sheetCloseBtn}>
+            <X size={18} color={palette.textMuted} />
+          </SpringPressable>
+        </View>
+        <ScrollView
+          style={{ maxHeight: sheetScrollMaxH }}
+          contentContainerStyle={{ paddingBottom: 24 }}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.sheetForm}>
+          {settings && settings.locationConfigured !== false && settings.plantLocation ? (
+            <View style={styles.readonlyBox}>
+              <Text style={styles.kvLabel}>{settings.plantLocation.name}</Text>
+              <Text numeric style={styles.readonlyBoxText}>
+                {Number(settings.plantLocation.lat).toFixed(3)}°N, {Number(settings.plantLocation.lon).toFixed(3)}°E
+              </Text>
+            </View>
+          ) : null}
+
+          <View>
+            <Text style={styles.inputLabel}>{sc.locPh}</Text>
+            <View style={styles.locInputWrap}>
+              <Search size={16} color={palette.textMuted} style={{ marginRight: 8 }} />
+              <TextInput
+                style={styles.locInput}
+                placeholder={sc.locPh}
+                placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
+                value={locQuery}
+                onChangeText={setLocQuery}
+                returnKeyType="search"
+                onSubmitEditing={handleLookupAndSaveLocation}
+              />
+            </View>
+          </View>
+
+          {locStatus ? (
+            <Text style={[styles.subCaption, { color: palette.positiveColor }]}>{locStatus}</Text>
+          ) : null}
+
+          {settings?.locationConfigured === false &&
+          settings.plantLocation?.name &&
+          settings.plantLocation.name !== "Solar Site" ? (
+            <SpringPressable
+              onPress={() =>
+                void commitPartialSettings("location", { plantLocation: settings.plantLocation })
+              }
+              style={[
+                styles.copyIdLocBtn,
+                { backgroundColor: palette.isDark ? "rgba(16, 185, 129, 0.16)" : "#ECFDF5" },
+              ]}
+            >
+              <Text style={[styles.copyIdLocText, { color: palette.positiveColor }]}>
+                {sc.copyId1Loc} ({settings.plantLocation.name})
+              </Text>
+            </SpringPressable>
+          ) : null}
+
+          <SpringPressable
+            onPress={handleLookupAndSaveLocation}
+            disabled={savingSection === "location"}
+            style={[styles.savePrimaryBtn, { backgroundColor: palette.accentColor }]}
+          >
+            <Text style={styles.savePrimaryText}>
+              {savingSection === "location" ? "..." : sc.setSite}
+            </Text>
+          </SpringPressable>
+          </View>
+        </ScrollView>
+      </AnimatedBottomSheet>
+
+      {/* SHEET 5: WASH & ALERT THRESHOLDS */}
+      <AnimatedBottomSheet
+        visible={activeSheet === "wash"}
+        onClose={closeActiveSheet}
+        keyboardAvoiding
+        isDark={palette.isDark}
+      >
+        <View style={styles.sheetHeader}>
+          <Text style={styles.sheetTitle}>{sc.washCap}</Text>
+          <SpringPressable onPress={closeActiveSheet} style={styles.sheetCloseBtn}>
+            <X size={18} color={palette.textMuted} />
+          </SpringPressable>
+        </View>
+        <ScrollView
+          ref={washSheetScrollRef}
+          style={{ maxHeight: sheetScrollMaxH }}
+          contentContainerStyle={{ paddingBottom: 24 }}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.sheetForm}>
+          <View>
+            <Text style={styles.inputLabel}>{sc.washThresholdLabel}</Text>
+            <View style={styles.stepperBox}>
+              <SpringPressable
+                onPress={() => setWashTriggerDraft((v) => Math.max(1, +(v - 0.5).toFixed(1)))}
+                style={styles.stepMiniBtn}
+              >
+                <Text style={styles.stepMiniChar}>−</Text>
+              </SpringPressable>
+              <Text numeric style={styles.stepMiniVal}>
+                {washTriggerDraft.toFixed(1)}%
+              </Text>
+              <SpringPressable
+                onPress={() => setWashTriggerDraft((v) => Math.min(25, +(v + 0.5).toFixed(1)))}
+                style={styles.stepMiniBtn}
+              >
+                <Text style={styles.stepMiniChar}>+</Text>
+              </SpringPressable>
+            </View>
+          </View>
+
+          <View>
+            <Text style={styles.inputLabel}>{sc.offlineDelayLabel}</Text>
+            <View style={styles.stepperBox}>
+              <SpringPressable
+                onPress={() => setOfflineDelayDraft((v) => Math.max(5, v - 5))}
+                style={styles.stepMiniBtn}
+              >
+                <Text style={styles.stepMiniChar}>−</Text>
+              </SpringPressable>
+              <Text numeric style={styles.stepMiniVal}>
+                {offlineDelayDraft}m
+              </Text>
+              <SpringPressable
+                onPress={() => setOfflineDelayDraft((v) => Math.min(240, v + 5))}
+                style={styles.stepMiniBtn}
+              >
+                <Text style={styles.stepMiniChar}>+</Text>
+              </SpringPressable>
+            </View>
+          </View>
+
+          <View>
+            <Text style={styles.inputLabel}>{sc.washCostLabel}</Text>
+            <TextInput
+              style={styles.input}
+              keyboardType="number-pad"
+              value={washCostDraft}
+              onChangeText={setWashCostDraft}
+              onFocus={() => scrollSheetTo(washSheetScrollRef, 120)}
+            />
+          </View>
+
+          <SpringPressable
+            onPress={handleSaveWashThresholds}
+            disabled={savingSection === "wash"}
+            style={[styles.savePrimaryBtn, { backgroundColor: palette.accentColor }]}
+          >
+            <Text style={styles.savePrimaryText}>
+              {savingSection === "wash" ? sc.savingBtn : sc.saveLockBtn}
+            </Text>
+          </SpringPressable>
+          </View>
+        </ScrollView>
+      </AnimatedBottomSheet>
+
+      {/* SHEET 6: PUSH DIAGNOSTICS, TEST & LOGS */}
+      <AnimatedBottomSheet
+        visible={activeSheet === "pushDiag"}
+        onClose={closeActiveSheet}
+        isDark={palette.isDark}
+      >
+        <View style={styles.sheetHeader}>
+          <Text style={styles.sheetTitle}>{sc.alertsCap}</Text>
+          <SpringPressable onPress={closeActiveSheet} style={styles.sheetCloseBtn}>
+            <X size={18} color={palette.textMuted} />
+          </SpringPressable>
+        </View>
+        <ScrollView style={{ maxHeight: sheetScrollMaxH }} showsVerticalScrollIndicator={false}>
+          <View style={styles.notifDiagBox}>
+            <Text style={styles.diagText}>
+              {notifDiag?.permissionGranted ? `✓ ${sc.diagReady}` : `⚠ ${sc.diagNeedPerm}`}
+              {serverDevicesCount > 0 ? (
+                <Text numeric> ({serverDevicesCount} {isHi ? "फ़ोन" : "device"})</Text>
+              ) : null}
+            </Text>
+            <Text style={styles.diagSub}>
+              {sc.diagLastCheck}:{" "}
+              {lastAutoTickIso ? (
+                <Text numeric>{formatDateTimeIST(lastAutoTickIso)}</Text>
+              ) : isHi ? (
+                "इंतज़ार में"
+              ) : (
+                "Waiting for cron"
+              )}
+            </Text>
+            {lastPushError ? (
+              <Text style={styles.diagErrorText}>
+                {isHi ? "पुश त्रुटि:" : "Push error:"} {lastPushError.message}
+              </Text>
+            ) : null}
+            {notifDiag?.isExpoGo ? (
+              <Text style={styles.diagWarnText}>
+                {isHi
+                  ? "Expo Go में बैकग्राउंड पुश नहीं आता — EAS APK इस्तेमाल करें।"
+                  : "Expo Go cannot receive remote FCM push — test on EAS APK build."}
+              </Text>
+            ) : null}
+          </View>
+
+          {/* Stacked Full-Width Push Test Buttons (zero EN/HI button clipping) */}
+          <View style={{ gap: 10 }}>
+            <SpringPressable
+              onPress={() => handleTestNotification(0)}
+              disabled={sendingTestPush || delayCountdownSec !== null}
+              style={[styles.testBtnFullPrimary, { backgroundColor: palette.accentColor }]}
+            >
+              <Text style={styles.testBtnPrimaryText} numberOfLines={1}>
+                {sendingTestPush ? sc.sendingTest : sc.testNotif}
+              </Text>
+            </SpringPressable>
+
+            <SpringPressable
+              onPress={() => handleTestNotification(5)}
+              disabled={sendingTestPush || delayCountdownSec !== null}
+              style={styles.testBtnFullSecondary}
+            >
+              <Text style={styles.testBtnSecondaryText} numberOfLines={1}>
+                {delayCountdownSec !== null
+                  ? `${delayCountdownSec}s — ${isHi ? "लॉक / होम" : "Lock/Home"}`
+                  : sc.testDelayedBtn}
+              </Text>
+            </SpringPressable>
+          </View>
+
+          {delayCountdownSec !== null ? (
+            <Text
+              style={[
+                styles.subCaption,
+                { color: palette.positiveColor, fontWeight: "700", marginTop: 8 },
+              ]}
+            >
+              {sc.sendingDelayed}
+            </Text>
+          ) : null}
+
+          <View style={styles.alertHistoryBox}>
+            <Text style={styles.alertHistoryTitle}>{sc.alertHistoryCap}</Text>
+            {alertHistory.length === 0 ? (
+              <Text style={styles.subCaption}>{sc.noAlertsYet}</Text>
+            ) : (
+              alertHistory.slice(0, 8).map((item) => {
+                const isDelivered = item.receiptStatus === "delivered";
+                const isFailed =
+                  item.receiptStatus === "failed" || item.deliveryStatus === "failed";
+                const statusLabel = isDelivered
+                  ? isHi
+                    ? "पहुँचा"
+                    : "Delivered"
+                  : isFailed
+                  ? isHi
+                    ? "फेल"
+                    : "Failed"
+                  : item.deliveryStatus === "no_devices"
+                  ? isHi
+                    ? "डिवाइस नहीं"
+                    : "No device"
+                  : isHi
+                  ? "भेजा गया"
+                  : "Sent";
+                const statusColor = isDelivered
+                  ? palette.positiveColor
+                  : isFailed
+                  ? palette.dangerColor
+                  : palette.textMuted;
+                return (
+                  <View
+                    key={item.id}
+                    style={[styles.alertHistoryRow, { borderTopColor: palette.hairline }]}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.alertItemTitle} numberOfLines={1}>
+                        {item.title}
+                      </Text>
+                      <Text style={styles.alertItemBody} numberOfLines={2}>
+                        {item.body}
+                      </Text>
+                      <Text numeric style={[styles.alertItemTime, { marginTop: 3 }]}>
+                        {formatDateTimeIST(item.createdAtMs || item.createdAtIso || item.ymd)}
+                      </Text>
+                    </View>
+                    <Text style={[styles.alertStatusTag, { color: statusColor }]}>{statusLabel}</Text>
+                  </View>
+                );
+              })
+            )}
+          </View>
+        </ScrollView>
+      </AnimatedBottomSheet>
+
+      {/* SHEET 7: RENAME PLANT */}
+      <AnimatedBottomSheet
+        visible={activeSheet === "rename"}
+        onClose={() => {
+          setRenamingSid(null);
+          setActiveSheet(null);
+        }}
+        keyboardAvoiding
+        isDark={palette.isDark}
+      >
+        <View style={styles.sheetHeader}>
+          <Text style={styles.sheetTitle}>{sc.renameBtn}</Text>
+          <SpringPressable
+            onPress={() => {
+              setRenamingSid(null);
+              setActiveSheet(null);
+            }}
+            style={styles.sheetCloseBtn}
+          >
+            <X size={18} color={palette.textMuted} />
+          </SpringPressable>
+        </View>
+        <View style={styles.sheetForm}>
+          <View>
+            <Text style={styles.inputLabel}>{sc.plantNameLabel}</Text>
+            <TextInput
+              style={styles.input}
+              value={renameDraft}
+              onChangeText={setRenameDraft}
+              placeholder={sc.plantNamePh}
+              placeholderTextColor={palette.isDark ? "#64748B" : "#9CA3AF"}
+              autoFocus
+            />
+          </View>
+          <SpringPressable
+            onPress={handleSaveRename}
+            disabled={renamingBusy}
+            style={[styles.savePrimaryBtn, { backgroundColor: palette.accentColor }]}
+          >
+            <Text style={styles.savePrimaryText}>
+              {renamingBusy ? sc.savingBtn : copy.common.save}
+            </Text>
+          </SpringPressable>
+        </View>
+      </AnimatedBottomSheet>
+    </>
+  );
+  }
+);
 
 const makeSettingsStyles = (palette: AtmospherePalette, lang: "en" | "hi") =>
   StyleSheet.create({
-    container: { flex: 1 },
-    content: { paddingHorizontal: 18, paddingBottom: 118 },
-    headerRow: {
+    screenRoot: {
+      flex: 1,
+      backgroundColor: "#F4F6FA",
+    },
+    pinnedHeader: {
+      position: "absolute",
+      top: 0,
+      left: 0,
+      right: 0,
+      zIndex: 40,
+      paddingHorizontal: 18,
+      paddingBottom: 8,
+    },
+    headerMistWrap: {
+      position: "absolute",
+      top: 0,
+      left: 0,
+      right: 0,
+    },
+    headerTopRow: {
       flexDirection: "row",
-      alignItems: "flex-start",
+      alignItems: "center",
       justifyContent: "space-between",
+      minHeight: UX_SPACE.headerRowHeight,
+      gap: 8,
+    },
+    plantPillWrap: {
+      flex: 1,
+      minWidth: 0,
+    },
+    plantLightPill: {
+      flexDirection: "row",
+      alignItems: "center",
+      alignSelf: "flex-start",
+      height: 36,
+      maxWidth: "100%",
+      paddingLeft: 12,
+      paddingRight: 11,
+      borderRadius: 999,
+      backgroundColor: "#FFFFFF",
+      gap: 6,
+      shadowColor: "#0F172A",
+      shadowOffset: { width: 0, height: 1 },
+      shadowOpacity: 0.04,
+      shadowRadius: 5,
+      elevation: 1,
+    },
+    liveDot: {
+      width: 7.5,
+      height: 7.5,
+      borderRadius: 4,
+    },
+    plantPillText: {
+      fontSize: 12.5,
+      lineHeight: 17,
+      fontWeight: "600",
+      color: "#0F172A",
+      letterSpacing: -0.15,
+      flexShrink: 1,
+      includeFontPadding: false,
+      textAlignVertical: "center",
+    },
+    container: {
+      flex: 1,
+      backgroundColor: "#F4F6FA",
+    },
+    content: {
+      paddingHorizontal: 18,
+      paddingBottom: 124,
+    },
+    titleBlock: {
       marginBottom: 14,
+      gap: 2,
     },
-    headerTitleWrap: { flex: 1, minWidth: 0, marginRight: 10 },
-    title: { fontSize: 24, fontWeight: "800", letterSpacing: -0.6 },
-    subtitle: { fontSize: 12.5, marginTop: 2, fontWeight: "500" },
+    title: {
+      fontSize: 28,
+      lineHeight: 33,
+      fontWeight: "700",
+      color: "#0F172A",
+      letterSpacing: -0.65,
+    },
+    subtitleLine: {
+      fontSize: 13,
+      lineHeight: 18,
+      fontWeight: "400",
+      color: "#64748B",
+    },
+    scopeBarWrap: {
+      marginBottom: 14,
+      gap: 6,
+    },
+    sectionGroupTitle: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: "#64748B",
+      letterSpacing: -0.1,
+      marginTop: 6,
+      marginBottom: 8,
+      paddingHorizontal: 4,
+    },
+    sectionHeaderInline: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginTop: 6,
+      marginBottom: 8,
+      paddingHorizontal: 4,
+    },
+    sectionGroupTitleInline: {
+      fontSize: 13,
+      fontWeight: "600",
+      color: "#64748B",
+      letterSpacing: -0.1,
+    },
+    statusInlineText: {
+      fontSize: 12.5,
+      fontWeight: "600",
+    },
+    headerTextAction: {
+      fontSize: 13,
+      fontWeight: "500",
+      color: "#2563EB",
+    },
     heroCard: {
-      borderRadius: 22,
-      borderWidth: 1,
-      borderColor: palette.cardBorder,
-      backgroundColor: palette.cardBg,
-      padding: 18,
-      marginBottom: 12,
-      shadowColor: palette.shadowColor,
-      shadowOffset: { width: 0, height: 3 },
-      shadowOpacity: palette.isDark ? 0.2 : 0.04,
-      shadowRadius: 10,
-      elevation: 2,
-    },
-    groupCard: {
-      borderRadius: 20,
-      borderWidth: 1,
-      borderColor: palette.cardBorder,
-      backgroundColor: palette.cardBg,
-      marginBottom: 10,
-      overflow: "hidden",
-      shadowColor: palette.shadowColor,
-      shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: palette.isDark ? 0.16 : 0.03,
+      borderRadius: 16,
+      backgroundColor: "#FFFFFF",
+      padding: 16,
+      marginBottom: 14,
+      shadowColor: "#0F172A",
+      shadowOffset: { width: 0, height: 1 },
+      shadowOpacity: 0.025,
       shadowRadius: 8,
       elevation: 1,
     },
-    groupHeaderRow: {
+    setupCard: {
+      borderRadius: 16,
+      backgroundColor: "#FFFBEB",
+      padding: 16,
+      marginBottom: 14,
+    },
+    setupEyebrow: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: "#B45309",
+      flex: 1,
+    },
+    setupFinishBtn: {
       flexDirection: "row",
       alignItems: "center",
-      paddingHorizontal: 15,
-      paddingVertical: 14,
-      gap: 11,
+      gap: 3,
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 99,
+      backgroundColor: "#2563EB",
     },
-    groupIconWrap: {
-      width: 34,
-      height: 34,
-      borderRadius: 11,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    groupTitle: {
-      fontSize: 15,
-      fontWeight: "700",
-      color: palette.textPrimary,
-      letterSpacing: -0.2,
-    },
-    groupSub: {
+    setupFinishText: {
       fontSize: 11.5,
-      fontWeight: "500",
-      color: palette.textMuted,
-      marginTop: 1.5,
+      fontWeight: "600",
+      color: "#FFFFFF",
+      includeFontPadding: false,
     },
-    groupBody: {
-      paddingHorizontal: 15,
-      paddingBottom: 16,
-      paddingTop: 4,
-      borderTopWidth: StyleSheet.hairlineWidth,
+    setupBarTrack: {
+      height: 5,
+      borderRadius: 99,
+      backgroundColor: "rgba(180, 83, 9, 0.14)",
+      marginVertical: 8,
+      overflow: "hidden",
     },
-    statusDotPill: {
-      paddingHorizontal: 8,
-      paddingVertical: 3,
+    setupBarFill: {
+      height: "100%",
+      backgroundColor: "#D97706",
       borderRadius: 99,
     },
-    statusDotText: {
-      fontSize: 10,
-      fontWeight: "800",
-      letterSpacing: 0.3,
+    setupStepsLine: {
+      fontSize: 12,
+      fontWeight: "400",
+      color: "#92400E",
     },
-    notifDiagBox: {
-      marginTop: 10,
+    groupCard: {
+      borderRadius: 16,
+      backgroundColor: "#FFFFFF",
       marginBottom: 14,
-      padding: 11,
-      borderRadius: 12,
-      backgroundColor: palette.subSurfaceBg,
-      borderWidth: 1,
-      borderColor: palette.cardBorder,
-      gap: 3,
+      overflow: "hidden",
+      shadowColor: "#0F172A",
+      shadowOffset: { width: 0, height: 1 },
+      shadowOpacity: 0.025,
+      shadowRadius: 8,
+      elevation: 1,
     },
-    diagRow: {
+    summaryRow: {
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "space-between",
+      paddingHorizontal: 15,
+      paddingVertical: 13,
+      gap: 11,
+      minHeight: 56,
+    },
+    bareRowIcon: {
+      width: 24,
+      alignItems: "center",
+      justifyContent: "center",
+      flexShrink: 0,
+    },
+    summaryRowMid: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    summaryTitleLine: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+    },
+    summaryRowTitle: {
+      fontSize: 15,
+      fontWeight: "500",
+      color: "#0F172A",
+      flexShrink: 1,
+    },
+    summaryRowSub: {
+      fontSize: 12.5,
+      fontWeight: "400",
+      color: "#64748B",
+    },
+    iosRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      paddingHorizontal: 15,
+      paddingVertical: 12.5,
+      gap: 11,
+      minHeight: 50,
+    },
+    rowBottomBorder: {
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: "rgba(15, 23, 42, 0.08)",
+    },
+    iosLinkRow: {
+      paddingHorizontal: 15,
+      paddingVertical: 14,
+      justifyContent: "center",
+    },
+    iosLinkActionText: {
+      fontSize: 15,
+      fontWeight: "500",
+      color: "#2563EB",
+    },
+    iosCenterActionRow: {
+      minHeight: 48,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: 15,
+    },
+    connNoticeRow: {
+      paddingHorizontal: 15,
+      paddingVertical: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: "rgba(15, 23, 42, 0.08)",
+    },
+    inlineRenameAction: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      paddingVertical: 4,
+      paddingHorizontal: 4,
+    },
+    heroDockDivider: {
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: "rgba(15, 23, 42, 0.08)",
+      marginBottom: 12,
+    },
+    notifDiagBox: {
+      marginBottom: 14,
+      padding: 12,
+      borderRadius: 14,
+      backgroundColor: "#F8FAFC",
+      borderWidth: 1,
+      borderColor: "rgba(15, 23, 42, 0.06)",
+      gap: 4,
     },
     diagText: {
-      fontSize: 12,
+      fontSize: 13,
       fontWeight: "700",
-      color: palette.textPrimary,
+      color: "#0F172A",
     },
     diagSub: {
-      fontSize: 11,
+      fontSize: 12,
       fontWeight: "500",
-      color: palette.textMuted,
+      color: "#64748B",
     },
     diagErrorText: {
-      fontSize: 11,
+      fontSize: 12,
       fontWeight: "600",
-      color: palette.dangerColor,
+      color: "#DC2626",
       marginTop: 2,
     },
     diagWarnText: {
-      fontSize: 11,
+      fontSize: 12,
       fontWeight: "600",
-      color: palette.isDark ? "#FCD34D" : "#B45309",
+      color: "#B45309",
       marginTop: 2,
     },
-    testPushRow: {
-      flexDirection: "row",
-      gap: 8,
-      marginTop: 14,
-    },
-    testBtnPrimary: {
-      flex: 1,
-      height: 40,
-      borderRadius: 11,
+    testBtnFullPrimary: {
+      height: 46,
+      borderRadius: 13,
       alignItems: "center",
       justifyContent: "center",
-      paddingHorizontal: 10,
+      paddingHorizontal: 14,
     },
     testBtnPrimaryText: {
-      color: palette.pillText,
-      fontSize: 12.5,
+      color: "#FFFFFF",
+      fontSize: 13.5,
       fontWeight: "700",
     },
-    testBtnSecondary: {
-      flex: 1.15,
-      height: 40,
-      borderRadius: 11,
+    testBtnFullSecondary: {
+      height: 44,
+      borderRadius: 13,
       borderWidth: 1,
-      borderColor: palette.cardBorder,
-      backgroundColor: palette.inputBg,
+      borderColor: "rgba(15, 23, 42, 0.08)",
+      backgroundColor: "#F8FAFC",
       alignItems: "center",
       justifyContent: "center",
-      paddingHorizontal: 8,
+      paddingHorizontal: 14,
     },
     testBtnSecondaryText: {
-      color: palette.textPrimary,
-      fontSize: 12,
+      color: "#0F172A",
+      fontSize: 13,
       fontWeight: "700",
     },
-    alertStatusCol: {
-      alignItems: "flex-end",
-      justifyContent: "center",
-    },
     alertStatusTag: {
-      fontSize: 10.5,
+      fontSize: 11.5,
       fontWeight: "700",
     },
     bioInlineBlock: {
-      marginTop: 16,
+      marginTop: 14,
       paddingTop: 14,
       borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: "rgba(15, 23, 42, 0.08)",
     },
     heroTopRow: {
       flexDirection: "row",
@@ -2243,45 +2709,67 @@ const makeSettingsStyles = (palette: AtmospherePalette, lang: "en" | "hi") =>
       gap: 8,
       marginBottom: 12,
     },
-    heroPlantName: { fontSize: 16, fontWeight: "800", color: palette.textPrimary, flex: 1, minWidth: 0 },
-    heroLocBadge: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-      paddingHorizontal: 9,
-      paddingVertical: 4,
-      borderRadius: 99,
-      backgroundColor: palette.subSurfaceBg,
-      maxWidth: "46%",
-    },
-    heroLocText: { fontSize: 11, fontWeight: "600", color: palette.textSecondary, flexShrink: 1 },
-    heroColsRow: {
-      flexDirection: "row",
-      alignItems: "stretch",
-      paddingTop: 12,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: palette.hairline,
-    },
-    heroCol: { flex: 1, minWidth: 0, paddingHorizontal: 4, gap: 2 },
-    heroColLabel: { fontSize: 9.5, fontWeight: "700", letterSpacing: 0.4, color: palette.textMuted },
-    heroColVal: { fontSize: 16.5, fontWeight: "800", color: palette.textPrimary },
-    colDivider: { width: StyleSheet.hairlineWidth, backgroundColor: palette.hairline, marginVertical: 2 },
-    sectionBlock: { paddingVertical: 18, borderBottomWidth: StyleSheet.hairlineWidth },
-    sectionHeaderRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      marginBottom: 12,
-      gap: 8,
-    },
-    sectionHeaderLeft: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
+    heroPlantName: {
+      fontSize: 16.5,
+      fontWeight: "600",
+      color: "#0F172A",
       flex: 1,
       minWidth: 0,
     },
-    eyebrow: { fontSize: 10.5, fontWeight: "800", letterSpacing: 0.7, color: palette.textMuted },
+    heroLocBadge: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      paddingHorizontal: 9,
+      paddingVertical: 4.5,
+      borderRadius: 99,
+      backgroundColor: "#EFF6FF",
+      maxWidth: "48%",
+    },
+    heroLocBadgeAmber: {
+      backgroundColor: "#FFFBEB",
+    },
+    heroLocText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: "#1E40AF",
+      flexShrink: 1,
+    },
+    heroColsBox: {
+      flexDirection: "row",
+      alignItems: "stretch",
+    },
+    heroCol: {
+      flex: 1,
+      minWidth: 0,
+      paddingHorizontal: 6,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 2,
+    },
+    heroColLabel: {
+      fontSize: 11,
+      fontWeight: "400",
+      color: "#64748B",
+      includeFontPadding: false,
+    },
+    heroColVal: {
+      fontSize: 15.5,
+      fontWeight: "600",
+      color: "#0F172A",
+    },
+    colDivider: {
+      width: StyleSheet.hairlineWidth,
+      backgroundColor: "rgba(15, 23, 42, 0.08)",
+      marginVertical: 2,
+    },
+    eyebrow: {
+      fontSize: 11,
+      fontWeight: "700",
+      letterSpacing: 0.3,
+      color: "#64748B",
+      marginBottom: 6,
+    },
     savedChip: {
       flexDirection: "row",
       alignItems: "center",
@@ -2289,194 +2777,330 @@ const makeSettingsStyles = (palette: AtmospherePalette, lang: "en" | "hi") =>
       paddingHorizontal: 7,
       paddingVertical: 2,
       borderRadius: 99,
-      backgroundColor: palette.isDark ? "rgba(52, 211, 153, 0.16)" : "rgba(5, 150, 105, 0.12)",
+      backgroundColor: "#ECFDF5",
     },
-    savedChipText: { fontSize: 10.5, fontWeight: "700", color: palette.positiveColor },
+    savedChipText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: "#059669",
+    },
     lockActionPill: {
       flexDirection: "row",
       alignItems: "center",
       gap: 5,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
+      paddingHorizontal: 11,
+      paddingVertical: 6,
       borderRadius: 99,
-      backgroundColor: palette.inputBg,
+      backgroundColor: "#EFF6FF",
       borderWidth: 1,
-      borderColor: palette.cardBorder,
+      borderColor: "rgba(37, 99, 235, 0.22)",
     },
-    lockActionPillCancel: { backgroundColor: palette.subSurfaceBg },
-    editActionText: { fontSize: 11.5, fontWeight: "700" },
-    lockCancelText: { fontSize: 11.5, fontWeight: "700", color: palette.textMuted },
-    quadGrid: { flexDirection: "row", flexWrap: "wrap", rowGap: 14 },
-    quadCell: { width: "50%", paddingRight: 10 },
-    kvLabel: { fontSize: 11, fontWeight: "600", color: palette.textMuted, marginBottom: 2 },
-    kvVal: { fontSize: 15, fontWeight: "700", color: palette.textPrimary },
-    editPanel: { gap: 12 },
-    inputRow: { flexDirection: "row", gap: 10 },
-    inputCol: { flex: 1, minWidth: 0 },
-    inputLabel: { fontSize: 11.5, fontWeight: "600", color: palette.textMuted, marginBottom: 5 },
+    editActionText: {
+      fontSize: 12,
+      fontWeight: "700",
+    },
+    sheetHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 14,
+    },
+    sheetTitle: {
+      fontSize: 18,
+      fontWeight: "800",
+      color: palette.textPrimary,
+      flex: 1,
+      marginRight: 10,
+    },
+    sheetCloseBtn: {
+      width: 32,
+      height: 32,
+      borderRadius: 16,
+      backgroundColor: palette.subSurfaceBg,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    sheetForm: {
+      gap: 14,
+      paddingBottom: 6,
+    },
+    inputLabel: {
+      fontSize: 12.5,
+      fontWeight: "700",
+      color: palette.textSecondary,
+      marginBottom: 6,
+    },
     input: {
       borderWidth: 1,
       borderColor: palette.cardBorder,
       backgroundColor: palette.inputBg,
       color: palette.textPrimary,
-      borderRadius: 12,
-      height: 44,
-      paddingHorizontal: 12,
-      fontSize: 15,
+      borderRadius: 13,
+      height: 48,
+      paddingHorizontal: 14,
+      fontSize: 15.5,
       ...fontRole(lang, "bold"),
+    },
+    presetChipRow: {
+      flexDirection: "row",
+      gap: 8,
+      marginTop: 8,
+    },
+    quickChipBtn: {
+      flex: 1,
+      height: 36,
+      borderRadius: 99,
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.subSurfaceBg,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    quickChipText: {
+      fontSize: 12.5,
+      fontWeight: "700",
+      color: palette.textPrimary,
     },
     readonlyBox: {
       borderWidth: 1,
       borderColor: palette.cardBorder,
       backgroundColor: palette.subSurfaceBg,
-      borderRadius: 12,
-      height: 44,
-      paddingHorizontal: 12,
+      borderRadius: 13,
+      paddingHorizontal: 14,
+      paddingVertical: 11,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
     },
-    readonlyBoxText: { fontSize: 14.5, fontWeight: "700", color: palette.textSecondary },
+    kvLabel: {
+      fontSize: 12.5,
+      fontWeight: "600",
+      color: palette.textMuted,
+    },
+    readonlyBoxText: {
+      fontSize: 15,
+      fontWeight: "800",
+      color: palette.textSecondary,
+    },
     stepperBox: {
       borderWidth: 1,
       borderColor: palette.cardBorder,
       backgroundColor: palette.inputBg,
-      borderRadius: 12,
-      height: 44,
+      borderRadius: 13,
+      height: 48,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      paddingHorizontal: 6,
+      paddingHorizontal: 8,
     },
-    stepMiniBtn: { width: 30, height: 30, borderRadius: 9, alignItems: "center", justifyContent: "center" },
-    stepMiniChar: { fontSize: 18, fontWeight: "600", color: palette.textPrimary },
-    stepMiniVal: { fontSize: 13.5, fontWeight: "700", color: palette.textPrimary },
-    mountRow: { flexDirection: "row", gap: 8 },
+    stepMiniBtn: {
+      width: 36,
+      height: 36,
+      borderRadius: 10,
+      backgroundColor: palette.subSurfaceBg,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    stepMiniChar: {
+      fontSize: 20,
+      fontWeight: "600",
+      color: palette.textPrimary,
+    },
+    stepMiniVal: {
+      fontSize: 15,
+      fontWeight: "800",
+      color: palette.textPrimary,
+    },
+    advancedLinkRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingVertical: 4,
+    },
+    mountRow: {
+      flexDirection: "row",
+      gap: 10,
+    },
     mountChip: {
       flex: 1,
-      height: 40,
-      borderRadius: 11,
+      height: 44,
+      borderRadius: 12,
       borderWidth: 1,
       borderColor: palette.cardBorder,
       backgroundColor: palette.inputBg,
       alignItems: "center",
       justifyContent: "center",
     },
-    mountChipText: { fontSize: 12.5, fontWeight: "700", color: palette.textPrimary },
+    mountChipText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: palette.textPrimary,
+    },
     savePrimaryBtn: {
-      marginTop: 4,
-      height: 44,
-      borderRadius: 13,
+      marginTop: 2,
+      height: 48,
+      borderRadius: 14,
       alignItems: "center",
       justifyContent: "center",
     },
-    savePrimaryText: { color: palette.pillText, fontSize: 13.5, fontWeight: "700" },
-    locLockedRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
-    locCurrentName: { fontSize: 14.5, fontWeight: "700", color: palette.textPrimary, flexShrink: 1 },
-    locCoords: { fontSize: 12, fontWeight: "500", color: palette.textMuted },
-    locSearchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+    savePrimaryText: {
+      color: "#FFFFFF",
+      fontSize: 14.5,
+      fontWeight: "700",
+    },
     locInputWrap: {
+      flexDirection: "row",
+      alignItems: "center",
+      borderWidth: 1,
+      borderColor: palette.cardBorder,
+      backgroundColor: palette.inputBg,
+      borderRadius: 13,
+      height: 48,
+      paddingHorizontal: 13,
+    },
+    locInput: {
       flex: 1,
-      flexDirection: "row",
-      alignItems: "center",
-      borderWidth: 1,
-      borderColor: palette.cardBorder,
-      backgroundColor: palette.inputBg,
-      borderRadius: 12,
-      height: 44,
-      paddingHorizontal: 11,
+      fontSize: 15,
+      color: palette.textPrimary,
+      ...fontRole(lang, "semibold"),
     },
-    locInput: { flex: 1, fontSize: 13.5, color: palette.textPrimary, ...fontRole(lang, "semibold") },
-    locLookupBtn: {
-      height: 44,
-      paddingHorizontal: 14,
-      borderRadius: 12,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    locLookupBtnText: { color: palette.pillText, fontSize: 12.5, fontWeight: "700" },
-    rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
-    rowTitle: { fontSize: 15, fontWeight: "700", color: palette.textPrimary },
-    subCaption: { fontSize: 12, color: palette.textMuted, marginTop: 2, lineHeight: 17 },
-    actionLink: { fontSize: 13, fontWeight: "700" },
-    washQuickRow: { flexDirection: "row", gap: 6 },
-    washChipBtn: {
-      paddingHorizontal: 10,
-      paddingVertical: 6,
-      borderRadius: 10,
-      borderWidth: 1,
-      borderColor: palette.cardBorder,
-      backgroundColor: palette.inputBg,
-    },
-    washChipText: { fontSize: 11.5, fontWeight: "700", color: palette.textPrimary },
-    washList: { marginTop: 12 },
-    washEventRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      paddingVertical: 9,
-      borderTopWidth: StyleSheet.hairlineWidth,
-    },
-    washDateText: { fontSize: 13.5, fontWeight: "700", color: palette.textPrimary },
-    washNoteText: { fontSize: 11.5, color: palette.textMuted, marginTop: 1 },
-    deleteWashBtn: { padding: 6 },
-    accountRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      paddingVertical: 10,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-    },
-    accUser: { fontSize: 14.5, fontWeight: "700", color: palette.textPrimary },
-    accPlants: { fontSize: 12, color: palette.textMuted, marginTop: 2 },
-    unlinkText: { fontSize: 12.5, fontWeight: "600", color: palette.dangerColor, marginLeft: 10 },
-    connResultText: { fontSize: 12, fontWeight: "600", marginTop: 8 },
-    addAccountWrap: { marginTop: 14, borderRadius: 14, overflow: "hidden" },
-    addAccountBtn: { height: 46, alignItems: "center", justifyContent: "center" },
-    addAccountText: { color: palette.pillText, fontSize: 13.5, fontWeight: "700" },
-    serverFlagsList: { marginTop: 14, gap: 12 },
-    flagRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
-    flagLabel: { fontSize: 13, fontWeight: "600", color: palette.textSecondary, flex: 1, minWidth: 0 },
-    pdfBtnRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10 },
-    pdfPillBtn: {
-      paddingHorizontal: 12,
+    copyIdLocBtn: {
+      alignSelf: "flex-start",
+      paddingHorizontal: 13,
       paddingVertical: 8,
-      borderRadius: 11,
-      borderWidth: 1,
-      minHeight: 36,
-      alignItems: "center",
-      justifyContent: "center",
+      borderRadius: 99,
     },
-    pdfPillText: { fontSize: 12.5, fontWeight: "700" },
-    alertHistoryBox: { marginTop: 16, gap: 6 },
-    alertHistoryTitle: { fontSize: 12, fontWeight: "700", color: palette.textSecondary, marginBottom: 2 },
+    copyIdLocText: {
+      fontSize: 12.5,
+      fontWeight: "700",
+    },
+    rowBetween: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "center",
+      gap: 10,
+    },
+    rowTitle: {
+      fontSize: 15,
+      fontWeight: "500",
+      color: "#0F172A",
+    },
+    subCaption: {
+      fontSize: 12.5,
+      fontWeight: "400",
+      color: "#64748B",
+      marginTop: 2,
+      lineHeight: 17,
+    },
+    actionLink: {
+      fontSize: 13,
+      fontWeight: "500",
+    },
+    accountRow: {
+      paddingHorizontal: 15,
+      paddingVertical: 12,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: "rgba(15, 23, 42, 0.08)",
+      flexDirection: "column",
+      alignItems: "stretch",
+    },
+    accUser: {
+      fontSize: 14.5,
+      fontWeight: "600",
+      color: "#0F172A",
+    },
+    accStationLine: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginTop: 6,
+      gap: 10,
+    },
+    accPlants: {
+      fontSize: 13,
+      fontWeight: "400",
+      color: "#64748B",
+    },
+    unlinkText: {
+      fontSize: 13,
+      fontWeight: "500",
+      color: "#DC2626",
+      marginLeft: 10,
+    },
+    connResultText: {
+      fontSize: 12.5,
+      fontWeight: "500",
+    },
+    serverFlagsList: {
+      paddingHorizontal: 15,
+      paddingVertical: 12,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: "rgba(15, 23, 42, 0.08)",
+      backgroundColor: "#FAFBFE",
+      gap: 13,
+    },
+    flagRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 12,
+    },
+    flagLabel: {
+      fontSize: 13.5,
+      fontWeight: "400",
+      color: "#334155",
+      flex: 1,
+      minWidth: 0,
+    },
+    alertHistoryBox: {
+      marginTop: 18,
+      gap: 6,
+    },
+    alertHistoryTitle: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: palette.textSecondary,
+      marginBottom: 2,
+    },
     alertHistoryRow: {
       flexDirection: "row",
       alignItems: "flex-start",
       justifyContent: "space-between",
       gap: 10,
-      paddingTop: 8,
+      paddingTop: 9,
       borderTopWidth: StyleSheet.hairlineWidth,
     },
-    alertItemTitle: { fontSize: 12.5, fontWeight: "700", color: palette.textPrimary },
-    alertItemBody: { fontSize: 11.5, color: palette.textMuted, marginTop: 2, lineHeight: 16 },
-    alertItemTime: { fontSize: 10.5, fontWeight: "600", color: palette.textMuted },
-    skyStrip: { flexDirection: "row", gap: 8, paddingVertical: 2 },
-    skyChip: {
-      paddingHorizontal: 13,
-      paddingVertical: 8,
-      borderRadius: 99,
-      borderWidth: 1,
-      borderColor: palette.cardBorder,
-      backgroundColor: palette.inputBg,
+    alertItemTitle: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: palette.textPrimary,
     },
-    skyChipText: { fontSize: 12, fontWeight: "600", color: palette.textPrimary },
-    logoutSection: { paddingTop: 24, gap: 12 },
-    softLogoutBtn: {
-      height: 48,
-      borderRadius: 14,
-      borderWidth: 1,
-      borderColor: palette.cardBorder,
-      backgroundColor: palette.inputBg,
-      alignItems: "center",
-      justifyContent: "center",
+    alertItemBody: {
+      fontSize: 12,
+      color: palette.textMuted,
+      marginTop: 2,
+      lineHeight: 17,
     },
-    softLogoutText: { fontSize: 14, fontWeight: "700", color: palette.textPrimary },
-    forgetBtn: { height: 44, alignItems: "center", justifyContent: "center" },
-    forgetText: { fontSize: 13.5, fontWeight: "600" },
+    alertItemTime: {
+      fontSize: 11.5,
+      fontWeight: "600",
+      color: palette.textMuted,
+    },
+    softLogoutText: {
+      fontSize: 15,
+      fontWeight: "500",
+      color: "#0F172A",
+    },
+    forgetText: {
+      fontSize: 15,
+      fontWeight: "500",
+    },
+    bottomFadeScrim: {
+      position: "absolute",
+      left: 0,
+      right: 0,
+      bottom: 0,
+      height: 92,
+      zIndex: 15,
+    },
   });

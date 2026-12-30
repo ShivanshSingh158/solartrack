@@ -35,17 +35,16 @@ import { registerSolarBackgroundTask } from "./src/services/backgroundSolarTask"
 import { solarClient, UserProfile } from "./src/api/solarClient";
 import { LanguageProvider, useAppLanguage } from "./src/context/LanguageContext";
 import { SolarAppProvider, useSolarActions, useSolarMeta } from "./src/context/SolarAppContext";
-import { TabActiveContext } from "./src/context/TabActiveContext";
+import { TabActiveContext, emitTabScrollToTop } from "./src/context/TabActiveContext";
 import { CockpitScreen } from "./src/screens/CockpitScreen";
-import { AtmosphericBackground } from "./src/components/AtmosphericBackground";
-import { enableAndroidLayoutAnimations, TAB_SWITCH_SPRING_CONFIG } from "./src/components/AppleMotion";
+import { LoginScreen } from "./src/screens/LoginScreen";
+import { enableAndroidLayoutAnimations } from "./src/components/AppleMotion";
 import { FloatingPillTabBar, TabId, TabItemDef } from "./src/components/FloatingPillTabBar";
+import { SolarToastHudHost } from "./src/components/SolarToastHud";
 import { triggerHaptic } from "./src/api/secureVault";
-import { getAtmospherePalette } from "./src/theme/solarTheme";
+import { FIXED_LIGHT_TAB_PALETTE } from "./src/theme/solarTheme";
+import type { PendingSettingsAction } from "./src/screens/SettingsScreen";
 
-const LoginScreen = lazy(() =>
-  import("./src/screens/LoginScreen").then((m) => ({ default: m.LoginScreen }))
-);
 const HistoryScreen = lazy(() =>
   import("./src/screens/HistoryScreen").then((m) => ({ default: m.HistoryScreen }))
 );
@@ -73,7 +72,7 @@ function warmLazyTabChunks(): void {
 }
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
-SystemUI.setBackgroundColorAsync("#F6F6F3").catch(() => {});
+SystemUI.setBackgroundColorAsync("#F4F6FA").catch(() => {});
 enableAndroidLayoutAnimations();
 
 const TAB_ICONS: Array<{ id: TabId; Icon: TabItemDef["Icon"] }> = [
@@ -84,103 +83,38 @@ const TAB_ICONS: Array<{ id: TabId; Icon: TabItemDef["Icon"] }> = [
   { id: "settings", Icon: Settings },
 ];
 
-const TAB_ORDER: Record<TabId, number> = {
-  cockpit: 0,
-  history: 1,
-  diagnostics: 2,
-  savings: 3,
-  settings: 4,
-};
-
 const TabSceneContainer: React.FC<{
   active: boolean;
-  outgoing: boolean;
-  dir: 1 | -1;
   mounted: boolean;
-  switchAnim: Animated.Value;
   children: React.ReactNode;
-}> = React.memo(({ active, outgoing, dir, mounted, switchAnim, children }) => {
-  const animatedSceneStyle = useMemo(() => {
-    if (active) {
-      return [
-        styles.tabScreen,
-        styles.tabScreenActive,
-        {
-          opacity: switchAnim.interpolate({
-            inputRange: [0, 0.35, 1],
-            outputRange: [0.4, 0.94, 1],
-          }),
-          transform: [
-            {
-              translateX: switchAnim.interpolate({
-                inputRange: [0, 1],
-                outputRange: [20 * dir, 0],
-              }),
-            },
-          ],
-        },
-      ];
-    }
-    if (outgoing) {
-      return [
-        styles.tabScreen,
-        styles.tabScreenOutgoing,
-        {
-          opacity: switchAnim.interpolate({
-            inputRange: [0, 0.65, 1],
-            outputRange: [1, 0.25, 0],
-          }),
-          transform: [
-            {
-              translateX: switchAnim.interpolate({
-                inputRange: [0, 1],
-                outputRange: [0, -14 * dir],
-              }),
-            },
-          ],
-        },
-      ];
-    }
-    return [styles.tabScreen, styles.tabScreenInactive];
-  }, [active, outgoing, dir, switchAnim]);
-
+}> = React.memo(({ active, mounted, children }) => {
   if (!mounted && !active) return null;
 
   return (
     <TabActiveContext.Provider value={active}>
-      <Animated.View
+      <View
         collapsable={false}
-        renderToHardwareTextureAndroid={outgoing}
-        shouldRasterizeIOS={outgoing}
-        style={animatedSceneStyle}
+        style={[
+          styles.tabScreen,
+          active ? styles.tabScreenActive : styles.tabScreenInactive,
+        ]}
         pointerEvents={active ? "auto" : "none"}
         accessibilityElementsHidden={!active}
         importantForAccessibility={active ? "auto" : "no-hide-descendants"}
       >
         {children}
-      </Animated.View>
+      </View>
     </TabActiveContext.Provider>
   );
 });
 
 const MainShell: React.FC = React.memo(() => {
-  const { user, activeContext, atmosphereMode, isForeground } = useSolarMeta();
+  const { user, activeContext } = useSolarMeta();
   const { setActiveContext, updateUserProfile, dispatchBackPress } = useSolarActions();
   const { lang, copy } = useAppLanguage();
-  const [navState, setNavState] = useState<{
-    active: TabId;
-    prev: TabId | null;
-    dir: 1 | -1;
-  }>({
-    active: "cockpit",
-    prev: null,
-    dir: 1,
-  });
-  const activeTab = navState.active;
-  const navStateRef = useRef(navState);
-  navStateRef.current = navState;
-  const switchAnim = useRef(new Animated.Value(1)).current;
-  const switchCompositeRef = useRef<Animated.CompositeAnimation | null>(null);
+  const [activeTab, setActiveTab] = useState<TabId>("cockpit");
+  const activeTabRef = useRef<TabId>(activeTab);
+  activeTabRef.current = activeTab;
   const [mountedTabs, setMountedTabs] = useState<Record<TabId, boolean>>({
     cockpit: true,
     history: false,
@@ -192,9 +126,11 @@ const MainShell: React.FC = React.memo(() => {
   const [linkOpen, setLinkOpen] = useState(false);
   const [hasOpenedSwitcher, setHasOpenedSwitcher] = useState(false);
   const [hasOpenedLink, setHasOpenedLink] = useState(false);
+  const [cockpitHeaderLight, setCockpitHeaderLight] = useState(true);
+  const [pendingSettingsAction, setPendingSettingsAction] =
+    useState<PendingSettingsAction | null>(null);
 
-  // Pre-warm lazy tab JS bundles during idle without mounting offscreen native View trees
-  // until the user actually navigates to a tab.
+  // Pre-warm lazy tab JS bundles shortly after initial render without mounting offscreen trees early.
   useEffect(() => {
     let cancelled = false;
     let timerId: ReturnType<typeof setTimeout> | null = null;
@@ -202,7 +138,7 @@ const MainShell: React.FC = React.memo(() => {
       if (cancelled) return;
       timerId = setTimeout(() => {
         if (!cancelled) warmLazyTabChunks();
-      }, 1400);
+      }, 500);
     });
     return () => {
       cancelled = true;
@@ -216,47 +152,11 @@ const MainShell: React.FC = React.memo(() => {
     [copy]
   );
 
-  const handleSelectTab = useCallback(
-    (nextTab: TabId) => {
-      const curr = navStateRef.current;
-      if (nextTab === curr.active) return;
-      setMountedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
-      const dir: 1 | -1 = TAB_ORDER[nextTab] >= TAB_ORDER[curr.active] ? 1 : -1;
-      if (switchCompositeRef.current) {
-        switchCompositeRef.current.stop();
-        switchCompositeRef.current = null;
-      }
-      // Reset synchronously before commit so frame 0 of the incoming scene starts offset without flashing
-      switchAnim.setValue(0);
-      setNavState({ active: nextTab, prev: curr.active, dir });
-    },
-    [switchAnim]
-  );
-
-  useEffect(() => {
-    if (!navState.prev) return;
-    const composite = Animated.spring(switchAnim, {
-      toValue: 1,
-      ...TAB_SWITCH_SPRING_CONFIG,
-    });
-    switchCompositeRef.current = composite;
-    composite.start(({ finished }) => {
-      if (switchCompositeRef.current === composite) {
-        switchCompositeRef.current = null;
-      }
-      if (finished) {
-        setNavState((s) =>
-          s.prev === navState.prev && s.active === navState.active ? { ...s, prev: null } : s
-        );
-      }
-    });
-    return () => {
-      composite.stop();
-      if (switchCompositeRef.current === composite) {
-        switchCompositeRef.current = null;
-      }
-    };
-  }, [navState.active, navState.prev, switchAnim]);
+  const handleSelectTab = useCallback((nextTab: TabId) => {
+    if (nextTab === activeTabRef.current) return;
+    setMountedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
+    setActiveTab(nextTab);
+  }, []);
 
   useEffect(() => {
     syncPushDeviceWithServer({
@@ -308,6 +208,14 @@ const MainShell: React.FC = React.memo(() => {
     handleSelectTab("history");
   }, [handleSelectTab]);
 
+  const handleNavigateDiagnostics = useCallback(() => {
+    handleSelectTab("diagnostics");
+  }, [handleSelectTab]);
+
+  const handleNavigateSavings = useCallback(() => {
+    handleSelectTab("savings");
+  }, [handleSelectTab]);
+
   const handleOpenSwitcher = useCallback(() => {
     setHasOpenedSwitcher(true);
     setSwitcherOpen(true);
@@ -324,62 +232,88 @@ const MainShell: React.FC = React.memo(() => {
     () => (
       <CockpitScreen
         onNavigateHistory={handleNavigateHistory}
+        onNavigateDiagnostics={handleNavigateDiagnostics}
+        onNavigateSavings={handleNavigateSavings}
         onOpenContextSwitcher={handleOpenSwitcher}
         onOpenLinkAccount={handleOpenLink}
+        onHeaderLightChange={setCockpitHeaderLight}
       />
     ),
-    [handleNavigateHistory, handleOpenSwitcher, handleOpenLink]
+    [
+      handleNavigateHistory,
+      handleNavigateDiagnostics,
+      handleNavigateSavings,
+      handleOpenSwitcher,
+      handleOpenLink,
+    ]
   );
   const historyScene = useMemo(
     () => (
       <Suspense fallback={null}>
-        <HistoryScreen />
+        <HistoryScreen onOpenContextSwitcher={handleOpenSwitcher} />
       </Suspense>
     ),
-    []
+    [handleOpenSwitcher]
   );
   const handleOpenSettingsForStation = useCallback(
     (sid?: string) => {
-      if (sid && sid !== "combined") {
-        setActiveContext(sid);
-      }
+      setPendingSettingsAction({
+        stationId: sid,
+        sheet: "capital",
+        seq: Date.now(),
+      });
       handleSelectTab("settings");
     },
-    [setActiveContext, handleSelectTab]
+    [handleSelectTab]
   );
+
+  const handleConsumePendingSettingsAction = useCallback(() => {
+    setPendingSettingsAction(null);
+  }, []);
 
   const diagnosticsScene = useMemo(
     () => (
       <Suspense fallback={null}>
-        <DiagnosticsScreen />
+        <DiagnosticsScreen onOpenContextSwitcher={handleOpenSwitcher} />
       </Suspense>
     ),
-    []
+    [handleOpenSwitcher]
   );
   const savingsScene = useMemo(
     () => (
       <Suspense fallback={null}>
-        <SavingsScreen onOpenSettingsForStation={handleOpenSettingsForStation} />
+        <SavingsScreen
+          onOpenContextSwitcher={handleOpenSwitcher}
+          onOpenSettingsForStation={handleOpenSettingsForStation}
+        />
       </Suspense>
     ),
-    [handleOpenSettingsForStation]
+    [handleOpenSwitcher, handleOpenSettingsForStation]
   );
   const settingsScene = useMemo(
     () => (
       <Suspense fallback={null}>
-        <SettingsScreen onOpenLinkAccount={handleOpenLink} />
+        <SettingsScreen
+          onOpenContextSwitcher={handleOpenSwitcher}
+          onOpenLinkAccount={handleOpenLink}
+          pendingAction={pendingSettingsAction}
+          onConsumePendingAction={handleConsumePendingSettingsAction}
+        />
       </Suspense>
     ),
-    [handleOpenLink]
+    [
+      handleOpenSwitcher,
+      handleOpenLink,
+      pendingSettingsAction,
+      handleConsumePendingSettingsAction,
+    ]
   );
 
-  const palette = getAtmospherePalette(atmosphereMode);
+  const palette = FIXED_LIGHT_TAB_PALETTE;
 
   useEffect(() => {
-    SystemUI.setBackgroundColorAsync(
-      palette.isDark ? "#070B14" : palette.canvasGradient[0]
-    ).catch(() => {});
-  }, [palette.isDark, palette.canvasGradient]);
+    SystemUI.setBackgroundColorAsync("#F4F6FA").catch(() => {});
+  }, []);
 
   useEffect(() => {
     let promptShown = false;
@@ -406,56 +340,42 @@ const MainShell: React.FC = React.memo(() => {
   }, [lang]);
 
   return (
-    <View style={[styles.root, { backgroundColor: palette.canvasGradient[0] }]}>
-      <ExpoStatusBar style={palette.isDark ? "light" : "dark"} />
-      <AtmosphericBackground mode={atmosphereMode} isForeground={isForeground} />
+    <View style={[styles.root, { backgroundColor: "#F4F6FA" }]}>
+      <ExpoStatusBar
+        style={activeTab === "cockpit" ? (cockpitHeaderLight ? "dark" : "light") : "dark"}
+      />
       <View style={styles.screenArea}>
         <TabSceneContainer
           active={activeTab === "cockpit"}
-          outgoing={navState.prev === "cockpit"}
-          dir={activeTab === "cockpit" || navState.prev === "cockpit" ? navState.dir : 1}
           mounted={mountedTabs.cockpit}
-          switchAnim={switchAnim}
         >
           {cockpitScene}
         </TabSceneContainer>
 
         <TabSceneContainer
           active={activeTab === "history"}
-          outgoing={navState.prev === "history"}
-          dir={activeTab === "history" || navState.prev === "history" ? navState.dir : 1}
           mounted={mountedTabs.history}
-          switchAnim={switchAnim}
         >
           {historyScene}
         </TabSceneContainer>
 
         <TabSceneContainer
           active={activeTab === "diagnostics"}
-          outgoing={navState.prev === "diagnostics"}
-          dir={activeTab === "diagnostics" || navState.prev === "diagnostics" ? navState.dir : 1}
           mounted={mountedTabs.diagnostics}
-          switchAnim={switchAnim}
         >
           {diagnosticsScene}
         </TabSceneContainer>
 
         <TabSceneContainer
           active={activeTab === "savings"}
-          outgoing={navState.prev === "savings"}
-          dir={activeTab === "savings" || navState.prev === "savings" ? navState.dir : 1}
           mounted={mountedTabs.savings}
-          switchAnim={switchAnim}
         >
           {savingsScene}
         </TabSceneContainer>
 
         <TabSceneContainer
           active={activeTab === "settings"}
-          outgoing={navState.prev === "settings"}
-          dir={activeTab === "settings" || navState.prev === "settings" ? navState.dir : 1}
           mounted={mountedTabs.settings}
-          switchAnim={switchAnim}
         >
           {settingsScene}
         </TabSceneContainer>
@@ -464,9 +384,12 @@ const MainShell: React.FC = React.memo(() => {
       <FloatingPillTabBar
         activeTab={activeTab}
         onSelect={handleSelectTab}
+        onReselect={emitTabScrollToTop}
         tabs={tabs}
-        isDark={palette.isDark}
+        isDark={false}
       />
+
+      <SolarToastHudHost />
 
       {hasOpenedSwitcher ? (
         <Suspense fallback={null}>
@@ -474,7 +397,7 @@ const MainShell: React.FC = React.memo(() => {
             visible={switcherOpen}
             plants={user.plants || []}
             activeContext={activeContext}
-            isDark={palette.isDark}
+            isDark={false}
             palette={palette}
             onSelect={setActiveContext}
             onAddAccount={handleOpenLink}
@@ -487,7 +410,7 @@ const MainShell: React.FC = React.memo(() => {
         <Suspense fallback={null}>
           <LinkAccountModal
             visible={linkOpen}
-            isDark={palette.isDark}
+            isDark={false}
             palette={palette}
             onClose={handleCloseLink}
             onLinked={updateUserProfile}
@@ -543,6 +466,29 @@ class SolarErrorBoundary extends React.Component<
     );
   }
 }
+
+const AuthTransitionStage: React.FC<{
+  routeKey: "auth" | "app";
+  children: React.ReactNode;
+}> = React.memo(({ routeKey, children }) => {
+  const fadeAnim = useRef(new Animated.Value(1)).current;
+  const prevKeyRef = useRef(routeKey);
+
+  useEffect(() => {
+    if (prevKeyRef.current !== routeKey) {
+      prevKeyRef.current = routeKey;
+      fadeAnim.setValue(0.2);
+      Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 210,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [routeKey, fadeAnim]);
+
+  return <Animated.View style={[styles.root, { opacity: fadeAnim }]}>{children}</Animated.View>;
+});
 
 export default function App() {
   const [fontsLoaded, fontError] = useFonts({
@@ -639,7 +585,7 @@ export default function App() {
   if (loading || !fontsReady) {
     return (
       <SafeAreaProvider>
-        <View style={[styles.bootScreen, { backgroundColor: "#F6F6F3" }]} />
+        <View style={[styles.bootScreen, { backgroundColor: "#F4F6FA" }]} />
       </SafeAreaProvider>
     );
   }
@@ -649,18 +595,18 @@ export default function App() {
       <SolarErrorBoundary>
         <LanguageProvider>
           <Animated.View style={[styles.root, { opacity: bootFade }]}>
-            {!user ? (
-              <View style={[styles.root, { backgroundColor: "#F6F6F3" }]}>
-                <ExpoStatusBar style="dark" />
-                <Suspense fallback={null}>
+            <AuthTransitionStage routeKey={user ? "app" : "auth"}>
+              {!user ? (
+                <View style={[styles.root, { backgroundColor: "#F4F6FA" }]}>
+                  <ExpoStatusBar style="dark" />
                   <LoginScreen onLoginSuccess={handleLoginSuccess} />
-                </Suspense>
-              </View>
-            ) : (
-              <SolarAppProvider initialUser={user} onLogoutComplete={handleLogoutComplete}>
-                <MainShell />
-              </SolarAppProvider>
-            )}
+                </View>
+              ) : (
+                <SolarAppProvider initialUser={user} onLogoutComplete={handleLogoutComplete}>
+                  <MainShell />
+                </SolarAppProvider>
+              )}
+            </AuthTransitionStage>
           </Animated.View>
         </LanguageProvider>
       </SolarErrorBoundary>
@@ -727,9 +673,6 @@ const styles = StyleSheet.create({
   tabScreenActive: {
     opacity: 1,
     zIndex: 2,
-  },
-  tabScreenOutgoing: {
-    zIndex: 1,
   },
   tabScreenInactive: {
     opacity: 0,

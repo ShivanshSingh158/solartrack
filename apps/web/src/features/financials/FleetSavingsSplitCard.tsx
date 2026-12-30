@@ -26,64 +26,59 @@ export const FleetSavingsSplitCard: React.FC<FleetSavingsSplitCardProps> = ({
   return (
     <section
       aria-labelledby={tableId}
-      className="apple-glass-static rounded-3xl p-4 sm:p-5 space-y-4 border border-slate-200/80"
+      className="ux-surface-card p-5 sm:p-6 space-y-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-700 shrink-0">
+          <div className="w-8 h-8 rounded-2xl bg-emerald-500/10 flex items-center justify-center text-emerald-700 shrink-0">
             <PieChart className="w-4 h-4" />
           </div>
           <div>
-            <h3 id={tableId} className="text-[14.5px] font-extrabold text-slate-900 tracking-tight">
-              Combined Fleet Savings & System Contribution Split
+            <h3 id={tableId} className="text-[15px] font-bold text-slate-900 tracking-tight">
+              Fleet Savings &amp; Split
             </h3>
-            <p className="text-[11.5px] text-slate-500 font-medium">
+            <p className="text-[11.5px] text-slate-400 font-medium">
               Unified returns across all connected meters, plus each rooftop&apos;s share
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-bold">
-          <span className="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 inline-flex items-center gap-1.5">
+          <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 inline-flex items-center gap-1.5">
             <Coins className="w-3.5 h-3.5" />
-            Fleet Saved: {formatInr(fleetSavings.savings.lifetimeInr)}
+            {formatInr(fleetSavings.savings.lifetimeInr)} saved
           </span>
-          {fleetSavings.payback.lcoeInrPerKwh != null && (
-            <span className="px-3 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-800">
-              Solar Cost: ₹{fleetSavings.payback.lcoeInrPerKwh.toFixed(2)}/unit
-            </span>
-          )}
           {fleetSavings.payback.estimatedYears != null && (
-            <span className="px-3 py-1 rounded-full bg-sky-50 border border-sky-200 text-sky-900">
-              Combined Payback: {fleetSavings.payback.estimatedYears} yrs
+            <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-800">
+              {fleetSavings.payback.estimatedYears} yrs payback
             </span>
           )}
         </div>
       </div>
 
-      {/* Unified KPI Summary Strip */}
+      {/* Unified KPI Summary Strip (3-level hierarchy, zero competing borders) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="rounded-2xl bg-white/90 border border-slate-200/80 p-3">
-          <div className="text-[10.5px] font-bold text-slate-400 uppercase">Today Combined</div>
-          <div className="text-[18px] font-black text-slate-900 tabular-nums mt-0.5">
+        <div className="rounded-2xl bg-slate-50/70 p-3.5">
+          <div className="text-[10.5px] font-bold text-slate-400 uppercase tracking-wider">Today</div>
+          <div className="text-[20px] font-extrabold text-slate-900 tabular-nums mt-1 leading-none">
             {formatInr(fleetSavings.savings.todayInr)}
           </div>
         </div>
-        <div className="rounded-2xl bg-white/90 border border-slate-200/80 p-3">
-          <div className="text-[10.5px] font-bold text-slate-400 uppercase">This Month</div>
-          <div className="text-[18px] font-black text-emerald-700 tabular-nums mt-0.5">
+        <div className="rounded-2xl bg-slate-50/70 p-3.5">
+          <div className="text-[10.5px] font-bold text-slate-400 uppercase tracking-wider">This Month</div>
+          <div className="text-[20px] font-extrabold text-emerald-700 tabular-nums mt-1 leading-none">
             {formatInr(fleetSavings.savings.monthInr)}
           </div>
         </div>
-        <div className="rounded-2xl bg-white/90 border border-slate-200/80 p-3">
-          <div className="text-[10.5px] font-bold text-slate-400 uppercase">Projected Annual</div>
-          <div className="text-[18px] font-black text-slate-900 tabular-nums mt-0.5">
+        <div className="rounded-2xl bg-slate-50/70 p-3.5">
+          <div className="text-[10.5px] font-bold text-slate-400 uppercase tracking-wider">Est. Annual</div>
+          <div className="text-[20px] font-extrabold text-slate-900 tabular-nums mt-1 leading-none">
             {formatInr(fleetSavings.savings.projectedAnnualInr)}/yr
           </div>
         </div>
-        <div className="rounded-2xl bg-white/90 border border-slate-200/80 p-3">
-          <div className="text-[10.5px] font-bold text-slate-400 uppercase">10-Yr Net Profit</div>
-          <div className="text-[18px] font-black text-sky-700 tabular-nums mt-0.5">
+        <div className="rounded-2xl bg-slate-50/70 p-3.5">
+          <div className="text-[10.5px] font-bold text-slate-400 uppercase tracking-wider">10-Yr Profit</div>
+          <div className="text-[20px] font-extrabold text-sky-700 tabular-nums mt-1 leading-none">
             {fleetSavings.payback.netProfit10YrInr != null
               ? formatInr(fleetSavings.payback.netProfit10YrInr)
               : '--'}

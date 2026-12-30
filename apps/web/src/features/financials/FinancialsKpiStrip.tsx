@@ -199,19 +199,19 @@ export const FinancialsKpiStrip: React.FC<FinancialsKpiStripProps> = ({
   }
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/75 border-b border-slate-200/75 bg-slate-50/40">
+    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 border-b border-slate-100 bg-white/50">
       {cols.map((col, idx) => (
         <div
           key={`${col.eyebrow}-${idx}`}
-          className="px-4 sm:px-5 py-3 flex flex-col justify-between gap-1 min-w-0"
+          className="px-5 sm:px-6 py-4 flex flex-col justify-between gap-1.5 min-w-0"
         >
           <div className="flex items-center justify-between gap-2 min-w-0">
-            <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 truncate">
+            <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-slate-400 truncate">
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${DOT_CLASS[col.accentDot]}`} />
               <span className="truncate">{col.eyebrow}</span>
             </span>
             {col.rightMeta && (
-              <span className="text-[10.5px] font-semibold text-slate-500 tabular-nums whitespace-nowrap shrink-0">
+              <span className="text-[11px] font-semibold text-slate-400 tabular-nums whitespace-nowrap shrink-0">
                 {col.rightMeta}
               </span>
             )}
@@ -219,20 +219,20 @@ export const FinancialsKpiStrip: React.FC<FinancialsKpiStripProps> = ({
 
           <div className="flex items-baseline gap-1.5 min-w-0">
             <span
-              className={`text-[18px] sm:text-[19px] font-extrabold tracking-tight tabular-nums whitespace-nowrap ${
+              className={`text-[21px] sm:text-[23px] font-extrabold tracking-tight tabular-nums whitespace-nowrap leading-none ${
                 TONE_CLASS[col.primaryTone]
               }`}
             >
               {col.primary}
             </span>
             {col.primaryUnit && (
-              <span className="text-[11px] font-semibold text-slate-500 truncate tabular-nums">
+              <span className="text-[11.5px] font-semibold text-slate-400 truncate tabular-nums">
                 {col.primaryUnit}
               </span>
             )}
           </div>
 
-          <div className="text-[11px] font-medium text-slate-500 tabular-nums truncate">
+          <div className="text-[11.5px] font-medium text-slate-500 tabular-nums truncate">
             {col.subtitle}
           </div>
         </div>

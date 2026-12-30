@@ -17,7 +17,7 @@ import {
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { Text } from "./SolarText";
-import { triggerHaptic } from "../api/secureVault";
+import { HapticKind, triggerHaptic } from "../api/secureVault";
 
 let _androidLayoutEnabled = false;
 export function enableAndroidLayoutAnimations(): void {
@@ -113,11 +113,26 @@ export function runCapsuleSlide(
   });
 }
 
+/**
+ * Crisp horizontal iOS lock-screen shake on validation or wrong-password errors.
+ */
+export function runErrorShake(anim: Animated.Value): void {
+  anim.setValue(0);
+  Animated.sequence([
+    Animated.timing(anim, { toValue: 8, duration: 46, useNativeDriver: true }),
+    Animated.timing(anim, { toValue: -8, duration: 46, useNativeDriver: true }),
+    Animated.timing(anim, { toValue: 6, duration: 42, useNativeDriver: true }),
+    Animated.timing(anim, { toValue: -6, duration: 42, useNativeDriver: true }),
+    Animated.timing(anim, { toValue: 3, duration: 38, useNativeDriver: true }),
+    Animated.timing(anim, { toValue: 0, duration: 38, useNativeDriver: true }),
+  ]).start();
+}
+
 interface SpringPressableProps extends AccessibilityProps {
   onPress?: () => void;
   disabled?: boolean;
   scaleTo?: number;
-  haptic?: "none" | "light" | "medium" | "success";
+  haptic?: HapticKind;
   hitSlop?: Insets | number;
   style?: StyleProp<ViewStyle>;
   containerStyle?: StyleProp<ViewStyle>;
@@ -229,6 +244,80 @@ export const SpringPressable: React.FC<SpringPressableProps> = React.memo(
     );
   }
 );
+
+interface IosRowPressableProps extends AccessibilityProps {
+  onPress?: () => void;
+  disabled?: boolean;
+  isDark?: boolean;
+  haptic?: HapticKind;
+  hitSlop?: Insets | number;
+  style?: StyleProp<ViewStyle>;
+  children: React.ReactNode;
+}
+
+/**
+ * Native iOS UITableViewCell press feedback: subtle press highlight tint with zero rubber-band scale.
+ */
+export const IosRowPressable: React.FC<IosRowPressableProps> = React.memo(
+  ({
+    onPress,
+    disabled = false,
+    isDark = false,
+    haptic = "light",
+    hitSlop,
+    style,
+    accessibilityRole = "button",
+    accessibilityLabel,
+    accessibilityHint,
+    accessibilityState,
+    children,
+    ...restA11y
+  }) => {
+    const mergedAccessibilityState = useMemo(
+      () => (accessibilityState ? { ...accessibilityState, disabled } : { disabled }),
+      [accessibilityState, disabled]
+    );
+    const highlightBg = isDark ? "#1E293B" : "#F1F5F9";
+
+    const handlePress = useCallback(() => {
+      if (disabled || !onPress) return;
+      if (haptic !== "none") triggerHaptic(haptic);
+      onPress();
+    }, [disabled, onPress, haptic]);
+
+    return (
+      <Pressable
+        onPress={handlePress}
+        disabled={disabled}
+        hitSlop={hitSlop}
+        accessibilityRole={accessibilityRole}
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={accessibilityHint}
+        accessibilityState={mergedAccessibilityState}
+        {...restA11y}
+        style={({ pressed }) => [
+          style,
+          pressed && !disabled ? { backgroundColor: highlightBg } : null,
+        ]}
+      >
+        {children}
+      </Pressable>
+    );
+  }
+);
+
+export function scrollAnimatedToTop(scrollRef: React.RefObject<any>): void {
+  const node = scrollRef?.current;
+  if (!node) return;
+  if (typeof node.scrollTo === "function") {
+    node.scrollTo({ y: 0, animated: true });
+    return;
+  }
+  const inner = typeof node.getNode === "function" ? node.getNode() : null;
+  if (inner && typeof inner.scrollTo === "function") {
+    inner.scrollTo({ y: 0, animated: true });
+  }
+}
 
 interface FadeSlideInProps {
   delay?: number;
@@ -353,7 +442,12 @@ interface AppleSegmentedControlProps<T extends string> {
   selectedId: T;
   onSelect: (id: T) => void;
   isDark?: boolean;
+  variant?: "default" | "glass";
   accentColor?: string;
+  glassTrackBg?: string;
+  glassTrackBorder?: string;
+  glassActiveInk?: string;
+  glassInactiveInk?: string;
 }
 
 /**
@@ -365,7 +459,13 @@ export function AppleSegmentedControl<T extends string>({
   selectedId,
   onSelect,
   isDark = false,
+  variant = "default",
+  glassTrackBg,
+  glassTrackBorder,
+  glassActiveInk,
+  glassInactiveInk,
 }: AppleSegmentedControlProps<T>) {
+  const isGlass = variant === "glass";
   const [trackWidth, setTrackWidth] = useState(0);
   const [visualSelectedId, setVisualSelectedId] = useState<T>(selectedId);
   useEffect(() => {
@@ -410,36 +510,46 @@ export function AppleSegmentedControl<T extends string>({
     <View
       onLayout={handleLayout}
       accessibilityRole="tablist"
-      style={[
-        styles.segTrack,
-        {
-          backgroundColor: isDark
-            ? "rgba(255, 255, 255, 0.08)"
-            : "rgba(17, 24, 39, 0.06)",
-          borderColor: isDark
-            ? "rgba(255, 255, 255, 0.07)"
-            : "rgba(17, 24, 39, 0.05)",
-        },
-      ]}
-    >
-      {thumbWidth > 0 && (
-        <Animated.View
-          pointerEvents="none"
           style={[
-            styles.segThumb,
+            styles.segTrack,
             {
-              width: thumbWidth,
-              backgroundColor: isDark
-                ? "rgba(31, 41, 55, 0.94)"
-                : "rgba(255, 255, 255, 0.98)",
-              borderColor: isDark
-                ? "rgba(255, 255, 255, 0.14)"
-                : "rgba(17, 24, 39, 0.07)",
-              transform: [{ translateX: slideAnim }],
+              backgroundColor: isGlass
+                ? glassTrackBg || "rgba(255, 255, 255, 0.16)"
+                : isDark
+                ? "rgba(255, 255, 255, 0.08)"
+                : "rgba(17, 24, 39, 0.06)",
+              borderColor: isGlass
+                ? glassTrackBorder || "rgba(255, 255, 255, 0.24)"
+                : isDark
+                ? "rgba(255, 255, 255, 0.07)"
+                : "rgba(17, 24, 39, 0.05)",
             },
+            isGlass && { borderRadius: 999 },
           ]}
-        />
-      )}
+        >
+          {thumbWidth > 0 && (
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.segThumb,
+                {
+                  width: thumbWidth,
+                  backgroundColor: isGlass
+                    ? "#FFFFFF"
+                    : isDark
+                    ? "rgba(31, 41, 55, 0.94)"
+                    : "rgba(255, 255, 255, 0.98)",
+                  borderColor: isGlass
+                    ? "rgba(255, 255, 255, 0.4)"
+                    : isDark
+                    ? "rgba(255, 255, 255, 0.14)"
+                    : "rgba(17, 24, 39, 0.07)",
+                  transform: [{ translateX: slideAnim }],
+                },
+                isGlass && { borderRadius: 999, elevation: 0, shadowOpacity: 0.06 },
+              ]}
+            />
+          )}
       {options.map((opt, idx) => {
         const isActive = opt.id === visualSelectedId;
         return (
@@ -452,7 +562,7 @@ export function AppleSegmentedControl<T extends string>({
             accessibilityLabel={opt.label}
             onPress={() => {
               if (!isActive) {
-                triggerHaptic("light");
+                triggerHaptic("selection");
                 setVisualSelectedId(opt.id);
                 lastTargetIdxRef.current = idx;
                 if (thumbWidth > 0) {
@@ -466,20 +576,24 @@ export function AppleSegmentedControl<T extends string>({
               style={[
                 styles.segLabel as TextStyle,
                 {
-                  color: isActive
+                  color: isGlass
+                    ? isActive
+                      ? glassActiveInk || "#0F172A"
+                      : glassInactiveInk || "rgba(255, 255, 255, 0.88)"
+                    : isActive
                     ? isDark
                       ? "#F9FAFB"
                       : "#111827"
                     : isDark
                     ? "#CBD5E1"
                     : "#475569",
-                  fontWeight: "600",
+                  fontWeight: isActive ? "600" : "500",
                 },
               ]}
               numberOfLines={1}
               adjustsFontSizeToFit
-              minimumFontScale={0.85}
-              maxFontSizeMultiplier={1.18}
+              minimumFontScale={0.82}
+              maxFontSizeMultiplier={1.16}
             >
               {opt.label}
             </Text>
@@ -673,7 +787,7 @@ const styles = StyleSheet.create({
   },
   segItem: {
     flex: 1,
-    minHeight: 38,
+    minHeight: 36,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 6,
@@ -681,6 +795,7 @@ const styles = StyleSheet.create({
   },
   segLabel: {
     fontSize: 12.5,
+    lineHeight: 16,
     letterSpacing: -0.2,
   },
   hiddenPane: {

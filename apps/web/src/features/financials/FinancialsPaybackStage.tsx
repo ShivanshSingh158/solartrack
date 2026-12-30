@@ -151,13 +151,13 @@ export const FinancialsPaybackStage: React.FC<FinancialsPaybackStageProps> = ({
               key={yr}
               type="button"
               onClick={() => onSelectHorizonYears(yr)}
-              className={`px-3 py-1 rounded-full transition cursor-pointer ${
+              className={`px-3.5 py-1 rounded-full transition cursor-pointer ${
                 horizonYears === yr
                   ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800'
+                  : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {yr}-Year View {yr === 10 ? '(Default)' : ''}
+              {yr}Y Horizon
             </button>
           ))}
         </div>
@@ -335,14 +335,14 @@ export const FinancialsPaybackStage: React.FC<FinancialsPaybackStageProps> = ({
       </div>
 
       {/* Payback Milestones Bar: Dedicated EXCLUSIVELY to Investment Payback */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/75 border-t border-slate-200/75 bg-slate-50/40 mt-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/75 border-t border-slate-200/75 bg-slate-50/45 mt-4">
         {payback.milestones.map((m) => (
-          <div key={m.pctTarget} className="px-4 sm:px-5 py-3 flex items-center justify-between gap-2 min-w-0">
+          <div key={m.pctTarget} className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-2 min-w-0">
             <div className="min-w-0">
-              <div className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
                 {m.pctTarget === 100 ? 'Fully Paid Off' : `${m.pctTarget}% Paid Off`}
               </div>
-              <div className="text-[12.5px] font-extrabold text-slate-900 tabular-nums mt-0.5">
+              <div className="text-[13px] font-extrabold text-slate-900 tabular-nums mt-0.5">
                 {formatINR(m.targetInr)}
               </div>
             </div>
@@ -352,9 +352,9 @@ export const FinancialsPaybackStage: React.FC<FinancialsPaybackStageProps> = ({
                   m.achieved ? 'text-emerald-700' : 'text-slate-700'
                 }`}
               >
-                {m.achieved ? 'Achieved' : m.projectedLabel}
+                {m.achieved ? '✓ Achieved' : m.projectedLabel}
               </div>
-              <div className="text-[10px] font-medium text-slate-400 tabular-nums">
+              <div className="text-[11px] font-medium text-slate-500 tabular-nums">
                 {m.achieved ? 'Unlocked' : m.monthsFromNow > 0 ? `+${m.monthsFromNow} mo` : '>25 yrs'}
               </div>
             </div>

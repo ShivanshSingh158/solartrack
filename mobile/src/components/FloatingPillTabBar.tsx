@@ -1,11 +1,9 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useRef, useCallback } from "react";
 import {
   View,
   Pressable,
   StyleSheet,
   Platform,
-  Animated,
-  LayoutChangeEvent,
   useWindowDimensions,
 } from "react-native";
 import { Text } from "./SolarText";
@@ -13,7 +11,6 @@ import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { triggerHaptic } from "../api/secureVault";
-import { runCapsuleSlide } from "./AppleMotion";
 
 export type TabId = "cockpit" | "history" | "diagnostics" | "savings" | "settings";
 
@@ -26,199 +23,101 @@ export interface TabItemDef {
 interface FloatingPillTabBarProps {
   activeTab: TabId;
   onSelect: (id: TabId) => void;
+  onReselect?: (id: TabId) => void;
   tabs: TabItemDef[];
   isDark?: boolean;
 }
 
 interface TabDockItemProps {
   id: TabId;
-  idx: number;
   label: string;
   Icon: TabItemDef["Icon"];
   isActive: boolean;
   isDark: boolean;
-  scaleAnim: Animated.Value;
-  onPressIn: (idx: number) => void;
-  onPressOut: (idx: number) => void;
-  onPress: (id: TabId, idx: number) => void;
+  onPress: (id: TabId) => void;
 }
 
 const TabDockItem: React.FC<TabDockItemProps> = React.memo(
-  ({
-    id,
-    idx,
-    label,
-    Icon,
-    isActive,
-    isDark,
-    scaleAnim,
-    onPressIn,
-    onPressOut,
-    onPress,
-  }) => {
+  ({ id, label, Icon, isActive, isDark, onPress }) => {
     const activeInk = "#FFFFFF";
     const inactiveInk = isDark ? "#9CA3AF" : "#6B7280";
+    const activePillBg = isDark ? "rgba(255, 255, 255, 0.14)" : "#111827";
+    const activePillBorder = isDark ? "rgba(255, 255, 255, 0.22)" : "#111827";
 
-    const handleIn = useCallback(() => onPressIn(idx), [onPressIn, idx]);
-    const handleOut = useCallback(() => onPressOut(idx), [onPressOut, idx]);
-    const handleTap = useCallback(() => onPress(id, idx), [onPress, id, idx]);
+    const handleTap = useCallback(() => onPress(id), [onPress, id]);
 
     return (
       <Pressable
-        style={styles.tabItem}
+        style={[
+          styles.tabItem,
+          isActive && {
+            backgroundColor: activePillBg,
+            borderColor: activePillBorder,
+          },
+        ]}
         hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
         accessibilityRole="tab"
         accessibilityState={{ selected: isActive }}
         accessibilityLabel={label}
-        onPressIn={handleIn}
-        onPressOut={handleOut}
         onPress={handleTap}
       >
-        <Animated.View
-          style={[
-            styles.tabInner,
-            { transform: [{ scale: scaleAnim }] },
-          ]}
-        >
+        <View style={styles.tabInner}>
           <Icon size={19} color={isActive ? activeInk : inactiveInk} />
           <Text
             style={[
               styles.label,
               {
                 color: isActive ? activeInk : inactiveInk,
+                fontWeight: isActive ? "600" : "500",
               },
             ]}
             numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.86}
-            maxFontSizeMultiplier={1.15}
+            maxFontSizeMultiplier={1.1}
           >
             {label}
           </Text>
-        </Animated.View>
+        </View>
       </Pressable>
     );
   }
 );
 
 /**
- * Apple Liquid-Glass Floating Capsule Dock:
- * UI-thread native spring capsule glide locked in the exact same spring config and commit
- * as MainShell's tab transition, constant font-weight typography, and GPU layer caching.
+ * Floating Capsule Dock with instant 1-frame tab switching (zero animation lag).
  */
 export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
-  ({ activeTab, onSelect, tabs, isDark = false }) => {
+  ({ activeTab, onSelect, onReselect, tabs, isDark = false }) => {
     const insets = useSafeAreaInsets();
     const { width: winWidth } = useWindowDimensions();
     const bottomMargin = Math.max(insets.bottom, 12);
     const sideInset = winWidth < 365 ? 8 : 14;
-    const [rowWidth, setRowWidth] = useState(0);
-
-    const activeIdx = Math.max(
-      0,
-      tabs.findIndex((t) => t.id === activeTab)
-    );
-    const slideAnim = useRef(new Animated.Value(0)).current;
-    const scaleAnims = useRef(tabs.map(() => new Animated.Value(1))).current;
-    const activeAnimRef = useRef<Animated.CompositeAnimation | null>(null);
-    const lastItemWidthRef = useRef<number>(0);
-    const lastTargetIdxRef = useRef<number>(activeIdx);
     const activeTabRef = useRef<TabId>(activeTab);
     activeTabRef.current = activeTab;
 
-    const padX = 5;
-    const itemWidth =
-      rowWidth > padX * 2 && tabs.length > 0 ? (rowWidth - padX * 2) / tabs.length : 0;
-
-    useEffect(() => {
-      if (itemWidth <= 0) return;
-      if (lastItemWidthRef.current !== itemWidth) {
-        lastItemWidthRef.current = itemWidth;
-        lastTargetIdxRef.current = activeIdx;
-        slideAnim.setValue(activeIdx * itemWidth);
-        return;
-      }
-      if (lastTargetIdxRef.current !== activeIdx) {
-        lastTargetIdxRef.current = activeIdx;
-        runCapsuleSlide(slideAnim, activeIdx * itemWidth, activeAnimRef);
-      }
-    }, [activeIdx, itemWidth, slideAnim]);
-
-    const handleLayout = useCallback((e: LayoutChangeEvent) => {
-      const nextWidth = e.nativeEvent.layout.width;
-      if (nextWidth > 0) setRowWidth(nextWidth);
-    }, []);
-
-    const handlePressIn = useCallback(
-      (idx: number) => {
-        const s = scaleAnims[idx];
-        if (!s) return;
-        Animated.timing(s, {
-          toValue: 0.94,
-          duration: 40,
-          useNativeDriver: true,
-        }).start();
-      },
-      [scaleAnims]
-    );
-
-    const handlePressOut = useCallback(
-      (idx: number) => {
-        const s = scaleAnims[idx];
-        if (!s) return;
-        Animated.timing(s, {
-          toValue: 1,
-          duration: 75,
-          useNativeDriver: true,
-        }).start();
-      },
-      [scaleAnims]
-    );
-
     const handlePress = useCallback(
-      (id: TabId, _idx: number) => {
-        if (id === activeTabRef.current) return;
-        triggerHaptic("light");
+      (id: TabId) => {
+        if (id === activeTabRef.current) {
+          triggerHaptic("selection");
+          onReselect?.(id);
+          return;
+        }
+        activeTabRef.current = id;
         onSelect(id);
+        triggerHaptic("light");
       },
-      [onSelect]
+      [onSelect, onReselect]
     );
 
     const innerContent = (
-      <View onLayout={handleLayout} style={styles.dockRow} accessibilityRole="tablist">
-        {itemWidth > 0 && (
-          <Animated.View
-            pointerEvents="none"
-            renderToHardwareTextureAndroid
-            shouldRasterizeIOS
-            style={[
-              styles.slidingPill,
-              {
-                width: itemWidth,
-                backgroundColor: isDark
-                  ? "rgba(255, 255, 255, 0.14)"
-                  : "#111827",
-                borderColor: isDark
-                  ? "rgba(255, 255, 255, 0.22)"
-                  : "#111827",
-                transform: [{ translateX: slideAnim }],
-              },
-            ]}
-          />
-        )}
-
-        {tabs.map(({ id, label, Icon }, idx) => (
+      <View style={styles.dockRow} accessibilityRole="tablist">
+        {tabs.map(({ id, label, Icon }) => (
           <TabDockItem
             key={id}
             id={id}
-            idx={idx}
             label={label}
             Icon={Icon}
             isActive={activeTab === id}
             isDark={isDark}
-            scaleAnim={scaleAnims[idx] || scaleAnims[0]}
-            onPressIn={handlePressIn}
-            onPressOut={handlePressOut}
             onPress={handlePress}
           />
         ))}
@@ -234,7 +133,6 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
         ]}
       >
         <View
-          renderToHardwareTextureAndroid
           style={[
             styles.capsule,
             {
@@ -290,12 +188,12 @@ export const FloatingPillTabBar: React.FC<FloatingPillTabBarProps> = React.memo(
 const styles = StyleSheet.create({
   outerWrap: {
     position: "absolute",
-    left: 14,
-    right: 14,
+    left: 12,
+    right: 12,
     zIndex: 999,
   },
   capsule: {
-    borderRadius: 28,
+    borderRadius: 30,
     borderWidth: 1,
     overflow: "hidden",
     shadowColor: "#0F172A",
@@ -322,20 +220,16 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     position: "relative",
   },
-  slidingPill: {
-    position: "absolute",
-    left: 5,
-    top: 5,
-    bottom: 5,
-    borderRadius: 23,
-    borderWidth: 1,
-  },
   tabItem: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 6,
-    minHeight: 46,
+    paddingHorizontal: 2,
+    minHeight: 48,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: "transparent",
     zIndex: 1,
   },
   tabInner: {
@@ -343,9 +237,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   label: {
-    fontSize: 10.5,
-    fontWeight: "600",
-    marginTop: 2.5,
-    letterSpacing: 0.1,
+    fontSize: 11,
+    fontWeight: "500",
+    marginTop: 2,
   },
 });

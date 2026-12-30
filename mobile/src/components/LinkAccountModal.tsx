@@ -1,5 +1,6 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useRef } from "react";
 import {
+  Animated,
   View,
   TextInput,
   StyleSheet,
@@ -7,13 +8,14 @@ import {
 } from "react-native";
 import { Text } from "./SolarText";
 import { LinearGradient } from "expo-linear-gradient";
-import { X } from "lucide-react-native";
+import { AlertCircle, X } from "lucide-react-native";
 import { solarClient, UserProfile } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
 import { useAppLanguage } from "../context/LanguageContext";
 import { AnimatedBottomSheet } from "./AnimatedBottomSheet";
-import { configureNextEase, SpringPressable } from "./AppleMotion";
+import { configureNextEase, runErrorShake, SpringPressable } from "./AppleMotion";
 import { PasswordInputField } from "./PasswordInputField";
+import { showSolarToast } from "./SolarToastHud";
 import { AtmospherePalette, FONT_FAMILY } from "../theme/solarTheme";
 
 interface LinkAccountModalProps {
@@ -26,18 +28,22 @@ interface LinkAccountModalProps {
 
 export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
   ({ visible, isDark = false, palette, onClose, onLinked }) => {
-    const { copy } = useAppLanguage();
+    const { lang, copy } = useAppLanguage();
     const mc = copy.modals;
     const [username, setUsername] = useState("");
     const [password, setPassword] = useState("");
     const [showPass, setShowPass] = useState(false);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const shakeAnim = useRef(new Animated.Value(0)).current;
+    const passInputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
 
     const handleSubmit = useCallback(async () => {
       if (!username.trim() || !password.trim()) {
         configureNextEase("snappy");
-        setError("Enter both Waaree username and password.");
+        triggerHaptic("error");
+        setError(copy.login.enterBothErr);
+        runErrorShake(shakeAnim);
         return;
       }
       setLoading(true);
@@ -47,15 +53,23 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
       setLoading(false);
       if (res.ok && res.user) {
         triggerHaptic("success");
+        showSolarToast({
+          message: lang === "hi" ? "नया वाारी सिस्टम लिंक हुआ" : "System linked",
+          tone: "success",
+          durationMs: 2400,
+        });
         setUsername("");
         setPassword("");
         onLinked(res.user);
         onClose();
       } else {
         configureNextEase("snappy");
+        triggerHaptic("error");
         setError(res.error || "Could not verify Waaree credentials.");
+        runErrorShake(shakeAnim);
+        passInputRef.current?.focus();
       }
-    }, [username, password, onLinked, onClose]);
+    }, [username, password, onLinked, onClose, lang, copy.login.enterBothErr, shakeAnim]);
 
     const handleClose = useCallback(() => {
       if (!loading) {
@@ -67,10 +81,12 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
     const ink = palette?.textPrimary || (isDark ? "#F8FAFC" : "#111827");
     const mutedInk = palette?.textMuted || (isDark ? "#94A3B8" : "#6B7280");
     const labelInk = palette?.textSecondary || (isDark ? "#CBD5E1" : "#374151");
-    const boxBg = palette?.cardBg || (isDark ? "#111B2E" : "rgba(255, 255, 255, 0.9)");
-    const boxBorder = palette?.cardBorder || (isDark ? "rgba(255,255,255,0.12)" : "rgba(17, 24, 39, 0.07)");
-    const divBg = palette?.hairline || (isDark ? "rgba(255,255,255,0.09)" : "rgba(17, 24, 39, 0.08)");
-    const btnGrad = palette?.accentGradient || (["#111827", "#064E3B"] as const);
+    const boxBg = palette?.cardBg || (isDark ? "#111B2E" : "#FFFFFF");
+    const boxBorder = error
+      ? "rgba(220, 38, 38, 0.36)"
+      : palette?.cardBorder || (isDark ? "rgba(255,255,255,0.12)" : "rgba(15, 23, 42, 0.08)");
+    const divBg = palette?.hairline || (isDark ? "rgba(255,255,255,0.09)" : "rgba(15, 23, 42, 0.08)");
+    const btnGrad = palette?.accentGradient || (["#1E40AF", "#2563EB"] as const);
 
     return (
       <AnimatedBottomSheet visible={visible} isDark={isDark} onClose={handleClose} keyboardAvoiding>
@@ -89,25 +105,39 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
           </SpringPressable>
         </View>
 
-        {error ? <Text style={styles.errorText}>{error}</Text> : null}
+        {error ? (
+          <View style={styles.errorBanner}>
+            <AlertCircle size={15} color="#DC2626" style={{ marginTop: 1, flexShrink: 0 }} />
+            <Text style={styles.errorText}>{error}</Text>
+          </View>
+        ) : null}
 
-        <View style={[styles.groupedBox, { backgroundColor: boxBg, borderColor: boxBorder }]}>
+        <Animated.View
+          style={[
+            styles.groupedBox,
+            { backgroundColor: boxBg, borderColor: boxBorder, transform: [{ translateX: shakeAnim }] },
+          ]}
+        >
           <View style={styles.insetRow}>
             <Text style={[styles.insetLabel, { color: labelInk }]}>{mc.accLabel}</Text>
             <TextInput
               style={[styles.input, { color: ink, fontFamily: FONT_FAMILY.en.medium }]}
               placeholder={mc.accPh}
               placeholderTextColor={isDark ? "#64748B" : "#9CA3AF"}
-              cursorColor="#059669"
-              selectionColor="rgba(5, 150, 105, 0.22)"
+              cursorColor="#2563EB"
+              selectionColor="rgba(37, 99, 235, 0.22)"
               value={username}
-              onChangeText={setUsername}
+              onChangeText={(val) => {
+                if (error) setError(null);
+                setUsername(val);
+              }}
               autoComplete="off"
               importantForAutofill="no"
               textContentType="none"
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="next"
+              onSubmitEditing={() => passInputRef.current?.focus()}
             />
           </View>
 
@@ -116,8 +146,12 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
           <View style={styles.insetRow}>
             <Text style={[styles.insetLabel, { color: labelInk }]}>{mc.passLabel}</Text>
             <PasswordInputField
+              inputRef={passInputRef}
               value={password}
-              onChangeText={setPassword}
+              onChangeText={(val) => {
+                if (error) setError(null);
+                setPassword(val);
+              }}
               placeholder={mc.passPh}
               placeholderTextColor={isDark ? "#64748B" : "#9CA3AF"}
               textColor={ink}
@@ -128,7 +162,7 @@ export const LinkAccountModal: React.FC<LinkAccountModalProps> = React.memo(
               returnKeyType="done"
             />
           </View>
-        </View>
+        </Animated.View>
 
         <SpringPressable
           onPress={handleSubmit}
@@ -162,14 +196,14 @@ const styles = StyleSheet.create({
     marginBottom: 18,
   },
   title: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#111827",
-    letterSpacing: -0.4,
+    fontSize: 19,
+    fontWeight: "600",
+    color: "#0F172A",
+    letterSpacing: -0.35,
   },
   subtitle: {
     fontSize: 13,
-    color: "#6B7280",
+    color: "#64748B",
     marginTop: 4,
     lineHeight: 18,
   },
@@ -177,25 +211,39 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: "rgba(17, 24, 39, 0.07)",
+    backgroundColor: "rgba(15, 23, 42, 0.06)",
     alignItems: "center",
     justifyContent: "center",
   },
-  errorText: {
-    fontSize: 13,
-    color: "#B43C3C",
-    backgroundColor: "rgba(254, 242, 242, 0.9)",
-    padding: 11,
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    backgroundColor: "#FEF2F2",
+    borderColor: "rgba(220, 38, 38, 0.24)",
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     borderRadius: 13,
     marginBottom: 12,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    color: "#B91C1C",
     fontWeight: "500",
   },
   groupedBox: {
-    backgroundColor: "rgba(255, 255, 255, 0.9)",
-    borderRadius: 20,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: "rgba(17, 24, 39, 0.07)",
     overflow: "hidden",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.03,
+    shadowRadius: 8,
+    elevation: 1,
   },
   insetRow: {
     flexDirection: "row",
@@ -206,8 +254,8 @@ const styles = StyleSheet.create({
   insetLabel: {
     width: 78,
     fontSize: 14,
-    fontWeight: "600",
-    color: "#374151",
+    fontWeight: "500",
+    color: "#334155",
   },
   input: {
     flex: 1,

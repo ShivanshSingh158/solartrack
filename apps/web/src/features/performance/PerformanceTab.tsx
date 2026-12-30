@@ -815,17 +815,21 @@ export const PerformanceTab: React.FC<PerformanceTabProps> = ({
 
       {canCompareTwoIds && (
         <div className="space-y-3 pt-4">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[12px] font-bold text-slate-600">
-              Multi-ID Analytics ({fleetHistory?.plants?.length} Connected Systems)
+          <div className="flex items-center justify-between px-4 py-2.5 rounded-2xl bg-white/85 border border-slate-200/70">
+            <span className="text-[12.5px] font-bold text-slate-700">
+              Side-by-Side Analytics · {fleetHistory?.plants?.length} Connected IDs
             </span>
             <button
               type="button"
               onClick={() => setShowCompareFleet((v) => !v)}
               aria-expanded={showCompareFleet}
-              className="px-3 py-1.5 rounded-full text-[11.5px] font-bold bg-white border border-slate-200 text-slate-800 hover:bg-slate-50 cursor-pointer shadow-2xs"
+              className={`px-3.5 py-1.5 rounded-full text-[11.5px] font-bold cursor-pointer transition ${
+                showCompareFleet
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+              }`}
             >
-              {showCompareFleet ? 'Hide 2-by-2 Comparison' : 'Compare Panel 1 vs Panel 2'}
+              {showCompareFleet ? 'Hide 2-by-2 View' : 'Compare Panel 1 vs Panel 2'}
             </button>
           </div>
           {showCompareFleet && (

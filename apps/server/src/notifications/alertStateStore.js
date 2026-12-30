@@ -218,8 +218,13 @@ function getActiveIncidentsForProfile(profileId = null, stationIds = null) {
       if (allowedSet && item.stationId && !allowedSet.has(item.stationId)) {
         return false;
       }
-      return true;
+      return Boolean((item.titleEn || item.title || item.titleHi || "").trim());
     })
+    .map((item) => ({
+      ...item,
+      title: item.title || item.titleEn || item.titleHi || "",
+      body: item.body || item.bodyEn || item.bodyHi || "",
+    }))
     .sort((a, b) => (b.openedAtMs || 0) - (a.openedAtMs || 0));
 }
 

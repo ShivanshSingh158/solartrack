@@ -9,6 +9,7 @@ import {
   Cpu,
 } from 'lucide-react';
 import { ApiService } from '../../shared/api/solarApi';
+import { SetupGoalGradientCard } from '../../shared/components/SetupGoalGradientCard';
 import { PlantArrayPanel } from './PlantArrayPanel';
 import { UtilityRoiPanel } from './UtilityRoiPanel';
 import { AlertsSoilingPanel } from './AlertsSoilingPanel';
@@ -350,6 +351,40 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           )}
         </div>
       )}
+
+      {/* uxpeak Video #4 Goal-Gradient 3-step guide whenever a plant still needs Cost or Location */}
+      {(() => {
+        const target =
+          editScopeSid !== 'global'
+            ? allPlants.find((p) => p.stationID === editScopeSid)
+            : allPlants.find((p) => !p.isConfigured);
+        if (!target || target.isConfigured) return null;
+        const stEntry = settings.stations?.[target.stationID];
+        const hasLoc = target.isPrimary
+          ? stEntry?.locationConfigured !== false
+          : Boolean(stEntry?.locationConfigured && stEntry?.plantLocation);
+        const hasCost = target.isPrimary
+          ? stEntry?.financialsConfigured !== false
+          : Boolean(stEntry?.financialsConfigured && stEntry?.systemCost != null && Number(stEntry.systemCost) > 0);
+        return (
+          <SetupGoalGradientCard
+            compact
+            plantName={target.plantName}
+            hasLocation={hasLoc}
+            hasCostAndTariff={hasCost}
+            onJumpToLocation={() => {
+              setPickedScopeSid(target.stationID);
+              setWorkspaceTab('plant');
+              setMobileDetailOpen(true);
+            }}
+            onJumpToCost={() => {
+              setPickedScopeSid(target.stationID);
+              setWorkspaceTab('utility');
+              setMobileDetailOpen(true);
+            }}
+          />
+        );
+      })()}
 
       {/* MASTER-DETAIL SHELL */}
       <div className="flex flex-col md:flex-row gap-5 items-start">

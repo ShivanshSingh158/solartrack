@@ -8,6 +8,7 @@ import {
   PanResponder,
   Animated,
   Easing,
+  RefreshControl,
 } from "react-native";
 import { Text } from "../components/SolarText";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -23,7 +24,7 @@ import Svg, {
   Polygon,
   Text as SvgText,
 } from "react-native-svg";
-import { ChevronLeft, ChevronRight, Download } from "lucide-react-native";
+import { ChevronDown, ChevronLeft, ChevronRight, Download, X } from "lucide-react-native";
 import type { SolarReportPeriod } from "../services/solarPdfService";
 import { solarClient, HistoryCurvePoint, HistoryPayload, SavingsPayload } from "../api/solarClient";
 import { triggerHaptic } from "../api/secureVault";
@@ -34,18 +35,31 @@ import {
   useSolarOverview,
   useSolarSyncStatus,
 } from "../context/SolarAppContext";
-import { TabBackInterceptorGate, TabFocusObserver, useIsTabActive } from "../context/TabActiveContext";
+import {
+  TabActiveSyncGate,
+  TabBackInterceptorGate,
+  TabErrorRetryGate,
+  TabFocusObserver,
+  TabScrollToTopGate,
+  useIsTabActive,
+} from "../context/TabActiveContext";
 import {
   AnimatedSubTabPane,
   AppleSegmentedControl,
-  afterTabTransition,
   configureNextEase,
+  scrollAnimatedToTop,
   SpringPressable,
 } from "../components/AppleMotion";
 import { LanguageSwitchPill } from "../components/LanguageSwitchPill";
+import { OfflineRetryCard } from "../components/OfflineRetryCard";
 import { RollingNumber } from "../components/RollingNumber";
+import { showSolarToast } from "../components/SolarToastHud";
 import { ShimmerHost, SkeletonBox } from "../components/SkeletonBox";
-import { getAtmospherePalette, TABULAR_NUMS } from "../theme/solarTheme";
+import {
+  getTabTopPadding,
+  TABULAR_NUMS,
+  UX_SPACE,
+} from "../theme/solarTheme";
 import {
   formatDateIN,
   formatFriendlyDateIN,
@@ -53,7 +67,19 @@ import {
   shiftYmdStr,
 } from "../utils/indianFormat";
 
+interface HistoryScreenProps {
+  onOpenContextSwitcher?: () => void;
+}
+
 type HistoryMode = "day" | "week" | "month" | "year";
+
+function formatPlantDisplayName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "Solar Plant";
+  return /^[a-z]/.test(trimmed)
+    ? `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`
+    : trimmed;
+}
 
 const EN_MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const HI_MONTH_SHORT = ["जन.", "फ़र.", "मार्च", "अप्रै.", "मई", "जून", "जुल.", "अग.", "सित.", "अक्टू.", "नव.", "दिस."];
@@ -208,7 +234,8 @@ function buildSmoothSpline(
 }
 
 /**
- * Website-aligned solar bar palette:
+ * Primary light solar bar palette (Emerald / Cobalt Sky / Warm Amber):
+ * Selected -> Cobalt Blue (#2563EB)
  * Strong / Best -> Emerald (#10B981)
  * Good -> Sky Blue (#0EA5E9)
  * Low Sun / Pending Today -> Amber (#F59E0B)
@@ -221,7 +248,7 @@ function getSolarBarColors(params: {
   isSelected: boolean;
 }): readonly [string, string] {
   const { value, maxVal, isBest, isToday, isSelected } = params;
-  if (isSelected) return ["#D97706", "#B45309"];
+  if (isSelected) return ["#1E40AF", "#2563EB"];
   if (value <= 0.05) return isToday ? ["#FBBF24", "#F59E0B"] : ["#CBD5E1", "#94A3B8"];
   if (isBest) return ["#10B981", "#059669"];
   const ratio = maxVal > 0 ? value / maxVal : 0;
@@ -441,6 +468,8 @@ const DayCurveStaticSvg = React.memo<{
   plotH: number;
   baselineY: number;
   geometry: CurveGeometry;
+  showRealCurve: boolean;
+  showExpectedCurve: boolean;
   showDcOverlay: boolean;
   showPrevDayOverlay: boolean;
   comparePlants: boolean;
@@ -461,6 +490,8 @@ const DayCurveStaticSvg = React.memo<{
     plotH,
     baselineY,
     geometry,
+    showRealCurve,
+    showExpectedCurve,
     showDcOverlay,
     showPrevDayOverlay,
     comparePlants,
@@ -511,9 +542,9 @@ const DayCurveStaticSvg = React.memo<{
 
         <SvgText
           x={padLeft - 6}
-          y={Math.max(10, padTop - 5)}
+          y={11}
           textAnchor="end"
-          fill={isDark ? "#A5B5CA" : "#5C6E87"}
+          fill="#64748B"
           fontSize={9.5}
           fontWeight="700"
         >
@@ -695,11 +726,11 @@ const DayCurveStaticSvg = React.memo<{
           {sunsetText}
         </SvgText>
 
-        {geometry.expectedAreaPath ? (
+        {showExpectedCurve && geometry.expectedAreaPath ? (
           <Path d={geometry.expectedAreaPath} fill="url(#skyGrad)" />
         ) : null}
 
-        {sun ? (
+        {showExpectedCurve && sun ? (
           <>
             {geometry.expectedElapsedLinePath ? (
               <Path
@@ -724,7 +755,7 @@ const DayCurveStaticSvg = React.memo<{
               />
             ) : null}
           </>
-        ) : geometry.expectedLinePath ? (
+        ) : showExpectedCurve && geometry.expectedLinePath ? (
           <Path
             d={geometry.expectedLinePath}
             fill="none"
@@ -760,52 +791,55 @@ const DayCurveStaticSvg = React.memo<{
           />
         ) : null}
 
-        {!comparePlants
-          ? geometry.actualSegments.map((seg, idx) => (
-              <React.Fragment key={`seg_${idx}`}>
-                {seg.areaPath ? <Path d={seg.areaPath} fill="url(#actGrad)" /> : null}
+        {showRealCurve
+          ? !comparePlants
+            ? geometry.actualSegments.map((seg, idx) => (
+                <React.Fragment key={`seg_${idx}`}>
+                  {seg.areaPath ? <Path d={seg.areaPath} fill="url(#actGrad)" /> : null}
+                  {seg.linePath ? (
+                    <Path
+                      d={seg.linePath}
+                      fill="none"
+                      stroke={positiveColor}
+                      strokeWidth={2.5}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  ) : null}
+                </React.Fragment>
+              ))
+            : geometry.plantLines.map((pl) =>
+                pl.path ? (
+                  <Path
+                    key={pl.stationId}
+                    d={pl.path}
+                    fill="none"
+                    stroke={pl.color}
+                    strokeWidth={2.2}
+                    strokeLinecap="round"
+                  />
+                ) : null
+              )
+          : null}
+
+        {showRealCurve && !comparePlants
+          ? geometry.estimatedSegments.map((seg, idx) => (
+              <React.Fragment key={`est_seg_${idx}`}>
+                {seg.areaPath ? <Path d={seg.areaPath} fill="url(#estGrad)" /> : null}
                 {seg.linePath ? (
                   <Path
                     d={seg.linePath}
                     fill="none"
-                    stroke={positiveColor}
-                    strokeWidth={2.5}
+                    stroke="#EA580C"
+                    strokeWidth={2.2}
+                    strokeDasharray="5,4"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
                 ) : null}
               </React.Fragment>
             ))
-          : geometry.plantLines.map((pl) =>
-              pl.path ? (
-                <Path
-                  key={pl.stationId}
-                  d={pl.path}
-                  fill="none"
-                  stroke={pl.color}
-                  strokeWidth={2.2}
-                  strokeLinecap="round"
-                />
-              ) : null
-            )}
-
-        {!comparePlants &&
-          geometry.estimatedSegments.map((seg, idx) => (
-            <React.Fragment key={`est_seg_${idx}`}>
-              {seg.areaPath ? <Path d={seg.areaPath} fill="url(#estGrad)" /> : null}
-              {seg.linePath ? (
-                <Path
-                  d={seg.linePath}
-                  fill="none"
-                  stroke="#EA580C"
-                  strokeWidth={2.2}
-                  strokeDasharray="5,4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              ) : null}
-            </React.Fragment>
-          ))}
+          : null}
 
         {/* Website-style live sunbeam drop cone + kW readout on active daytime today */}
         {sun ? (
@@ -857,6 +891,8 @@ const DayScrubOverlaySvg = React.memo<{
   baselineY: number;
   activePoint: CurveCoordPoint | null;
   visible: boolean;
+  showRealCurve: boolean;
+  showExpectedCurve: boolean;
   showDcOverlay: boolean;
   showPrevDayOverlay: boolean;
 }>(
@@ -867,6 +903,8 @@ const DayScrubOverlaySvg = React.memo<{
     baselineY,
     activePoint,
     visible,
+    showRealCurve,
+    showExpectedCurve,
     showDcOverlay,
     showPrevDayOverlay,
   }) => {
@@ -883,24 +921,26 @@ const DayScrubOverlaySvg = React.memo<{
           y1={padTop}
           x2={activePoint.x}
           y2={baselineY}
-          stroke="rgba(15,23,42,0.34)"
-          strokeWidth={1.3}
+          stroke="rgba(37, 99, 235, 0.42)"
+          strokeWidth={1.4}
           strokeDasharray="3,3"
         />
-        <Circle
-          cx={activePoint.x}
-          cy={activePoint.expY}
-          r={3.5}
-          fill="#F59E0B"
-          stroke="#FFFFFF"
-          strokeWidth={1.4}
-        />
+        {showExpectedCurve ? (
+          <Circle
+            cx={activePoint.x}
+            cy={activePoint.expY}
+            r={3.8}
+            fill="#F59E0B"
+            stroke="#FFFFFF"
+            strokeWidth={1.5}
+          />
+        ) : null}
         {showDcOverlay && activePoint.dcY != null && (
           <Circle
             cx={activePoint.x}
             cy={activePoint.dcY}
             r={3.8}
-            fill="#6366F1"
+            fill="#4F46E5"
             stroke="#FFFFFF"
             strokeWidth={1.5}
           />
@@ -910,42 +950,42 @@ const DayScrubOverlaySvg = React.memo<{
             cx={activePoint.x}
             cy={activePoint.prevY}
             r={3.8}
-            fill="#64748B"
+            fill="#475569"
             stroke="#FFFFFF"
             strokeWidth={1.5}
           />
         )}
-        {activePoint.actY != null ? (
+        {showRealCurve && activePoint.actY != null ? (
           <>
             <Circle
               cx={activePoint.x}
               cy={activePoint.actY}
-              r={8}
+              r={8.5}
               fill="#10B981"
               opacity={0.22}
             />
             <Circle
               cx={activePoint.x}
               cy={activePoint.actY}
-              r={4.5}
+              r={4.8}
               fill="#059669"
               stroke="#FFFFFF"
               strokeWidth={2}
             />
           </>
-        ) : activePoint.estY != null ? (
+        ) : showRealCurve && activePoint.estY != null ? (
           <>
             <Circle
               cx={activePoint.x}
               cy={activePoint.estY}
-              r={7.5}
+              r={8}
               fill="#F59E0B"
               opacity={0.22}
             />
             <Circle
               cx={activePoint.x}
               cy={activePoint.estY}
-              r={4.5}
+              r={4.8}
               fill="#EA580C"
               stroke="#FFFFFF"
               strokeWidth={2}
@@ -1253,10 +1293,24 @@ const DayScoreRightBox = React.memo<{
   matchPct: number;
   label: string;
 }>(({ matchPct, label }) => {
-  const color = matchPct >= 90 ? "#059669" : matchPct >= 70 ? "#0284C7" : "#D97706";
+  const isHigh = matchPct >= 90;
+  const isMid = matchPct >= 70;
+  const color = isHigh ? "#059669" : isMid ? "#2563EB" : "#D97706";
+  const bg = isHigh
+    ? "rgba(16, 185, 129, 0.10)"
+    : isMid
+    ? "rgba(37, 99, 235, 0.09)"
+    : "rgba(245, 158, 11, 0.12)";
+  const borderColor = isHigh
+    ? "rgba(16, 185, 129, 0.24)"
+    : isMid
+    ? "rgba(37, 99, 235, 0.22)"
+    : "rgba(217, 119, 6, 0.25)";
   return (
-    <View style={styles.scoreRightBox}>
-      <Text style={styles.matchLabel}>{label}</Text>
+    <View style={[styles.scoreRightBox, { backgroundColor: bg, borderColor }]}>
+      <Text style={[styles.matchLabel, { color: "#475569" }]} numberOfLines={1}>
+        {label}
+      </Text>
       <RollingNumber
         value={matchPct}
         suffix="%"
@@ -1284,18 +1338,21 @@ interface DayInteractiveChartStageProps {
   overviewTodayEst: boolean;
   overviewLiveKw: number;
   nowMinuteOfDay: number;
+  showRealCurve: boolean;
+  showExpectedCurve: boolean;
   showDcOverlay: boolean;
   showPrevDayOverlay: boolean;
   comparePlants: boolean;
   sunriseAxis: string;
   sunsetAxis: string;
-  palette: ReturnType<typeof getAtmospherePalette>;
   hc: ReturnType<typeof useAppLanguage>["copy"]["history"];
   yesterdayLabel: string;
   loadFailedHint: string;
   syncStatusHint: string;
+  retryLabel: string;
   isForeground: boolean;
   resetToken: number;
+  onRetry: () => void;
   onScrubActiveChange: (active: boolean) => void;
 }
 
@@ -1317,18 +1374,21 @@ const DayInteractiveChartStage = React.memo<DayInteractiveChartStageProps>(
     overviewTodayEst,
     overviewLiveKw,
     nowMinuteOfDay,
+    showRealCurve,
+    showExpectedCurve,
     showDcOverlay,
     showPrevDayOverlay,
     comparePlants,
     sunriseAxis,
     sunsetAxis,
-    palette,
     hc,
     yesterdayLabel,
     loadFailedHint,
     syncStatusHint,
+    retryLabel,
     isForeground,
     resetToken,
+    onRetry,
     onScrubActiveChange,
   }) => {
     const [scrubIdx, setScrubIdx] = useState<number | null>(null);
@@ -1369,7 +1429,7 @@ const DayInteractiveChartStage = React.memo<DayInteractiveChartStageProps>(
             const idx = Math.max(0, Math.min(len - 1, Math.round((x / plotW) * (len - 1))));
             applyScrub(idx);
             lastHapticIdxRef.current = idx;
-            triggerHaptic("light");
+            triggerHaptic("selection");
           },
           onPanResponderMove: (evt) => {
             const len = coordsLengthRef.current;
@@ -1377,12 +1437,24 @@ const DayInteractiveChartStage = React.memo<DayInteractiveChartStageProps>(
             const x = evt.nativeEvent.locationX - padLeft;
             const idx = Math.max(0, Math.min(len - 1, Math.round((x / plotW) * (len - 1))));
             applyScrub(idx);
-            if (Math.abs(idx - lastHapticIdxRef.current) >= 8) {
+            if (Math.abs(idx - lastHapticIdxRef.current) >= 4) {
               lastHapticIdxRef.current = idx;
-              triggerHaptic("light");
+              triggerHaptic("selection");
             }
           },
-          onPanResponderRelease: () => {},
+          onPanResponderRelease: () => {
+            // Release vertical scroll immediately while keeping the crosshair visible to read
+            if (lastReportedActiveRef.current) {
+              lastReportedActiveRef.current = false;
+              onScrubActiveChangeRef.current(false);
+            }
+          },
+          onPanResponderTerminate: () => {
+            if (lastReportedActiveRef.current) {
+              lastReportedActiveRef.current = false;
+              onScrubActiveChangeRef.current(false);
+            }
+          },
         }),
       [plotW, padLeft, applyScrub]
     );
@@ -1437,148 +1509,104 @@ const DayInteractiveChartStage = React.memo<DayInteractiveChartStageProps>(
 
     return (
       <>
-        {/* Aligned Scrubbing Telemetry Header */}
+        {/* 2-Row Zero-Truncation Light Scrub HUD Header */}
         <View style={styles.scrubRow}>
-          <Pressable
-            onPress={() => {
-              if (scrubIdx != null) {
-                triggerHaptic("light");
-                applyScrub(null);
-              }
-            }}
-            style={styles.scrubLeftCol}
-          >
-            <Text style={[styles.scrubTime, TABULAR_NUMS]}>
-              {activePoint ? formatClock12h(activePoint.time) : isHydrating ? "..." : "--"}
-              {" · "}
-              <Text style={isScrubbing ? styles.scrubModeSelected : undefined}>
-                {isScrubbing ? hc.scrubSelected : hc.scrubLatest}
+          <View style={styles.scrubTopRow}>
+            <Pressable
+              onPress={() => {
+                if (scrubIdx != null) {
+                  triggerHaptic("light");
+                  applyScrub(null);
+                }
+              }}
+              style={styles.scrubTimeWrap}
+              hitSlop={8}
+            >
+              <Text style={styles.scrubTime} numberOfLines={1}>
+                <Text numeric style={[styles.scrubTime, TABULAR_NUMS]}>
+                  {activePoint ? formatClock12h(activePoint.time) : isHydrating ? "..." : "--"}
+                </Text>
+                {" · "}
+                <Text style={isScrubbing ? styles.scrubModeSelected : undefined}>
+                  {isScrubbing ? hc.scrubSelected : hc.scrubLatest}
+                </Text>
               </Text>
-            </Text>
+              {isScrubbing ? (
+                <View style={styles.scrubResetPill}>
+                  <Text style={styles.scrubResetText}>{hc.scrubReset}</Text>
+                  <X size={10} color="#1E40AF" strokeWidth={2.5} />
+                </View>
+              ) : null}
+            </Pressable>
 
             {isHydrating ? (
-              <SkeletonBox width={190} height={24} borderRadius={6} style={{ marginTop: 4 }} />
-            ) : (
-              <View style={styles.scrubValues}>
-                {isScrubbing ? (
-                  <Text
-                    style={[
-                      styles.scrubActual,
-                      { color: palette.textPrimary },
-                      TABULAR_NUMS,
-                      isEstPt && { color: palette.isDark ? "#FBBF24" : "#B45309" },
-                    ]}
-                  >
-                    {kwStr} <Text style={[styles.scrubUnitInline, { color: palette.textMuted }]}>kW</Text>
-                  </Text>
-                ) : (
-                  <RollingNumber
-                    value={kwStr}
-                    suffix=" kW"
-                    style={[
-                      styles.scrubActual,
-                      { color: palette.textPrimary },
-                      isEstPt && { color: palette.isDark ? "#FBBF24" : "#B45309" },
-                    ]}
-                    suffixStyle={[styles.scrubUnitInline, { color: palette.textMuted }]}
-                  />
-                )}
+              <SkeletonBox width={86} height={24} borderRadius={99} />
+            ) : matchPct != null ? (
+              <DayScoreRightBox matchPct={matchPct} label={hc.dayScore} />
+            ) : null}
+          </View>
+
+          {isHydrating ? (
+            <SkeletonBox width={220} height={28} borderRadius={8} style={{ marginTop: 6 }} />
+          ) : (
+            <View style={styles.scrubValuesRow}>
+              <View style={styles.scrubMainLeft}>
+                <Text
+                  numeric
+                  style={[
+                    styles.scrubActual,
+                    TABULAR_NUMS,
+                    isEstPt && { color: "#B45309" },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {kwStr}{" "}
+                  <Text style={styles.scrubUnitInline}>kW</Text>
+                </Text>
 
                 {isRealPt || isEstPt ? (
-                  <View
-                    style={
-                      isEstPt
-                        ? [
-                            styles.sourceBadgeEst,
-                            palette.isDark && {
-                              backgroundColor: "rgba(245,158,11,0.16)",
-                              borderColor: "rgba(251,191,36,0.35)",
-                            },
-                          ]
-                        : [
-                            styles.sourceBadgeReal,
-                            palette.isDark && {
-                              backgroundColor: "rgba(16,185,129,0.16)",
-                              borderColor: "rgba(52,211,153,0.35)",
-                            },
-                          ]
-                    }
-                  >
+                  <View style={isEstPt ? styles.sourceBadgeEst : styles.sourceBadgeReal}>
                     <Text
                       style={[
                         styles.sourceBadgeText,
-                        {
-                          color: isEstPt
-                            ? palette.isDark
-                              ? "#FCD34D"
-                              : "#B45309"
-                            : palette.isDark
-                            ? "#6EE7B7"
-                            : "#047857",
-                        },
+                        { color: isEstPt ? "#B45309" : "#047857" },
                       ]}
+                      numberOfLines={1}
                     >
                       {isEstPt ? (isMixed ? hc.outageBufTag : hc.estimatedTag) : hc.realTag}
                     </Text>
                   </View>
                 ) : null}
-
-                <View
-                  style={[
-                    styles.expectedChip,
-                    palette.isDark && {
-                      backgroundColor: "rgba(245,158,11,0.14)",
-                      borderColor: "rgba(251,191,36,0.28)",
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.expectedChipText,
-                      { color: palette.isDark ? "#FCD34D" : "#B45309" },
-                      TABULAR_NUMS,
-                    ]}
-                  >
-                    {hc.legSky} {activePoint ? activePoint.expectedKw.toFixed(2) : "--"} kW
-                  </Text>
-                </View>
-
-                {showDcOverlay && activePoint?.dcKw != null ? (
-                  <Text style={[styles.overlayVal, TABULAR_NUMS, { color: "#4F46E5" }]}>
-                    {hc.btnPanelPower} {activePoint.dcKw.toFixed(2)}
-                  </Text>
-                ) : null}
-                {showPrevDayOverlay && activePoint?.prevDayKw != null ? (
-                  <Text style={[styles.overlayVal, TABULAR_NUMS, { color: "#475569" }]}>
-                    {yesterdayLabel} {activePoint.prevDayKw.toFixed(2)}
-                  </Text>
-                ) : null}
               </View>
-            )}
-          </Pressable>
 
-          {isHydrating ? (
-            <SkeletonBox width={54} height={30} borderRadius={8} />
-          ) : matchPct != null ? (
-            <DayScoreRightBox matchPct={matchPct} label={hc.dayScore} />
-          ) : null}
+              <View style={styles.expectedChip}>
+                <Text style={styles.expectedChipText} numberOfLines={1}>
+                  {hc.legSky}{" "}
+                  <Text numeric style={styles.expectedChipVal}>
+                    {activePoint ? activePoint.expectedKw.toFixed(2) : "--"} kW
+                  </Text>
+                </Text>
+              </View>
+            </View>
+          )}
         </View>
 
         {/* Two-Layer Memoized Chart (static spline + lightweight crosshair overlay) */}
         {isHydrating ? (
           loadError ? (
-            <View style={styles.retryBox}>
-              <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
-                {loadFailedHint} {syncStatusHint}
-              </Text>
-            </View>
+            <OfflineRetryCard
+              variant="stage"
+              message={`${loadFailedHint} ${syncStatusHint}`}
+              retryLabel={retryLabel}
+              onRetry={onRetry}
+            />
           ) : (
             <View style={styles.chartSkeletonWrap}>
-              <SkeletonBox width="100%" height={182} borderRadius={14} />
+              <SkeletonBox width="100%" height={188} borderRadius={14} />
             </View>
           )
         ) : (
-          <View style={{ width: chartW, height: chartH }} {...panResponder.panHandlers}>
+          <View style={{ width: chartW, height: chartH }}>
             <DayCurveStaticSvg
               chartW={chartW}
               chartH={chartH}
@@ -1589,15 +1617,17 @@ const DayInteractiveChartStage = React.memo<DayInteractiveChartStageProps>(
               plotH={plotH}
               baselineY={baselineY}
               geometry={curveGeometry}
+              showRealCurve={showRealCurve}
+              showExpectedCurve={showExpectedCurve}
               showDcOverlay={showDcOverlay}
               showPrevDayOverlay={showPrevDayOverlay}
               comparePlants={comparePlants}
               isScrubbing={isScrubbing}
               sunriseText={sunriseAxis}
               sunsetText={sunsetAxis}
-              positiveColor={palette.positiveColor}
-              solarGoldColor={palette.solarGoldColor}
-              isDark={palette.isDark}
+              positiveColor="#059669"
+              solarGoldColor="#D97706"
+              isDark={false}
             />
             {curveGeometry.sunInfo ? (
               <LiveSunBeacon
@@ -1613,18 +1643,23 @@ const DayInteractiveChartStage = React.memo<DayInteractiveChartStageProps>(
               baselineY={baselineY}
               activePoint={activePoint}
               visible={isScrubbing || !curveGeometry.sunInfo}
+              showRealCurve={showRealCurve}
+              showExpectedCurve={showExpectedCurve}
               showDcOverlay={showDcOverlay}
               showPrevDayOverlay={showPrevDayOverlay}
             />
             {isScrubbing && activePoint
               ? (() => {
-                  const pillW = 160;
+                  const pillW = 166;
                   const pillLeft = Math.max(
-                    6,
-                    Math.min(chartW - pillW - 6, activePoint.x - pillW / 2)
+                    8,
+                    Math.min(chartW - pillW - 8, activePoint.x - pillW / 2)
                   );
                   const anchorY = activePoint.actY ?? activePoint.estY ?? activePoint.expY;
-                  const pillTop = Math.max(4, Math.min(baselineY - 48, anchorY - 48));
+                  const flipBelow = anchorY < padTop + 54;
+                  const pillTop = flipBelow
+                    ? Math.min(baselineY - 46, anchorY + 14)
+                    : Math.max(4, anchorY - 52);
                   const floatEstPt =
                     activePoint.actualKw == null && activePoint.estimatedKw != null;
                   const floatRealPt = activePoint.actualKw != null;
@@ -1642,21 +1677,10 @@ const DayInteractiveChartStage = React.memo<DayInteractiveChartStageProps>(
                           width: pillW,
                           left: pillLeft,
                           top: pillTop,
-                          backgroundColor: palette.isDark
-                            ? "rgba(15, 23, 42, 0.94)"
-                            : "rgba(255, 255, 255, 0.96)",
-                          borderColor: palette.cardBorder,
                         },
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.scrubFloatTime,
-                          { color: palette.textMuted },
-                          TABULAR_NUMS,
-                        ]}
-                        numberOfLines={1}
-                      >
+                      <Text style={[styles.scrubFloatTime, TABULAR_NUMS]} numberOfLines={1}>
                         {formatClock12h(activePoint.time)}
                         {floatEstPt
                           ? ` · ${isMixed ? hc.outageBufTag : hc.estimatedTag}`
@@ -1664,34 +1688,45 @@ const DayInteractiveChartStage = React.memo<DayInteractiveChartStageProps>(
                           ? ` · ${hc.realTag}`
                           : ""}
                       </Text>
-                      <Text
-                        style={[
-                          styles.scrubFloatVals,
-                          { color: palette.textPrimary },
-                          TABULAR_NUMS,
-                        ]}
-                        numberOfLines={1}
-                      >
+                      <Text style={styles.scrubFloatVals} numberOfLines={1}>
                         <Text
-                          style={{
-                            color: floatEstPt
-                              ? palette.isDark
-                                ? "#FB923C"
-                                : "#EA580C"
-                              : palette.positiveColor,
-                          }}
+                          numeric
+                          style={{ color: floatEstPt ? "#D97706" : "#059669" }}
                         >
                           {valText}
                         </Text>
                         {" · "}
-                        <Text style={{ color: palette.solarGoldColor }}>
+                        <Text numeric style={{ color: "#D97706" }}>
                           ~{activePoint.expectedKw.toFixed(2)}
                         </Text>
                       </Text>
+                      {(showDcOverlay && activePoint.dcKw != null) ||
+                      (showPrevDayOverlay && activePoint.prevDayKw != null) ? (
+                        <Text style={styles.scrubFloatExtra} numberOfLines={1}>
+                          {showDcOverlay && activePoint.dcKw != null
+                            ? `${hc.btnPanelPower} ${activePoint.dcKw.toFixed(2)}`
+                            : ""}
+                          {showDcOverlay &&
+                          activePoint.dcKw != null &&
+                          showPrevDayOverlay &&
+                          activePoint.prevDayKw != null
+                            ? " · "
+                            : ""}
+                          {showPrevDayOverlay && activePoint.prevDayKw != null
+                            ? `${yesterdayLabel} ${activePoint.prevDayKw.toFixed(2)}`
+                            : ""}
+                        </Text>
+                      ) : null}
                     </View>
                   );
                 })()
               : null}
+            {/* Dedicated leaf touch layer guarantees exact plot-relative coordinates on Android */}
+            <View
+              pointerEvents="box-only"
+              style={[StyleSheet.absoluteFill, { zIndex: 10 }]}
+              {...panResponder.panHandlers}
+            />
           </View>
         )}
       </>
@@ -1699,18 +1734,66 @@ const DayInteractiveChartStage = React.memo<DayInteractiveChartStageProps>(
   }
 );
 
-export const HistoryScreen: React.FC = React.memo(() => {
-  const { user, activeContext, atmosphereMode, dataVersion, isForeground, istYmd } =
+export const HistoryScreen: React.FC<HistoryScreenProps> = React.memo(
+  ({ onOpenContextSwitcher }) => {
+  const { user, activeContext, dataVersion, isForeground, istYmd } =
     useSolarMeta();
   const { isOffline, isDeviceOffline } = useSolarSyncStatus();
-  const isTabActive = useIsTabActive();
   const overview = useSolarOverview();
-  const { registerBackInterceptor } = useSolarActions();
+  const { registerBackInterceptor, invalidateAndSyncAll } = useSolarActions();
   const { lang, copy } = useAppLanguage();
   const hc = copy.history;
-  const palette = useMemo(() => getAtmospherePalette(atmosphereMode), [atmosphereMode]);
   const { width: screenWidth } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+
+  const [showRealCurve, setShowRealCurve] = useState<boolean>(true);
+  const [showExpectedCurve, setShowExpectedCurve] = useState<boolean>(true);
+
+  const scrollRef = useRef<any>(null);
+  const scrollY = useRef(new Animated.Value(0)).current;
+  const [isHeaderCollapsed, setIsHeaderCollapsed] = useState<boolean>(false);
+  const isHeaderCollapsedRef = useRef<boolean>(false);
+  const pillTextOpacity = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    const sub = scrollY.addListener(({ value }) => {
+      const next = isHeaderCollapsedRef.current ? value > 22 : value >= 38;
+      if (next !== isHeaderCollapsedRef.current) {
+        isHeaderCollapsedRef.current = next;
+        setIsHeaderCollapsed(next);
+        pillTextOpacity.setValue(0.25);
+        Animated.timing(pillTextOpacity, {
+          toValue: 1,
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }).start();
+      }
+    });
+    return () => scrollY.removeListener(sub);
+  }, [scrollY, pillTextOpacity]);
+
+  const heroTitleOpacity = useMemo(
+    () =>
+      scrollY.interpolate({
+        inputRange: [10, 42],
+        outputRange: [1, 0],
+        extrapolate: "clamp",
+      }),
+    [scrollY]
+  );
+
+  const handleScrollTop = useCallback(() => {
+    scrollAnimatedToTop(scrollRef);
+  }, []);
+
+  const handleScroll = useMemo(
+    () =>
+      Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+        useNativeDriver: true,
+      }),
+    [scrollY]
+  );
 
   const modes = useMemo<Array<{ id: HistoryMode; label: string }>>(
     () => [
@@ -1766,6 +1849,7 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const [showPrevDayOverlay, setShowPrevDayOverlay] = useState<boolean>(false);
   const [selectedBarIdx, setSelectedBarIdx] = useState<number | null>(null);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
+  const [pullRefreshing, setPullRefreshing] = useState<boolean>(false);
 
   const requestSeqRef = useRef<number>(0);
   const lastFetchedVersionRef = useRef<number>(-1);
@@ -1913,7 +1997,14 @@ export const HistoryScreen: React.FC = React.memo(() => {
         {
           onStart: () => setExportingPdf(true),
           onFinish: () => setExportingPdf(false),
-          onSuccessHaptic: () => triggerHaptic("success"),
+          onSuccessHaptic: () => {
+            triggerHaptic("success");
+            showSolarToast({
+              message: lang === "hi" ? "PDF रिपोर्ट सेव हो गई" : "PDF report saved",
+              tone: "success",
+              durationMs: 2200,
+            });
+          },
         }
       );
     } finally {
@@ -1982,41 +2073,38 @@ export const HistoryScreen: React.FC = React.memo(() => {
     hydrateInstant(activeContext, mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
   }, [mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear, activeContext, hydrateInstant]);
 
-  useEffect(() => {
-    if (!hasOverview) return;
-    if (!isTabActive && dataRef.current) return;
+  const handleSyncActive = useCallback(() => {
     loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
-  }, [
-    mode,
-    selectedDate,
-    selectedWeekEnd,
-    selectedYm,
-    selectedYear,
-    activeContext,
-    dataVersion,
-    hasOverview,
-    isTabActive,
-    isOffline,
-    loadHistory,
-  ]);
+  }, [mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear, loadHistory]);
 
-  useEffect(() => {
-    if (!loadError || !isForeground || !isTabActive || isDeviceOffline) return;
-    const retryTimer = setTimeout(() => {
-      loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear);
-    }, 6000);
-    return () => clearTimeout(retryTimer);
+  const handlePullRefresh = useCallback(async () => {
+    setPullRefreshing(true);
+    triggerHaptic("light");
+    try {
+      await Promise.all([
+        invalidateAndSyncAll(true),
+        loadHistory(mode, selectedDate, selectedWeekEnd, selectedYm, selectedYear),
+      ]);
+      triggerHaptic("success");
+      showSolarToast({
+        message: lang === "hi" ? "हिस्ट्री अपडेट हो गई" : "History synced",
+        tone: "success",
+        durationMs: 2000,
+      });
+    } catch {
+      triggerHaptic("error");
+    } finally {
+      setPullRefreshing(false);
+    }
   }, [
-    loadError,
-    isForeground,
-    isTabActive,
-    isDeviceOffline,
+    invalidateAndSyncAll,
+    loadHistory,
     mode,
     selectedDate,
     selectedWeekEnd,
     selectedYm,
     selectedYear,
-    loadHistory,
+    lang,
   ]);
 
   const handleTabFocus = useCallback(() => {
@@ -2042,10 +2130,10 @@ export const HistoryScreen: React.FC = React.memo(() => {
 
   // 5-minute plot dimensions
   const chartW = Math.max(280, screenWidth - 38);
-  const chartH = 216;
+  const chartH = 224;
   const padLeft = 38;
   const padRight = 14;
-  const padTop = 20;
+  const padTop = 28;
   const padBottom = 30;
   const plotW = chartW - padLeft - padRight;
   const plotH = chartH - padTop - padBottom;
@@ -2580,13 +2668,11 @@ export const HistoryScreen: React.FC = React.memo(() => {
   }, [activeBars, maxBarValue]);
 
   const handleTapBar = useCallback((idx: number) => {
-    triggerHaptic("light");
-    configureNextEase("snappy");
+    triggerHaptic("selection");
     setSelectedBarIdx((prev) => (prev === idx ? null : idx));
   }, []);
 
   const handleClearSelectionBack = useCallback(() => {
-    configureNextEase("snappy");
     setScrubResetToken((n) => n + 1);
     setIsScrubActive(false);
     setSelectedBarIdx(null);
@@ -2632,1103 +2718,1417 @@ export const HistoryScreen: React.FC = React.memo(() => {
   const sunriseAxis = `${hc.sunriseFallback} · ${data?.daySummary.sunriseLabel || "6:35 AM"}`;
   const sunsetAxis = `${hc.sunsetFallback} · ${data?.daySummary.sunsetLabel || "5:15 PM"}`;
 
+  const headerTitle = formatPlantDisplayName(
+    overview?.meta?.plantName || user.plantName || "Solar Plant"
+  );
+  const isMultiSystem = (user.plants?.length ?? 1) >= 2;
+  const isCombinedFleet =
+    (data?.fleetPlantCount ?? overview?.fleetPlantCount ?? user.plants?.length ?? 1) >= 2 &&
+    Boolean(data?.isCombined) &&
+    (data?.plants?.length || 0) >= 2;
+
+  const statusDotColor = dayTruth.isGridOff
+    ? "#F87171"
+    : isOffline || overview?.meta?.dataState === "ESTIMATED" || overview?.meta?.dataState === "CACHED"
+    ? "#FBBF24"
+    : "#10B981";
+
+  const topPad = getTabTopPadding(insets.top);
+  const headerSolidEnd = topPad + 44;
+  const headerBackdropHeight = headerSolidEnd + 20;
+  const headerSolidLocation = Number((headerSolidEnd / headerBackdropHeight).toFixed(3));
+
+  const headerMistOpacity = scrollY.interpolate({
+    inputRange: [10, 46],
+    outputRange: [0, 1],
+    extrapolate: "clamp",
+  });
+
+  const isAtLatestPeriod =
+    mode === "day"
+      ? selectedDate >= todayYmd
+      : mode === "week"
+      ? selectedWeekEnd >= todayYmd
+      : mode === "month"
+      ? selectedYm >= currentYm
+      : selectedYear >= currentYear;
+
+  const activePeriodLabel =
+    mode === "day"
+      ? selectedDate === todayYmd
+        ? `${copy.common.today} · ${formatDateIN(selectedDate)}`
+        : selectedDate === shiftYmdStr(todayYmd, -1)
+        ? `${copy.common.yesterday} · ${formatDateIN(selectedDate)}`
+        : formatFriendlyDateIN(selectedDate, todayYmd)
+      : mode === "week"
+      ? formatWeekRangeLabel(selectedWeekEnd, currentYear, lang)
+      : mode === "month"
+      ? `${formatYmIN(selectedYm)} · ${
+          (lang === "hi" ? HI_MONTH_SHORT : EN_MONTH_SHORT)[
+            (parseInt(selectedYm.slice(5, 7), 10) || 1) - 1
+          ] || ""
+        }`
+      : `${hc.yearWord} ${selectedYear}`;
+
+  const activeModeSubtitle =
+    mode === "day"
+      ? hc.subtitle
+      : mode === "week"
+      ? hc.past7Days
+      : mode === "month"
+      ? hc.dailyOutput
+      : hc.monthlyOutput;
+
+  const handleStepPrevPeriod = () => {
+    if (mode === "day") {
+      handleSelectDate(shiftYmdStr(selectedDate, -1));
+    } else if (mode === "week") {
+      handleSelectWeekEnd(shiftYmdStr(selectedWeekEnd, -7));
+    } else if (mode === "month") {
+      handleSelectYm(shiftYmStr(selectedYm, -1));
+    } else {
+      handleSelectYear(Math.max(2019, selectedYear - 1));
+    }
+  };
+
+  const handleStepNextPeriod = () => {
+    if (isAtLatestPeriod) return;
+    if (mode === "day") {
+      handleSelectDate(shiftYmdStr(selectedDate, 1));
+    } else if (mode === "week") {
+      const next = shiftYmdStr(selectedWeekEnd, 7);
+      handleSelectWeekEnd(next > todayYmd ? todayYmd : next);
+    } else if (mode === "month") {
+      handleSelectYm(shiftYmStr(selectedYm, 1));
+    } else {
+      handleSelectYear(selectedYear + 1);
+    }
+  };
+
+  const handleJumpLatestPeriod = () => {
+    if (isAtLatestPeriod) return;
+    triggerHaptic("light");
+    if (mode === "day") {
+      handleSelectDate(todayYmd);
+    } else if (mode === "week") {
+      handleSelectWeekEnd(todayYmd);
+    } else if (mode === "month") {
+      handleSelectYm(currentYm);
+    } else {
+      handleSelectYear(currentYear);
+    }
+  };
+
   return (
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={[styles.content, { paddingTop: Math.max(insets.top + 8, 20) }]}
-      showsVerticalScrollIndicator={false}
-    >
+    <View style={styles.screenRoot}>
       <TabFocusObserver onFocus={handleTabFocus} />
+      <TabActiveSyncGate
+        enabled={hasOverview}
+        syncKey={`${activeContext}|${mode}|${selectedDate}|${selectedWeekEnd}|${selectedYm}|${selectedYear}|${dataVersion}|${isOffline}`}
+        hasData={Boolean(data)}
+        onSync={handleSyncActive}
+      />
+      <TabErrorRetryGate
+        enabled={Boolean(loadError && isForeground && !isDeviceOffline)}
+        onRetry={handleSyncActive}
+      />
       <TabBackInterceptorGate
         enabled={isScrubActive || selectedBarIdx !== null}
         register={registerBackInterceptor}
         onBack={handleClearSelectionBack}
       />
+      <TabScrollToTopGate tabId="history" onScrollTop={handleScrollTop} />
       <HistoryMinuteTicker isForeground={isForeground} onMinuteTick={setNowMinuteOfDay} />
-      {/* Clean Aligned Header */}
-      <View style={styles.headerRow}>
-        <View style={styles.headerTitleWrap}>
-          <Text style={[styles.title, { color: palette.textPrimary }]} numberOfLines={1}>
-            {hc.title}
-          </Text>
-          <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
-            {overview?.meta.plantName || user.plantName || "Solar"} · {hc.subtitle}
-            {isOffline && data
-              ? ` · ${isDeviceOffline ? copy.common.offlineSaved : copy.common.reconnecting}`
-              : ""}
-          </Text>
-        </View>
-        <View style={styles.headerActions}>
-          <SpringPressable
-            onPress={handleExportPdf}
-            disabled={exportingPdf}
-            accessibilityRole="button"
-            accessibilityLabel={
-              lang === "hi"
-                ? "सोलर PDF रिपोर्ट डाउनलोड या शेयर करें"
-                : "Download or share Solar PDF report"
-            }
-            style={[
-              styles.pdfHeaderBtn,
-              {
-                backgroundColor: palette.isDark
-                  ? "rgba(255, 255, 255, 0.1)"
-                  : "rgba(15, 23, 42, 0.05)",
-                borderColor: palette.isDark
-                  ? "rgba(255, 255, 255, 0.14)"
-                  : "rgba(15, 23, 42, 0.08)",
-                opacity: exportingPdf ? 0.65 : 1,
-              },
+
+      {/* Pinned Light Top Header Over #F4F6FA With Smooth Top Fade Mist on Scroll */}
+      <View pointerEvents="box-none" style={[styles.pinnedHeader, { paddingTop: topPad }]}>
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.headerMistWrap,
+            { height: headerBackdropHeight, opacity: headerMistOpacity },
+          ]}
+        >
+          <LinearGradient
+            colors={[
+              "rgba(244, 246, 250, 0.99)",
+              "rgba(244, 246, 250, 0.95)",
+              "rgba(244, 246, 250, 0)",
             ]}
+            locations={[0, headerSolidLocation, 1]}
+            style={StyleSheet.absoluteFill}
+          />
+        </Animated.View>
+
+        <View style={styles.headerTopRow}>
+          <SpringPressable
+            onPress={isMultiSystem ? onOpenContextSwitcher : undefined}
+            disabled={!isMultiSystem || !onOpenContextSwitcher}
+            hitSlop={8}
+            accessibilityLabel={
+              isMultiSystem ? `${headerTitle} · ${copy.modals.selectSystem}` : headerTitle
+            }
+            containerStyle={styles.plantPillWrap}
+            style={[styles.plantLightPill, !isMultiSystem && { paddingRight: 12 }]}
           >
-            <Download size={13} color={palette.accentColor} strokeWidth={2.3} />
-            <Text
-              style={[
-                styles.pdfHeaderText,
-                { color: exportingPdf ? palette.accentColor : palette.textPrimary },
-              ]}
+            <View style={[styles.liveDot, { backgroundColor: statusDotColor }]} />
+            <Animated.Text
+              style={[styles.plantPillText, { opacity: pillTextOpacity }]}
+              numberOfLines={1}
             >
-              {exportingPdf ? "..." : "PDF"}
-            </Text>
+              {isHeaderCollapsed ? hc.title : headerTitle}
+            </Animated.Text>
+            {isMultiSystem ? (
+              <ChevronDown size={13} color="#475569" strokeWidth={2.2} />
+            ) : null}
           </SpringPressable>
-          <LanguageSwitchPill compact isDark={palette.isDark} />
+
+          <View style={styles.headerActions}>
+            <SpringPressable
+              onPress={handleExportPdf}
+              disabled={exportingPdf}
+              accessibilityRole="button"
+              accessibilityLabel={
+                lang === "hi"
+                  ? "सोलर PDF रिपोर्ट डाउनलोड या शेयर करें"
+                  : "Download or share Solar PDF report"
+              }
+              style={[styles.pdfHeaderBtn, { opacity: exportingPdf ? 0.65 : 1 }]}
+            >
+              <Download size={13} color="#1E40AF" strokeWidth={2.3} />
+              <Text
+                style={[
+                  styles.pdfHeaderText,
+                  { color: exportingPdf ? "#2563EB" : "#0F172A" },
+                ]}
+              >
+                {exportingPdf ? "..." : "PDF"}
+              </Text>
+            </SpringPressable>
+
+            <LanguageSwitchPill compact isDark={false} />
+          </View>
         </View>
       </View>
 
-      <View style={styles.segWrap}>
-        <AppleSegmentedControl
-          options={modes}
-          selectedId={mode}
-          onSelect={handleSelectMode}
-          isDark={palette.isDark}
-        />
-      </View>
+      <Animated.ScrollView
+        ref={scrollRef}
+        style={styles.scroll}
+        contentContainerStyle={[styles.scrollContent, { paddingTop: topPad + 48 }]}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={handleScroll}
+        scrollEnabled={!isScrubActive}
+        refreshControl={
+          <RefreshControl
+            refreshing={pullRefreshing}
+            onRefresh={handlePullRefresh}
+            tintColor="#2563EB"
+            colors={["#2563EB"]}
+            progressBackgroundColor="#FFFFFF"
+            progressViewOffset={topPad + 48}
+          />
+        }
+      >
+        <View style={styles.topControlsSection}>
+          <Animated.View style={[styles.heroTitleBlock, { opacity: heroTitleOpacity }]}>
+            <Text style={styles.title} numberOfLines={1}>
+              {hc.title}
+            </Text>
+            <Text style={styles.subtitle} numberOfLines={1}>
+              {activeModeSubtitle}
+              {isOffline && data
+                ? ` · ${isDeviceOffline ? copy.common.offlineSaved : copy.common.reconnecting}`
+                : ""}
+            </Text>
+          </Animated.View>
 
-      <ShimmerHost isDark={palette.isDark} active={isHydrating && !loadError && isForeground}>
-          {/* TAB 1: DAY 5-MINUTE TELEMETRY */}
-          <AnimatedSubTabPane visible={mode === "day"}>
-            <View style={styles.dateStepper}>
-              <SpringPressable
-                onPress={() => handleSelectDate(shiftYmdStr(selectedDate, -1))}
-                hitSlop={10}
-                accessibilityLabel={copy.history.btnPrevDay}
-                style={[
-                  styles.stepBtn,
-                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-                ]}
-              >
-                <ChevronLeft size={17} color={palette.textPrimary} />
-              </SpringPressable>
-              <Text style={[styles.dateTitle, { color: palette.textPrimary }, TABULAR_NUMS]}>
-                {selectedDate === todayYmd
-                  ? `${copy.common.today} · ${formatDateIN(selectedDate)}`
-                  : selectedDate === shiftYmdStr(todayYmd, -1)
-                  ? `${copy.common.yesterday} · ${formatDateIN(selectedDate)}`
-                  : formatFriendlyDateIN(selectedDate, todayYmd)}
-              </Text>
-              <SpringPressable
-                onPress={() =>
-                  selectedDate < todayYmd && handleSelectDate(shiftYmdStr(selectedDate, 1))
-                }
-                disabled={selectedDate >= todayYmd}
-                hitSlop={10}
-                accessibilityLabel={copy.common.today}
-                style={[
-                  styles.stepBtn,
-                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-                  selectedDate >= todayYmd && { opacity: 0.28 },
-                ]}
-              >
-                <ChevronRight size={17} color={palette.textPrimary} />
-              </SpringPressable>
-            </View>
+          <View style={styles.segWrap}>
+            <AppleSegmentedControl
+              options={modes}
+              selectedId={mode}
+              onSelect={handleSelectMode}
+              isDark={false}
+            />
+          </View>
 
-            <View
-              style={[
-                styles.chartSurface,
-                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-              ]}
+          <View style={styles.dateStepper}>
+            <SpringPressable
+              onPress={handleStepPrevPeriod}
+              haptic="selection"
+              hitSlop={10}
+              accessibilityLabel={copy.history.btnPrevDay}
+              style={styles.stepLightBtn}
             >
-              <DayInteractiveChartStage
-                chartW={chartW}
-                chartH={chartH}
-                padLeft={padLeft}
-                padRight={padRight}
-                padTop={padTop}
-                plotW={plotW}
-                plotH={plotH}
-                baselineY={baselineY}
-                curveGeometry={curveGeometry}
-                isHydrating={isHydrating}
-                loadError={loadError}
-                matchPct={data?.daySummary.matchPct}
-                isMixed={dayTruth.isMixed}
-                overviewTodayEst={dayTruth.overviewTodayEst}
-                overviewLiveKw={Number(overview?.liveDial?.currentPowerKw ?? 0)}
-                nowMinuteOfDay={nowMinuteOfDay}
-                showDcOverlay={showDcOverlay}
-                showPrevDayOverlay={showPrevDayOverlay}
-                comparePlants={comparePlants}
-                sunriseAxis={sunriseAxis}
-                sunsetAxis={sunsetAxis}
-                palette={palette}
-                hc={hc}
-                yesterdayLabel={copy.common.yesterday}
-                loadFailedHint={copy.common.loadFailedHint}
-                syncStatusHint={
-                  isDeviceOffline ? copy.common.waitingNetworkHint : copy.common.autoUpdatingHint
-                }
-                isForeground={isForeground}
-                resetToken={scrubResetToken}
-                onScrubActiveChange={setIsScrubActive}
-              />
+              <ChevronLeft size={18} color="#0F172A" strokeWidth={2.2} />
+            </SpringPressable>
 
-              {!isHydrating && dayTruth.hasAnyEstimated && !dayTruth.isGridOff ? (
-                <View
-                  style={[
-                    styles.outageBannerRow,
-                    {
-                      backgroundColor: palette.isDark
-                        ? "rgba(245, 158, 11, 0.12)"
-                        : "#FFFBEB",
-                      borderColor: palette.isDark
-                        ? "rgba(251, 191, 36, 0.28)"
-                        : "#FDE68A",
-                    },
-                  ]}
-                >
-                  <View style={styles.outageBannerLeft}>
-                    <View
-                      style={[
-                        styles.outageBannerDot,
-                        { backgroundColor: palette.isDark ? "#FBBF24" : "#D97706" },
-                      ]}
-                    />
-                    <Text
-                      style={[
-                        styles.outageBannerTitle,
-                        { color: palette.isDark ? "#FCD34D" : "#92400E" },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {dayTruth.isMixed ? hc.outageBufRunning : hc.wifiOfflineBuf}
-                    </Text>
-                  </View>
-                  <Text
-                    style={[
-                      styles.outageBannerMeta,
-                      { color: palette.isDark ? "#FDE68A" : "#B45309" },
-                      TABULAR_NUMS,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {dayTruth.isMixed
-                      ? `${dayTruth.effectiveCloudKwh.toFixed(1)} ${hc.realTag} + ${dayTruth.effectiveBufferKwh.toFixed(1)} ${hc.bufShortTag}`
-                      : dayTruth.effectiveBufferKwh > 0.05
-                      ? `~${dayTruth.effectiveBufferKwh.toFixed(1)} kWh`
-                      : hc.estimatedTag}
-                  </Text>
+            <SpringPressable
+              onPress={handleJumpLatestPeriod}
+              disabled={isAtLatestPeriod}
+              haptic="none"
+              style={styles.dateCenterPill}
+              hitSlop={6}
+            >
+              <Text style={[styles.dateTitle, TABULAR_NUMS]} numberOfLines={1}>
+                {activePeriodLabel}
+              </Text>
+              {!isAtLatestPeriod ? (
+                <View style={styles.todayJumpChip}>
+                  <Text style={styles.todayJumpText}>{hc.todayJump}</Text>
                 </View>
               ) : null}
+            </SpringPressable>
 
-              {/* Bottom Controls Row: Wrapping Legend + Separate Aligned Toggles (Never Clipped) */}
-              <View style={[styles.legendRow, { borderTopColor: palette.hairline }]}>
-                <View style={styles.legendItems}>
-                  <View style={styles.legendEntry}>
-                    <View style={[styles.legendLineSolid, { backgroundColor: palette.positiveColor }]} />
-                    <Text style={[styles.legendText, { color: palette.textMuted }]}>{hc.legMade}</Text>
-                  </View>
-                  <View style={styles.legendEntry}>
-                    <View style={[styles.legendLineDash, { borderColor: palette.solarGoldColor }]} />
-                    <Text style={[styles.legendText, { color: palette.textMuted }]}>{hc.legSky}</Text>
-                  </View>
-                  {dayTruth.hasAnyEstimated && !dayTruth.isGridOff ? (
-                    <View style={styles.legendEntry}>
-                      <View
-                        style={[
-                          styles.legendHatchChip,
-                          palette.isDark && {
-                            backgroundColor: "rgba(245, 158, 11, 0.20)",
-                            borderColor: "rgba(251, 191, 36, 0.42)",
-                          },
-                        ]}
-                      >
-                        <View style={[styles.legendLineDash, { borderColor: "#EA580C", width: 9 }]} />
-                      </View>
-                      <Text
-                        style={[
-                          styles.legendText,
-                          { color: palette.isDark ? "#FCD34D" : "#B45309" },
-                        ]}
-                      >
-                        {dayTruth.effectiveBufferKwh > 0.05
-                          ? `${hc.legOutageBuf} (${dayTruth.isFullEstimated ? "~" : "+"}${dayTruth.effectiveBufferKwh.toFixed(1)} kWh)`
-                          : hc.legEstimated}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-
-                <View style={styles.overlayToggles}>
-                  <SpringPressable
-                    onPress={() => {
-                      configureNextEase("snappy");
-                      setShowDcOverlay((v) => !v);
-                    }}
-                    style={[
-                      styles.togglePill,
-                      { backgroundColor: palette.subSurfaceBg, borderColor: palette.cardBorder },
-                      showDcOverlay &&
-                        (palette.isDark
-                          ? { backgroundColor: "rgba(99,102,241,0.22)", borderColor: "#818CF8" }
-                          : styles.togglePillIndigo),
-                      !hasDcCurve && !showDcOverlay && { opacity: 0.6 },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.togglePillText,
-                        { color: palette.textMuted },
-                        showDcOverlay && { color: palette.isDark ? "#A5B4FC" : "#4F46E5" },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {hc.btnPanelPower}
-                    </Text>
-                  </SpringPressable>
-
-                  <SpringPressable
-                    onPress={() => {
-                      configureNextEase("snappy");
-                      setShowPrevDayOverlay((v) => !v);
-                    }}
-                    style={[
-                      styles.togglePill,
-                      { backgroundColor: palette.subSurfaceBg, borderColor: palette.cardBorder },
-                      showPrevDayOverlay &&
-                        (palette.isDark
-                          ? { backgroundColor: "rgba(255,255,255,0.12)", borderColor: "#CBD5E1" }
-                          : styles.togglePillSlate),
-                      !hasPrevDayCurve && !showPrevDayOverlay && { opacity: 0.6 },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.togglePillText,
-                        { color: palette.textMuted },
-                        showPrevDayOverlay && { color: palette.textPrimary },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {hc.btnPrevDay}
-                    </Text>
-                  </SpringPressable>
-
-                  {(data?.fleetPlantCount ?? overview?.fleetPlantCount ?? user.plants?.length ?? 1) >= 2 &&
-                  data?.isCombined &&
-                  (data.plants?.length || 0) >= 2 ? (
-                    <SpringPressable
-                      onPress={() => {
-                        configureNextEase("snappy");
-                        setComparePlants((v) => !v);
-                      }}
-                      style={[
-                        styles.togglePill,
-                        { backgroundColor: palette.subSurfaceBg, borderColor: palette.cardBorder },
-                        comparePlants &&
-                          (palette.isDark
-                            ? { backgroundColor: "rgba(16,185,129,0.20)", borderColor: "#34D399" }
-                            : styles.togglePillEmerald),
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.togglePillText,
-                          { color: palette.textMuted },
-                          comparePlants && { color: palette.positiveColor },
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {hc.btnSystems}
-                      </Text>
-                    </SpringPressable>
-                  ) : null}
-                </View>
-              </View>
-            </View>
-
-              {/* Day-Only Summary Strip (ZERO rupees, ZERO repeated month/lifetime stats) */}
-            <View
-              style={[
-                styles.openSummaryRow,
-                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-              ]}
+            <SpringPressable
+              onPress={handleStepNextPeriod}
+              disabled={isAtLatestPeriod}
+              haptic="selection"
+              hitSlop={10}
+              accessibilityLabel={copy.common.today}
+              style={[styles.stepLightBtn, isAtLatestPeriod && { opacity: 0.35 }]}
             >
-              <View style={styles.summaryCol}>
-                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
-                  {hc.produced}
-                </Text>
-                {isHydrating ? (
-                  <SkeletonBox width={68} height={22} borderRadius={6} />
-                ) : (
-                  <>
-                    <RollingNumber
-                      prefix={dayTruth.isFullEstimated && data.daySummary.actualKwh > 0.05 ? "~" : ""}
-                      value={data.daySummary.actualKwh.toFixed(1)}
-                      suffix=" kWh"
-                      style={[styles.sumVal, { color: palette.textPrimary }]}
-                      suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
+              <ChevronRight size={18} color="#0F172A" strokeWidth={2.2} />
+            </SpringPressable>
+          </View>
+        </View>
+
+        <View style={styles.cardsColumn}>
+          <ShimmerHost isDark={false} active={isHydrating && !loadError && isForeground}>
+            {/* TAB 1: DAY 5-MINUTE TELEMETRY CARD */}
+            <AnimatedSubTabPane visible={mode === "day"}>
+              <View style={styles.chartSurface}>
+                    <DayInteractiveChartStage
+                      chartW={chartW}
+                      chartH={chartH}
+                      padLeft={padLeft}
+                      padRight={padRight}
+                      padTop={padTop}
+                      plotW={plotW}
+                      plotH={plotH}
+                      baselineY={baselineY}
+                      curveGeometry={curveGeometry}
+                      isHydrating={isHydrating}
+                      loadError={loadError}
+                      matchPct={data?.daySummary.matchPct}
+                      isMixed={dayTruth.isMixed}
+                      overviewTodayEst={dayTruth.overviewTodayEst}
+                      overviewLiveKw={Number(overview?.liveDial?.currentPowerKw ?? 0)}
+                      nowMinuteOfDay={nowMinuteOfDay}
+                      showRealCurve={showRealCurve}
+                      showExpectedCurve={showExpectedCurve}
+                      showDcOverlay={showDcOverlay}
+                      showPrevDayOverlay={showPrevDayOverlay}
+                      comparePlants={comparePlants}
+                      sunriseAxis={sunriseAxis}
+                      sunsetAxis={sunsetAxis}
+                      hc={hc}
+                      yesterdayLabel={copy.common.yesterday}
+                      loadFailedHint={copy.common.loadFailedHint}
+                      syncStatusHint={
+                        isDeviceOffline
+                          ? copy.common.waitingNetworkHint
+                          : copy.common.autoUpdatingHint
+                      }
+                      retryLabel={copy.common.retryBtn}
+                      isForeground={isForeground}
+                      resetToken={scrubResetToken}
+                      onRetry={handleSyncActive}
+                      onScrubActiveChange={setIsScrubActive}
                     />
-                    {dayTruth.effectiveBufferKwh > 0.05 && dayTruth.effectiveCloudKwh > 0.05 ? (
-                      <Text
-                        style={[
-                          styles.sumSubTag,
-                          { color: palette.isDark ? "#FCD34D" : "#B45309" },
-                          TABULAR_NUMS,
-                        ]}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.82}
-                      >
-                        {dayTruth.effectiveCloudKwh.toFixed(1)} {hc.realTag} +{" "}
-                        {dayTruth.effectiveBufferKwh.toFixed(1)} {hc.bufShortTag}
-                      </Text>
-                    ) : dayTruth.isFullEstimated ||
-                      (dayTruth.effectiveBufferKwh > 0.05 && dayTruth.effectiveCloudKwh <= 0.05) ? (
-                      <Text
-                        style={[
-                          styles.sumSubTag,
-                          { color: palette.isDark ? "#FCD34D" : "#B45309" },
-                          TABULAR_NUMS,
-                        ]}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.82}
-                      >
-                        {hc.legOutageBuf}
-                      </Text>
-                    ) : dayTruth.isGridOff ? (
-                      <Text
-                        style={[
-                          styles.sumSubTag,
-                          { color: palette.dangerColor },
-                          TABULAR_NUMS,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {lang === "hi" ? "ग्रिड बंद" : "Grid Off"}
-                      </Text>
-                    ) : data.daySummary.actualKwh > 0.05 ? (
-                      <Text
-                        style={[
-                          styles.sumSubTagReal,
-                          { color: palette.positiveColor },
-                          TABULAR_NUMS,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {hc.realTag}
-                      </Text>
-                    ) : null}
-                  </>
-                )}
-              </View>
 
-              <View style={[styles.sumColSep, { backgroundColor: palette.hairline }]} />
-
-              <View style={styles.summaryCol}>
-                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
-                  {hc.expected}
-                </Text>
-                {isHydrating ? (
-                  <SkeletonBox width={68} height={22} borderRadius={6} />
-                ) : (
-                  <RollingNumber
-                    value={data.daySummary.expectedKwh.toFixed(1)}
-                    suffix=" kWh"
-                    style={[styles.sumVal, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
-                  />
-                )}
-              </View>
-
-              <View style={[styles.sumColSep, { backgroundColor: palette.hairline }]} />
-
-              <View style={styles.summaryCol}>
-                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
-                  {hc.highest}
-                </Text>
-                {isHydrating ? (
-                  <SkeletonBox width={64} height={22} borderRadius={6} />
-                ) : (
-                  <RollingNumber
-                    prefix={dayTruth.peakIsEstimated && dayTruth.effectivePeakKw > 0.01 ? "~" : ""}
-                    value={dayTruth.effectivePeakKw.toFixed(2)}
-                    suffix=" kW"
-                    style={[styles.sumVal, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
-                  />
-                )}
-              </View>
-            </View>
-          </AnimatedSubTabPane>
-
-          {/* TAB 2-4: 7 DAYS / MONTH / YEAR BAR VIEWS */}
-          <AnimatedSubTabPane visible={mode !== "day"}>
-            {mode === "week" && (
-              <View style={styles.dateStepper}>
-                <SpringPressable
-                  onPress={() => handleSelectWeekEnd(shiftYmdStr(selectedWeekEnd, -7))}
-                  hitSlop={10}
-                  accessibilityLabel={hc.past7Days}
-                  style={[styles.stepBtn, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
-                >
-                  <ChevronLeft size={17} color={palette.textPrimary} />
-                </SpringPressable>
-                <Text style={[styles.dateTitle, { color: palette.textPrimary }, TABULAR_NUMS]}>
-                  {formatWeekRangeLabel(selectedWeekEnd, currentYear, lang)}
-                </Text>
-                <SpringPressable
-                  onPress={() => {
-                    if (selectedWeekEnd >= todayYmd) return;
-                    const next = shiftYmdStr(selectedWeekEnd, 7);
-                    handleSelectWeekEnd(next > todayYmd ? todayYmd : next);
-                  }}
-                  disabled={selectedWeekEnd >= todayYmd}
-                  style={[
-                    styles.stepBtn,
-                    { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-                    selectedWeekEnd >= todayYmd && { opacity: 0.28 },
-                  ]}
-                >
-                  <ChevronRight size={17} color={palette.textPrimary} />
-                </SpringPressable>
-              </View>
-            )}
-
-            {mode === "month" && (
-              <View style={styles.dateStepper}>
-                <SpringPressable
-                  onPress={() => handleSelectYm(shiftYmStr(selectedYm, -1))}
-                  style={[styles.stepBtn, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
-                >
-                  <ChevronLeft size={17} color={palette.textPrimary} />
-                </SpringPressable>
-                <Text style={[styles.dateTitle, { color: palette.textPrimary }, TABULAR_NUMS]}>
-                  {formatYmIN(selectedYm)} ·{" "}
-                  {(lang === "hi" ? HI_MONTH_SHORT : EN_MONTH_SHORT)[
-                    (parseInt(selectedYm.slice(5, 7), 10) || 1) - 1
-                  ] || ""}
-                </Text>
-                <SpringPressable
-                  onPress={() =>
-                    selectedYm < currentYm && handleSelectYm(shiftYmStr(selectedYm, 1))
-                  }
-                  disabled={selectedYm >= currentYm}
-                  style={[
-                    styles.stepBtn,
-                    { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-                    selectedYm >= currentYm && { opacity: 0.28 },
-                  ]}
-                >
-                  <ChevronRight size={17} color={palette.textPrimary} />
-                </SpringPressable>
-              </View>
-            )}
-
-            {mode === "year" && (
-              <View style={styles.dateStepper}>
-                <SpringPressable
-                  onPress={() => handleSelectYear(Math.max(2019, selectedYear - 1))}
-                  hitSlop={10}
-                  accessibilityLabel={`${hc.yearWord} ${selectedYear - 1}`}
-                  style={[styles.stepBtn, { backgroundColor: palette.cardBg, borderColor: palette.cardBorder }]}
-                >
-                  <ChevronLeft size={17} color={palette.textPrimary} />
-                </SpringPressable>
-                <Text style={[styles.dateTitle, { color: palette.textPrimary }, TABULAR_NUMS]}>
-                  {hc.yearWord} {selectedYear}
-                </Text>
-                <SpringPressable
-                  onPress={() => selectedYear < currentYear && handleSelectYear(selectedYear + 1)}
-                  disabled={selectedYear >= currentYear}
-                  style={[
-                    styles.stepBtn,
-                    { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-                    selectedYear >= currentYear && { opacity: 0.28 },
-                  ]}
-                >
-                  <ChevronRight size={17} color={palette.textPrimary} />
-                </SpringPressable>
-              </View>
-            )}
-
-            <View
-              style={[
-                styles.chartSurface,
-                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-              ]}
-            >
-              {/* Clean Bar Card Header */}
-              <View style={styles.barHeaderRow}>
-                <View style={styles.barHeaderLeft}>
-                  <Text style={[styles.barHeaderTitle, { color: palette.textPrimary }]} numberOfLines={1}>
-                    {mode === "week"
-                      ? hc.past7Days
-                      : mode === "month"
-                      ? `${hc.dailyOutput} (${formatYmIN(data?.selectedYm || selectedYm)})`
-                      : `${hc.monthlyOutput} (${data?.selectedYear || selectedYear})`}
-                  </Text>
-                  {!isHydrating && periodStats.avgKwh > 0 && (
-                    <Text style={[styles.barHeaderSub, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
-                      {mode === "year" ? hc.monthlyAvg : hc.dailyAvg}:{" "}
-                      {formatCompactKwh(periodStats.avgKwh)} kWh
-                    </Text>
-                  )}
-                </View>
-
-                {(data?.fleetPlantCount ?? overview?.fleetPlantCount ?? user.plants?.length ?? 1) >= 2 &&
-                data?.isCombined &&
-                (data?.plants?.length || 0) >= 2 ? (
-                  <SpringPressable
-                    onPress={() => {
-                      configureNextEase("snappy");
-                      setComparePlants((v) => !v);
-                    }}
-                    style={[
-                      styles.togglePill,
-                      { backgroundColor: palette.subSurfaceBg, borderColor: palette.cardBorder, marginRight: 6 },
-                      comparePlants &&
-                        (palette.isDark
-                          ? { backgroundColor: "rgba(16,185,129,0.20)", borderColor: "#34D399" }
-                          : styles.togglePillEmerald),
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.togglePillText,
-                        { color: palette.textMuted },
-                        comparePlants && { color: palette.positiveColor },
-                      ]}
-                      numberOfLines={1}
-                    >
-                      {hc.btnSystems}
-                    </Text>
-                  </SpringPressable>
-                ) : null}
-
-                {selectedBarIdx != null && activeBars[selectedBarIdx] ? (() => {
-                  const selBar = activeBars[selectedBarIdx];
-                  const tariff = overview?.energy?.tariffPerKwh ?? 7.35;
-                  const savedInr = Math.round(selBar.value * tariff);
-                  const pctVsAvg =
-                    periodStats.avgKwh > 0.2
-                      ? Math.round(((selBar.value - periodStats.avgKwh) / periodStats.avgKwh) * 100)
-                      : null;
-                  const pctLabel =
-                    pctVsAvg != null
-                      ? ` · ${pctVsAvg >= 0 ? "+" : ""}${pctVsAvg}% ${hc.vsAvgWord}`
-                      : "";
-                  return (
-                    <SpringPressable
-                      onPress={() => {
-                        configureNextEase("snappy");
-                        setSelectedBarIdx(null);
-                      }}
-                      style={[
-                        styles.selectedBarChip,
-                        palette.isDark && {
-                          backgroundColor: "rgba(245,158,11,0.16)",
-                          borderColor: "rgba(251,191,36,0.34)",
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.barInspectText,
-                          { color: palette.isDark ? "#FCD34D" : "#B45309" },
-                          TABULAR_NUMS,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {comparePlants && data?.isCombined && (data?.plants?.length || 0) >= 2 && selBar.perPlant
-                          ? `${selBar.subLabel} · ${data.plants
-                              .slice(0, 2)
-                              .map((pl) => `${pl.plantName}: ${Number(selBar.perPlant?.[pl.stationId]?.kwh ?? 0).toFixed(1)}`)
-                              .join(" · ")} kWh`
-                          : `${selBar.subLabel} · ${selBar.value.toFixed(1)} kWh${
-                              (selBar.bufferValue ?? 0) > 0.05
-                                ? ` (${(selBar.realValue ?? 0).toFixed(1)} ${hc.realTag} + ${(selBar.bufferValue ?? 0).toFixed(1)} ${hc.estimatedTag})`
-                                : ` · ₹${savedInr.toLocaleString("en-IN")}${pctLabel}`
-                            }`}
-                      </Text>
-                    </SpringPressable>
-                  );
-                })() : null}
-              </View>
-
-              {isHydrating ? (
-                loadError ? (
-                  <View style={styles.retryBox}>
-                    <Text style={[styles.retryHintText, { color: palette.textMuted }]}>
-                      {copy.common.loadFailedHint}{" "}
-                      {isDeviceOffline
-                        ? copy.common.waitingNetworkHint
-                        : copy.common.autoUpdatingHint}
-                    </Text>
-                  </View>
-                ) : (
-                  <View style={styles.barsFit}>
-                    {Array.from({ length: 7 }).map((_, i) => (
-                      <SkeletonBox key={i} width={16} height={116} borderRadius={8} />
-                    ))}
-                  </View>
-                )
-              ) : (
-                <View style={styles.barStageRow}>
-                  <View style={[styles.barYAxis, { marginBottom: axisBottomOffset }]}>
-                    <Text
-                      style={[
-                        styles.barYAxisText,
-                        {
-                          position: "absolute",
-                          top: -13,
-                          right: 0,
-                          color: palette.axisTextColor,
-                          fontSize: 9.5,
-                        },
-                      ]}
-                    >
-                      kWh
-                    </Text>
-                    <Text style={[styles.barYAxisText, { color: palette.axisTextColor }, TABULAR_NUMS]}>
-                      {maxBarValue >= 100 ? Math.round(maxBarValue) : maxBarValue.toFixed(0)}
-                    </Text>
-                    <Text style={[styles.barYAxisText, { color: palette.axisTextColor }, TABULAR_NUMS]}>
-                      {maxBarValue >= 100
-                        ? Math.round(maxBarValue / 2)
-                        : (maxBarValue / 2).toFixed(0)}
-                    </Text>
-                    <Text style={[styles.barYAxisText, { color: palette.axisTextColor }, TABULAR_NUMS]}>0</Text>
-                  </View>
-
-                  <View style={styles.barPlotArea}>
-                    <View
-                      pointerEvents="none"
-                      style={[styles.barGridLayer, { bottom: axisBottomOffset }]}
-                    >
-                      <View style={[styles.barGridLine, { backgroundColor: palette.chartGridColor }]} />
-                      <View style={[styles.barGridLine, { backgroundColor: palette.chartGridColor }]} />
-                      <View
-                        style={[
-                          styles.barGridLine,
-                          styles.barGridBase,
-                          { backgroundColor: palette.isDark ? "rgba(255,255,255,0.18)" : "rgba(15,23,42,0.13)" },
-                        ]}
-                      />
-                      {periodStats.avgFrac > 0.06 && periodStats.avgFrac < 0.95 && (
-                        <View
-                          style={[
-                            styles.avgGuideLine,
-                            { bottom: Math.round(periodStats.avgFrac * 124) },
-                          ]}
-                        />
-                      )}
-                    </View>
-
-                    <ScrollView
-                      ref={monthScrollRef}
-                      horizontal={mode === "month"}
-                      onContentSizeChange={mode === "month" ? scrollMonthToLatest : undefined}
-                      showsHorizontalScrollIndicator={false}
-                      contentContainerStyle={[
-                        mode === "month" ? styles.barsScroll : styles.barsFit,
-                        { height: barsContainerHeight },
-                      ]}
-                    >
-                      {activeBars.map((b, idx) => {
-                        const isSelected = selectedBarIdx === idx;
-                        const isBest = periodStats.best?.key === b.key && b.value > 0;
-                        const barWidth = mode === "week" ? 16 : mode === "month" ? 14 : 11;
-                        const showTopValue =
-                          mode === "week" ||
-                          isSelected ||
-                          isBest ||
-                          b.isToday ||
-                          (b.value > 0 && mode === "year" && (b.value >= maxBarValue * 0.15 || idx === activeBars.length - 1)) ||
-                          (b.value > 0 && mode === "month" && idx % 5 === 0);
-
-                        return (
-                          <HistoryBarColumn
-                            key={b.key}
-                            item={b}
-                            idx={idx}
-                            maxBarValue={maxBarValue}
-                            barWidth={barWidth}
-                            revealKey={`${activeContext}_${mode}_${selectedWeekEnd}_${selectedYm}_${selectedYear}_${comparePlants ? "cmp" : "sum"}`}
-                            isMonthScroll={mode === "month"}
-                            isBest={isBest}
-                            isSelected={isSelected}
-                            showTopValue={showTopValue}
-                            comparePlantIds={
-                              comparePlants && data?.isCombined && (data?.plants?.length || 0) >= 2
-                                ? data.plants.map((p) => p.stationId)
-                                : []
-                            }
-                            isDark={palette.isDark}
-                            onTap={handleTapBar}
-                            onHoldDay={handleHoldBarDay}
-                          />
-                        );
-                      })}
-                    </ScrollView>
-                  </View>
-                </View>
-              )}
-
-              {/* Website Palette Legend & Hold Hint */}
-              <View style={[styles.barFooterRow, { borderTopColor: palette.hairline }]}>
-                <View style={styles.barLegendGroup}>
-                  {comparePlants && data?.isCombined && (data?.plants?.length || 0) >= 2 ? (
-                    data.plants.map((pl, idx) => (
-                      <View key={pl.stationId} style={styles.barLegendItem}>
-                        <View
-                          style={[
-                            styles.legendDot,
-                            { backgroundColor: PLANT_LINE_COLORS[idx % PLANT_LINE_COLORS.length] },
-                          ]}
-                        />
-                        <Text style={[styles.barLegendText, { color: palette.textPrimary }]}>
-                          {pl.plantName}
+                    {!isHydrating && dayTruth.hasAnyEstimated && !dayTruth.isGridOff ? (
+                      <View style={styles.outageBannerRow}>
+                        <View style={styles.outageBannerLeft}>
+                          <View style={styles.outageBannerDot} />
+                          <Text style={styles.outageBannerTitle} numberOfLines={1}>
+                            {dayTruth.isMixed ? hc.outageBufRunning : hc.wifiOfflineBuf}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[styles.outageBannerMeta, TABULAR_NUMS]}
+                          numberOfLines={1}
+                        >
+                          {dayTruth.isMixed
+                            ? `${dayTruth.effectiveCloudKwh.toFixed(1)} ${hc.realTag} + ${dayTruth.effectiveBufferKwh.toFixed(1)} ${hc.bufShortTag}`
+                            : dayTruth.effectiveBufferKwh > 0.05
+                            ? `~${dayTruth.effectiveBufferKwh.toFixed(1)} kWh`
+                            : hc.estimatedTag}
                         </Text>
                       </View>
-                    ))
-                  ) : (
-                    <>
-                      <View style={styles.barLegendItem}>
-                        <View style={[styles.legendDot, { backgroundColor: "#10B981" }]} />
-                        <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legHigh}</Text>
-                      </View>
-                      <View style={styles.barLegendItem}>
-                        <View style={[styles.legendDot, { backgroundColor: "#0EA5E9" }]} />
-                        <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legMid}</Text>
-                      </View>
-                      <View style={styles.barLegendItem}>
-                        <View style={[styles.legendDot, { backgroundColor: "#F59E0B" }]} />
-                        <Text style={[styles.barLegendText, { color: palette.textMuted }]}>{hc.legLow}</Text>
-                      </View>
-                      {(mode === "week" || mode === "month") &&
-                      activeBars.some((b) => (b.bufferValue ?? 0) > 0.05) ? (
-                        <View style={styles.barLegendItem}>
-                          <View style={[styles.legendDot, { backgroundColor: "#EA580C" }]} />
+                    ) : null}
+
+                    {/* Unified Clickable Series & Overlay Chips */}
+                    <View style={styles.legendRow}>
+                      <View style={styles.overlayToggles}>
+                        <SpringPressable
+                          haptic="selection"
+                          onPress={() => {
+                            setShowRealCurve((v) => !v);
+                          }}
+                          style={[styles.togglePill, showRealCurve && styles.togglePillEmerald]}
+                        >
+                          <View
+                            style={[
+                              styles.chipLineSolid,
+                              { backgroundColor: showRealCurve ? "#059669" : "#94A3B8" },
+                            ]}
+                          />
                           <Text
                             style={[
-                              styles.barLegendText,
-                              { color: palette.isDark ? "#FCD34D" : "#B45309" },
+                              styles.togglePillText,
+                              showRealCurve && { color: "#047857" },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {hc.legMade}
+                          </Text>
+                        </SpringPressable>
+
+                        <SpringPressable
+                          haptic="selection"
+                          onPress={() => {
+                            setShowExpectedCurve((v) => !v);
+                          }}
+                          style={[styles.togglePill, showExpectedCurve && styles.togglePillAmber]}
+                        >
+                          <View
+                            style={[
+                              styles.chipLineDash,
+                              { borderColor: showExpectedCurve ? "#D97706" : "#94A3B8" },
+                            ]}
+                          />
+                          <Text
+                            style={[
+                              styles.togglePillText,
+                              showExpectedCurve && { color: "#B45309" },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {hc.legSky}
+                          </Text>
+                        </SpringPressable>
+
+                        <SpringPressable
+                          haptic="selection"
+                          onPress={() => {
+                            setShowDcOverlay((v) => !v);
+                          }}
+                          style={[
+                            styles.togglePill,
+                            showDcOverlay && styles.togglePillIndigo,
+                            !hasDcCurve && !showDcOverlay && { opacity: 0.56 },
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.chipLineSolid,
+                              { backgroundColor: showDcOverlay ? "#4F46E5" : "#94A3B8" },
+                            ]}
+                          />
+                          <Text
+                            style={[
+                              styles.togglePillText,
+                              showDcOverlay && { color: "#4F46E5" },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {hc.btnPanelPower}
+                          </Text>
+                        </SpringPressable>
+
+                        <SpringPressable
+                          haptic="selection"
+                          onPress={() => {
+                            setShowPrevDayOverlay((v) => !v);
+                          }}
+                          style={[
+                            styles.togglePill,
+                            showPrevDayOverlay && styles.togglePillSlate,
+                            !hasPrevDayCurve && !showPrevDayOverlay && { opacity: 0.56 },
+                          ]}
+                        >
+                          <View
+                            style={[
+                              styles.chipLineDash,
+                              { borderColor: showPrevDayOverlay ? "#334155" : "#94A3B8" },
+                            ]}
+                          />
+                          <Text
+                            style={[
+                              styles.togglePillText,
+                              showPrevDayOverlay && { color: "#0F172A" },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {hc.btnPrevDay}
+                          </Text>
+                        </SpringPressable>
+
+                        {isCombinedFleet ? (
+                          <SpringPressable
+                            haptic="selection"
+                            onPress={() => {
+                              setComparePlants((v) => !v);
+                            }}
+                            style={[
+                              styles.togglePill,
+                              comparePlants && styles.togglePillCobalt,
                             ]}
                           >
-                            {hc.outageBufTag}
+                            <View
+                              style={[
+                                styles.chipLineSolid,
+                                { backgroundColor: comparePlants ? "#2563EB" : "#94A3B8" },
+                              ]}
+                            />
+                            <Text
+                              style={[
+                                styles.togglePillText,
+                                comparePlants && { color: "#1E40AF" },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {hc.btnSystems}
+                            </Text>
+                          </SpringPressable>
+                        ) : null}
+                      </View>
+
+                      {dayTruth.hasAnyEstimated && !dayTruth.isGridOff ? (
+                        <View style={styles.bufferInlineRow}>
+                          <View style={styles.legendHatchChip}>
+                            <View style={[styles.chipLineDash, { borderColor: "#EA580C", width: 9 }]} />
+                          </View>
+                          <Text style={styles.bufferInlineText} numberOfLines={1}>
+                            {dayTruth.effectiveBufferKwh > 0.05
+                              ? `${hc.legOutageBuf} (${dayTruth.isFullEstimated ? "~" : "+"}${dayTruth.effectiveBufferKwh.toFixed(1)} kWh)`
+                              : hc.legEstimated}
                           </Text>
                         </View>
                       ) : null}
-                    </>
-                  )}
-                </View>
-                <Text style={[styles.barHintText, { color: palette.textMuted }]} numberOfLines={1}>
-                  {mode === "year" ? hc.tapHint : hc.holdHint}
-                </Text>
-              </View>
-            </View>
 
-            {/* Period-Only Summary Row (ZERO rupees, ZERO repeated cross-tab totals) */}
-            <View
-              style={[
-                styles.openSummaryRow,
-                { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-              ]}
-            >
-              <View style={styles.summaryCol}>
-                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
-                  {hc.periodTotal}
-                </Text>
-                {isHydrating ? (
-                  <SkeletonBox width={70} height={22} borderRadius={6} />
-                ) : (
-                  <RollingNumber
-                    value={formatCompactKwh(periodStats.totalKwh)}
-                    suffix=" kWh"
-                    style={[styles.sumVal, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
-                  />
-                )}
-              </View>
+                      {showDcOverlay && !hasDcCurve && !isHydrating ? (
+                        <Text style={styles.noDcHintText} numberOfLines={1}>
+                          {hc.noDcHint}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
+                </AnimatedSubTabPane>
 
-              <View style={[styles.sumColSep, { backgroundColor: palette.hairline }]} />
+                {/* TAB 2-4: 7 DAYS / MONTH / YEAR BAR CARD */}
+                <AnimatedSubTabPane visible={mode !== "day"}>
+                  <View style={styles.chartSurface}>
+                    <View style={styles.barHeaderRow}>
+                      <View style={styles.barHeaderLeft}>
+                        <Text style={styles.barHeaderTitle} numberOfLines={1}>
+                          {mode === "week"
+                            ? hc.past7Days
+                            : mode === "month"
+                            ? `${hc.dailyOutput} (${formatYmIN(data?.selectedYm || selectedYm)})`
+                            : `${hc.monthlyOutput} (${data?.selectedYear || selectedYear})`}
+                        </Text>
+                        {!isHydrating && periodStats.avgKwh > 0 && (
+                          <Text style={styles.barHeaderSub} numberOfLines={1}>
+                            {mode === "year" ? hc.monthlyAvg : hc.dailyAvg}:{" "}
+                            <Text numeric>{formatCompactKwh(periodStats.avgKwh)} kWh</Text>
+                          </Text>
+                        )}
+                      </View>
 
-              <View style={styles.summaryCol}>
-                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
-                  {mode === "year" ? hc.monthlyAvg : hc.dailyAvg}
-                </Text>
-                {isHydrating ? (
-                  <SkeletonBox width={64} height={22} borderRadius={6} />
-                ) : (
-                  <RollingNumber
-                    value={formatCompactKwh(periodStats.avgKwh)}
-                    suffix=" kWh"
-                    style={[styles.sumVal, { color: palette.textPrimary }]}
-                    suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
-                  />
-                )}
-              </View>
+                      {isCombinedFleet ? (
+                        <SpringPressable
+                          haptic="selection"
+                          onPress={() => {
+                            setComparePlants((v) => !v);
+                          }}
+                          style={[
+                            styles.togglePill,
+                            comparePlants && styles.togglePillCobalt,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.togglePillText,
+                              comparePlants && { color: "#1E40AF" },
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {hc.btnSystems}
+                          </Text>
+                        </SpringPressable>
+                      ) : null}
+                    </View>
 
-              <View style={[styles.sumColSep, { backgroundColor: palette.hairline }]} />
-
-              <View style={styles.summaryCol}>
-                <Text style={[styles.sumLabel, { color: palette.textMuted }]} numberOfLines={1}>
-                  {mode === "year" ? hc.bestMonth : hc.bestDay}
-                </Text>
-                {isHydrating ? (
-                  <SkeletonBox width={66} height={22} borderRadius={6} />
-                ) : (
-                  <>
-                    <RollingNumber
-                      value={periodStats.best ? formatCompactKwh(periodStats.best.value) : "0"}
-                      suffix=" kWh"
-                      style={[styles.sumVal, { color: palette.textPrimary }]}
-                      suffixStyle={[styles.sumUnit, { color: palette.textMuted }]}
-                    />
-                    {periodStats.best ? (
-                      <Text style={[styles.bestLabelText, { color: palette.positiveColor }]} numberOfLines={1}>
-                        {periodStats.best.subLabel}
-                      </Text>
-                    ) : null}
-                  </>
-                )}
-              </View>
-            </View>
-
-            {/* 2-by-2 Comparison Scorecard (strictly shown when 2+ plants & compare active) */}
-            {comparePlants && data?.compareSummary && data.compareSummary.length >= 2 ? (
-              <View style={styles.attributionBlock}>
-                <Text style={[styles.eyebrow, { color: palette.textMuted, marginBottom: 8 }]}>
-                  {hc.compareSummaryTitle}
-                </Text>
-                <View style={{ flexDirection: "row", gap: 10 }}>
-                  {data.compareSummary.slice(0, 2).map((row, idx) => (
+                    {/* Bar Inspector Strip + 1-Tap Cobalt Day Curve Jump */}
                     <View
-                      key={row.stationId}
                       style={[
-                        styles.attribUnifiedBar,
-                        {
-                          flex: 1,
-                          flexDirection: "column",
-                          paddingHorizontal: 12,
-                          paddingVertical: 11,
-                          backgroundColor: palette.cardBg,
-                          borderColor: palette.cardBorder,
-                        },
+                        styles.barInspectorStrip,
+                        selectedBarIdx != null && activeBars[selectedBarIdx]
+                          ? styles.barInspectorStripActive
+                          : null,
                       ]}
                     >
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <View
-                          style={[
-                            styles.legendDot,
-                            { backgroundColor: PLANT_LINE_COLORS[idx % PLANT_LINE_COLORS.length] },
-                          ]}
+                      {selectedBarIdx != null && activeBars[selectedBarIdx] ? (
+                        (() => {
+                          const selBar = activeBars[selectedBarIdx];
+                          const tariff = overview?.energy?.tariffPerKwh ?? 7.35;
+                          const savedInr = Math.round(selBar.value * tariff);
+                          const pctVsAvg =
+                            periodStats.avgKwh > 0.2
+                              ? Math.round(
+                                  ((selBar.value - periodStats.avgKwh) / periodStats.avgKwh) * 100
+                                )
+                              : null;
+                          const pctLabel =
+                            pctVsAvg != null
+                              ? ` · ${pctVsAvg >= 0 ? "+" : ""}${pctVsAvg}% ${hc.vsAvgWord}`
+                              : "";
+                          return (
+                            <View style={styles.barInspectTouchRow}>
+                              <SpringPressable
+                                onPress={() => setSelectedBarIdx(null)}
+                                style={styles.barInspectMainBtn}
+                              >
+                                <Text style={styles.barInspectText} numberOfLines={1}>
+                                  {comparePlants &&
+                                  data?.isCombined &&
+                                  (data?.plants?.length || 0) >= 2 &&
+                                  selBar.perPlant
+                                    ? `${selBar.subLabel} · ${data.plants
+                                        .slice(0, 2)
+                                        .map(
+                                          (pl) =>
+                                            `${pl.plantName}: ${Number(
+                                              selBar.perPlant?.[pl.stationId]?.kwh ?? 0
+                                            ).toFixed(1)}`
+                                        )
+                                        .join(" · ")} kWh`
+                                    : `${selBar.subLabel} · ${selBar.value.toFixed(1)} kWh${
+                                        (selBar.bufferValue ?? 0) > 0.05
+                                          ? ` (${(selBar.realValue ?? 0).toFixed(1)} + ${(selBar.bufferValue ?? 0).toFixed(1)} ${hc.bufShortTag})`
+                                          : ` · ₹${savedInr.toLocaleString("en-IN")}${pctLabel}`
+                                      }`}
+                                </Text>
+                              </SpringPressable>
+
+                              {selBar.ymd ? (
+                                <SpringPressable
+                                  onPress={() => handleHoldBarDay(selBar.ymd)}
+                                  style={styles.barCurveJumpBtn}
+                                >
+                                  <Text style={styles.barCurveJumpText}>{hc.curveBtn}</Text>
+                                  <ChevronRight size={11} color="#FFFFFF" strokeWidth={2.5} />
+                                </SpringPressable>
+                              ) : null}
+
+                              <SpringPressable
+                                onPress={() => setSelectedBarIdx(null)}
+                                hitSlop={8}
+                                style={styles.barInspectCloseBtn}
+                              >
+                                <X size={13} color="#1E40AF" strokeWidth={2.4} />
+                              </SpringPressable>
+                            </View>
+                          );
+                        })()
+                      ) : (
+                        <Text style={styles.barInspectIdleText} numberOfLines={1}>
+                          {mode === "year" ? hc.tapHint : hc.tapBarHint}
+                        </Text>
+                      )}
+                    </View>
+
+                    {isHydrating ? (
+                      loadError ? (
+                        <OfflineRetryCard
+                          variant="stage"
+                          message={`${copy.common.loadFailedHint} ${
+                            isDeviceOffline
+                              ? copy.common.waitingNetworkHint
+                              : copy.common.autoUpdatingHint
+                          }`}
+                          retryLabel={copy.common.retryBtn}
+                          onRetry={handleSyncActive}
                         />
+                      ) : (
+                        <View style={styles.barsFit}>
+                          {Array.from({ length: 7 }).map((_, i) => (
+                            <SkeletonBox key={i} width={16} height={116} borderRadius={8} />
+                          ))}
+                        </View>
+                      )
+                    ) : (
+                      <View style={styles.barStageRow}>
+                        <View style={[styles.barYAxis, { marginBottom: axisBottomOffset }]}>
+                          <Text style={[styles.barYAxisText, styles.barYAxisUnitLabel]}>kWh</Text>
+                          <Text style={[styles.barYAxisText, TABULAR_NUMS]}>
+                            {maxBarValue >= 100 ? Math.round(maxBarValue) : maxBarValue.toFixed(0)}
+                          </Text>
+                          <Text style={[styles.barYAxisText, TABULAR_NUMS]}>
+                            {maxBarValue >= 100
+                              ? Math.round(maxBarValue / 2)
+                              : (maxBarValue / 2).toFixed(0)}
+                          </Text>
+                          <Text style={[styles.barYAxisText, TABULAR_NUMS]}>0</Text>
+                        </View>
+
+                        <View style={styles.barPlotArea}>
+                          <View
+                            pointerEvents="none"
+                            style={[styles.barGridLayer, { bottom: axisBottomOffset }]}
+                          >
+                            <View style={styles.barGridLine} />
+                            <View style={styles.barGridLine} />
+                            <View style={[styles.barGridLine, styles.barGridBase]} />
+                            {periodStats.avgFrac > 0.06 && periodStats.avgFrac < 0.95 && (
+                              <View
+                                style={[
+                                  styles.avgGuideLine,
+                                  { bottom: Math.round(periodStats.avgFrac * 124) },
+                                ]}
+                              />
+                            )}
+                          </View>
+
+                          <ScrollView
+                            ref={monthScrollRef}
+                            horizontal={mode === "month"}
+                            onContentSizeChange={
+                              mode === "month" ? scrollMonthToLatest : undefined
+                            }
+                            showsHorizontalScrollIndicator={false}
+                            contentContainerStyle={[
+                              mode === "month" ? styles.barsScroll : styles.barsFit,
+                              { height: barsContainerHeight },
+                            ]}
+                          >
+                            {activeBars.map((b, idx) => {
+                              const isSelected = selectedBarIdx === idx;
+                              const isBest = periodStats.best?.key === b.key && b.value > 0;
+                              const barWidth =
+                                mode === "week" ? 16 : mode === "month" ? 14 : 11;
+                              const showTopValue =
+                                isSelected ||
+                                isBest ||
+                                b.isToday ||
+                                (b.value > 0 &&
+                                  mode === "year" &&
+                                  (b.value >= maxBarValue * 0.15 ||
+                                    idx === activeBars.length - 1)) ||
+                                (b.value > 0 && mode === "month" && idx % 5 === 0) ||
+                                mode === "week";
+
+                              return (
+                                <HistoryBarColumn
+                                  key={b.key}
+                                  item={b}
+                                  idx={idx}
+                                  maxBarValue={maxBarValue}
+                                  barWidth={barWidth}
+                                  revealKey={`${activeContext}_${mode}_${selectedWeekEnd}_${selectedYm}_${selectedYear}_${comparePlants ? "cmp" : "sum"}`}
+                                  isMonthScroll={mode === "month"}
+                                  isBest={isBest}
+                                  isSelected={isSelected}
+                                  showTopValue={showTopValue}
+                                  comparePlantIds={
+                                    isCombinedFleet && comparePlants
+                                      ? data!.plants!.map((p) => p.stationId)
+                                      : []
+                                  }
+                                  isDark={false}
+                                  onTap={handleTapBar}
+                                  onHoldDay={handleHoldBarDay}
+                                />
+                              );
+                            })}
+                          </ScrollView>
+                        </View>
+                      </View>
+                    )}
+
+                    {/* Clean Color Legend Row (Single Source of Guidance Above) */}
+                    <View style={styles.barFooterRow}>
+                      <View style={styles.barLegendGroup}>
+                        {isCombinedFleet && comparePlants ? (
+                          data!.plants!.map((pl, idx) => (
+                            <View key={pl.stationId} style={styles.barLegendItem}>
+                              <View
+                                style={[
+                                  styles.legendDot,
+                                  {
+                                    backgroundColor:
+                                      PLANT_LINE_COLORS[idx % PLANT_LINE_COLORS.length],
+                                  },
+                                ]}
+                              />
+                              <Text style={styles.barLegendTextDark}>
+                                {formatPlantDisplayName(pl.plantName)}
+                              </Text>
+                            </View>
+                          ))
+                        ) : (
+                          <>
+                            <View style={styles.barLegendItem}>
+                              <View style={[styles.legendDot, { backgroundColor: "#10B981" }]} />
+                              <Text style={styles.barLegendText}>{hc.legHigh}</Text>
+                            </View>
+                            <View style={styles.barLegendItem}>
+                              <View style={[styles.legendDot, { backgroundColor: "#0EA5E9" }]} />
+                              <Text style={styles.barLegendText}>{hc.legMid}</Text>
+                            </View>
+                            <View style={styles.barLegendItem}>
+                              <View style={[styles.legendDot, { backgroundColor: "#F59E0B" }]} />
+                              <Text style={styles.barLegendText}>{hc.legLow}</Text>
+                            </View>
+                            {(mode === "week" || mode === "month") &&
+                            activeBars.some((b) => (b.bufferValue ?? 0) > 0.05) ? (
+                              <View style={styles.barLegendItem}>
+                                <View
+                                  style={[styles.legendDot, { backgroundColor: "#EA580C" }]}
+                                />
+                                <Text style={[styles.barLegendText, { color: "#B45309" }]}>
+                                  {hc.outageBufTag}
+                                </Text>
+                              </View>
+                            ) : null}
+                          </>
+                        )}
+                      </View>
+                    </View>
+                  </View>
+                </AnimatedSubTabPane>
+              </ShimmerHost>
+            </View>
+
+        {/* Locked Light Grouped Cards Sheet (#F4F6FA) */}
+        <View style={styles.lowerSheetBody}>
+          <ShimmerHost isDark={false} active={isHydrating && !loadError && isForeground}>
+            {/* DAY SUMMARY: Unified 2x2 Apple Card */}
+            <AnimatedSubTabPane visible={mode === "day"}>
+              <View style={styles.sumGridCard}>
+                <View style={styles.sumGridRow}>
+                  <View style={styles.sumGridCell}>
+                    <Text style={styles.sumLabel} numberOfLines={1}>
+                      {hc.produced}
+                    </Text>
+                    {isHydrating ? (
+                      <SkeletonBox width={74} height={24} borderRadius={6} />
+                    ) : (
+                      <>
+                        <RollingNumber
+                          prefix={
+                            dayTruth.isFullEstimated && data.daySummary.actualKwh > 0.05 ? "~" : ""
+                          }
+                          value={data.daySummary.actualKwh.toFixed(1)}
+                          suffix=" kWh"
+                          style={styles.sumVal}
+                          suffixStyle={styles.sumUnit}
+                        />
+                        {dayTruth.effectiveBufferKwh > 0.05 && dayTruth.effectiveCloudKwh > 0.05 ? (
+                          <Text style={styles.sumSubTag} numberOfLines={1}>
+                            <Text numeric>{dayTruth.effectiveCloudKwh.toFixed(1)}</Text>{" "}
+                            {hc.realTag} +{" "}
+                            <Text numeric>{dayTruth.effectiveBufferKwh.toFixed(1)}</Text>{" "}
+                            {hc.bufShortTag}
+                          </Text>
+                        ) : dayTruth.isFullEstimated ||
+                          (dayTruth.effectiveBufferKwh > 0.05 &&
+                            dayTruth.effectiveCloudKwh <= 0.05) ? (
+                          <Text style={styles.sumSubTag} numberOfLines={1}>
+                            {hc.legOutageBuf}
+                          </Text>
+                        ) : dayTruth.isGridOff ? (
+                          <Text style={[styles.sumSubTag, { color: "#DC2626" }]} numberOfLines={1}>
+                            {lang === "hi" ? "ग्रिड बंद" : "Grid Off"}
+                          </Text>
+                        ) : data.daySummary.actualKwh > 0.05 ? (
+                          <Text style={styles.sumSubTagReal} numberOfLines={1}>
+                            {hc.realTag}
+                          </Text>
+                        ) : null}
+                      </>
+                    )}
+                  </View>
+
+                  <View style={styles.sumGridVDivider} />
+
+                  <View style={styles.sumGridCell}>
+                    <Text style={styles.sumLabel} numberOfLines={1}>
+                      {hc.expected}
+                    </Text>
+                    {isHydrating ? (
+                      <SkeletonBox width={74} height={24} borderRadius={6} />
+                    ) : (
+                      <>
+                        <RollingNumber
+                          value={data.daySummary.expectedKwh.toFixed(1)}
+                          suffix=" kWh"
+                          style={styles.sumVal}
+                          suffixStyle={styles.sumUnit}
+                        />
+                        <Text style={styles.sumSubMuted} numberOfLines={1}>
+                          {hc.legSky}
+                        </Text>
+                      </>
+                    )}
+                  </View>
+                </View>
+
+                <View style={styles.sumGridHDivider} />
+
+                <View style={styles.sumGridRow}>
+                  <View style={styles.sumGridCell}>
+                    <Text style={styles.sumLabel} numberOfLines={1}>
+                      {hc.highest}
+                    </Text>
+                    {isHydrating ? (
+                      <SkeletonBox width={70} height={24} borderRadius={6} />
+                    ) : (
+                      <RollingNumber
+                        prefix={
+                          dayTruth.peakIsEstimated && dayTruth.effectivePeakKw > 0.01 ? "~" : ""
+                        }
+                        value={dayTruth.effectivePeakKw.toFixed(2)}
+                        suffix=" kW"
+                        style={styles.sumVal}
+                        suffixStyle={styles.sumUnit}
+                      />
+                    )}
+                  </View>
+
+                  <View style={styles.sumGridVDivider} />
+
+                  <View style={styles.sumGridCell}>
+                    <Text style={styles.sumLabel} numberOfLines={1}>
+                      {hc.dayScore}
+                    </Text>
+                    {isHydrating ? (
+                      <SkeletonBox width={60} height={24} borderRadius={6} />
+                    ) : (
+                      <Text
+                        numeric
+                        style={[
+                          styles.sumVal,
+                          {
+                            color:
+                              data.daySummary.matchPct != null && data.daySummary.matchPct >= 85
+                                ? "#059669"
+                                : data.daySummary.matchPct != null && data.daySummary.matchPct < 60
+                                ? "#D97706"
+                                : "#0F172A",
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {data.daySummary.matchPct != null ? `${data.daySummary.matchPct}%` : "--"}
+                      </Text>
+                    )}
+                  </View>
+                </View>
+              </View>
+            </AnimatedSubTabPane>
+
+            {/* PERIOD SUMMARY + FLEET COMPARE + OUTPUT VARIATION */}
+            <AnimatedSubTabPane visible={mode !== "day"}>
+              <View style={styles.sumGridCard}>
+                <View style={styles.sumGridRow}>
+                  <View style={styles.sumGridCell}>
+                    <Text style={styles.sumLabel} numberOfLines={1}>
+                      {hc.periodTotal}
+                    </Text>
+                    {isHydrating ? (
+                      <SkeletonBox width={74} height={24} borderRadius={6} />
+                    ) : (
+                      <RollingNumber
+                        value={formatCompactKwh(periodStats.totalKwh)}
+                        suffix=" kWh"
+                        style={styles.sumVal}
+                        suffixStyle={styles.sumUnit}
+                      />
+                    )}
+                  </View>
+
+                  <View style={styles.sumGridVDivider} />
+
+                  <View style={styles.sumGridCell}>
+                    <Text style={styles.sumLabel} numberOfLines={1}>
+                      {mode === "year" ? hc.monthlyAvg : hc.dailyAvg}
+                    </Text>
+                    {isHydrating ? (
+                      <SkeletonBox width={68} height={24} borderRadius={6} />
+                    ) : (
+                      <RollingNumber
+                        value={formatCompactKwh(periodStats.avgKwh)}
+                        suffix=" kWh"
+                        style={styles.sumVal}
+                        suffixStyle={styles.sumUnit}
+                      />
+                    )}
+                  </View>
+                </View>
+
+                <View style={styles.sumGridHDivider} />
+
+                <View style={styles.sumGridRow}>
+                  <View style={styles.sumGridCell}>
+                    <Text style={styles.sumLabel} numberOfLines={1}>
+                      {mode === "year" ? hc.bestMonth : hc.bestDay}
+                    </Text>
+                    {isHydrating ? (
+                      <SkeletonBox width={72} height={24} borderRadius={6} />
+                    ) : (
+                      <>
+                        <RollingNumber
+                          value={periodStats.best ? formatCompactKwh(periodStats.best.value) : "0"}
+                          suffix=" kWh"
+                          style={styles.sumVal}
+                          suffixStyle={styles.sumUnit}
+                        />
+                        {periodStats.best ? (
+                          <Text style={styles.bestLabelText} numberOfLines={1}>
+                            {periodStats.best.subLabel}
+                          </Text>
+                        ) : null}
+                      </>
+                    )}
+                  </View>
+
+                  <View style={styles.sumGridVDivider} />
+
+                  <View style={styles.sumGridCell}>
+                    <Text style={styles.sumLabel} numberOfLines={1}>
+                      {hc.targetMet}
+                    </Text>
+                    {isHydrating ? (
+                      <SkeletonBox width={58} height={24} borderRadius={6} />
+                    ) : (
+                      <>
                         <Text
-                          style={[styles.attribTitle, { color: palette.textPrimary, flex: 1 }]}
+                          numeric
+                          style={[styles.sumVal, { color: "#059669" }]}
                           numberOfLines={1}
                         >
-                          {row.plantName}
+                          {attribution?.capturePct != null ? `${attribution.capturePct}%` : "--"}
                         </Text>
-                      </View>
-                      <Text style={[styles.attribVal, TABULAR_NUMS, { color: palette.textPrimary, marginTop: 6 }]}>
-                        {row.totalKwh.toFixed(1)} kWh
-                      </Text>
-                      <Text style={[styles.attribSub, TABULAR_NUMS, { color: palette.textMuted }]} numberOfLines={1}>
-                        {row.specificYield.toFixed(2)} kWh/kWp · {row.sharePct}% {hc.fleetShareWord}
-                      </Text>
+                        <Text style={styles.sumSubMuted} numberOfLines={1}>
+                          <Text numeric>{attribution?.daysCount ?? 0}</Text> {hc.auditedShort}
+                        </Text>
+                      </>
+                    )}
+                  </View>
+                </View>
+              </View>
+
+              {comparePlants && data?.compareSummary && data.compareSummary.length >= 2 ? (
+                <View style={styles.attributionBlock}>
+                  <View style={styles.attribHeader}>
+                    <Text style={styles.sectionTitle}>{hc.compareSummaryTitle}</Text>
+                  </View>
+                  <View style={styles.compareCard}>
+                    <View style={styles.compareBarTrack}>
+                      {data.compareSummary.slice(0, 2).map((row, idx) => (
+                        <View
+                          key={row.stationId}
+                          style={{
+                            height: "100%",
+                            width: `${Math.max(8, row.sharePct)}%`,
+                            borderRadius: 99,
+                            backgroundColor:
+                              PLANT_LINE_COLORS[idx % PLANT_LINE_COLORS.length],
+                          }}
+                        />
+                      ))}
                     </View>
-                  ))}
+                    {data.compareSummary.slice(0, 2).map((row, idx) => {
+                      const accentCol = PLANT_LINE_COLORS[idx % PLANT_LINE_COLORS.length];
+                      return (
+                        <View
+                          key={row.stationId}
+                          style={[
+                            styles.compareRowItem,
+                            idx === 0 && styles.attribRowItem,
+                          ]}
+                        >
+                          <View style={[styles.compareLeftStripe, { backgroundColor: accentCol }]} />
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={styles.attribTitle} numberOfLines={1}>
+                              {formatPlantDisplayName(row.plantName)}
+                            </Text>
+                            <Text style={styles.attribSub} numberOfLines={1}>
+                              <Text numeric>{row.specificYield.toFixed(2)}</Text> kWh/kWp ·{" "}
+                              <Text numeric>{row.sharePct}%</Text> {hc.fleetShareWord}
+                            </Text>
+                          </View>
+                          <Text numeric style={styles.compareStackKwh}>
+                            {row.totalKwh.toFixed(1)}{" "}
+                            <Text style={styles.sumUnit}>kWh</Text>
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
+              <View style={styles.attributionBlock}>
+                <View style={styles.attribHeader}>
+                  <Text style={styles.sectionTitle}>{hc.whyTitle}</Text>
+                  {attribution?.capturePct != null ? (
+                    <Text style={styles.captureBadgeText}>
+                      <Text numeric>{attribution.capturePct}%</Text> {hc.targetMet}
+                    </Text>
+                  ) : null}
+                </View>
+
+                <View style={styles.attribRowsCard}>
+                  {(() => {
+                    const wLoss = Math.max(0, attribution?.weatherLossKwh ?? 0);
+                    const dLoss = Math.max(0, attribution?.dustFogLossKwh ?? 0);
+                    const oLoss = Math.max(0, attribution?.outageLossKwh ?? 0);
+                    const maxLoss = Math.max(1, wLoss, dLoss, oLoss);
+                    const totalDays = Math.max(1, attribution?.daysCount ?? 1);
+                    const optDays = attribution?.optimalDays ?? 0;
+                    return (
+                      <>
+                        <View style={styles.attribRowItem}>
+                          <View style={styles.attribRowTop}>
+                            <View style={styles.attribLabelWrap}>
+                              <View style={[styles.legendDot, { backgroundColor: "#0284C7" }]} />
+                              <Text style={styles.attribTitle} numberOfLines={1}>
+                                {hc.cloudsRain}
+                              </Text>
+                              <Text style={styles.attribMetaInline}>
+                                · <Text numeric>{attribution?.cloudRainDays ?? 0}</Text>{" "}
+                                {hc.cloudyDaysShort}
+                              </Text>
+                            </View>
+                            {isHydrating ? (
+                              <SkeletonBox width={54} height={17} borderRadius={5} />
+                            ) : (
+                              <Text numeric style={styles.attribRowVal}>
+                                -{wLoss.toFixed(1)} kWh
+                              </Text>
+                            )}
+                          </View>
+                          <View style={styles.attribBarTrack}>
+                            <View
+                              style={[
+                                styles.attribBarFill,
+                                {
+                                  width: `${Math.min(100, (wLoss / maxLoss) * 100)}%`,
+                                  backgroundColor: "#0284C7",
+                                },
+                              ]}
+                            />
+                          </View>
+                        </View>
+
+                        <View style={styles.attribRowItem}>
+                          <View style={styles.attribRowTop}>
+                            <View style={styles.attribLabelWrap}>
+                              <View style={[styles.legendDot, { backgroundColor: "#D97706" }]} />
+                              <Text style={styles.attribTitle} numberOfLines={1}>
+                                {hc.dustHaze}
+                              </Text>
+                              <Text style={styles.attribMetaInline}>
+                                · <Text numeric>{attribution?.fogHazeDays ?? 0}</Text>{" "}
+                                {hc.hazyDaysShort}
+                              </Text>
+                            </View>
+                            {isHydrating ? (
+                              <SkeletonBox width={54} height={17} borderRadius={5} />
+                            ) : (
+                              <Text numeric style={styles.attribRowVal}>
+                                -{dLoss.toFixed(1)} kWh
+                              </Text>
+                            )}
+                          </View>
+                          <View style={styles.attribBarTrack}>
+                            <View
+                              style={[
+                                styles.attribBarFill,
+                                {
+                                  width: `${Math.min(100, (dLoss / maxLoss) * 100)}%`,
+                                  backgroundColor: "#D97706",
+                                },
+                              ]}
+                            />
+                          </View>
+                        </View>
+
+                        <View style={styles.attribRowItemLast}>
+                          <View style={styles.attribRowTop}>
+                            <View style={styles.attribLabelWrap}>
+                              <View
+                                style={[
+                                  styles.legendDot,
+                                  {
+                                    backgroundColor: oLoss > 0.3 ? "#DC2626" : "#059669",
+                                  },
+                                ]}
+                              />
+                              <Text style={styles.attribTitle} numberOfLines={1}>
+                                {oLoss > 0.3 ? hc.powerOffGap : hc.goodDays}
+                              </Text>
+                              <Text style={styles.attribMetaInline}>
+                                · <Text numeric>{attribution?.daysCount ?? 0}</Text>{" "}
+                                {hc.auditedShort}
+                              </Text>
+                            </View>
+                            {isHydrating ? (
+                              <SkeletonBox width={54} height={17} borderRadius={5} />
+                            ) : oLoss > 0.3 ? (
+                              <Text
+                                numeric
+                                style={[styles.attribRowVal, { color: "#DC2626" }]}
+                              >
+                                -{oLoss.toFixed(1)} kWh
+                              </Text>
+                            ) : (
+                              <Text style={[styles.attribRowVal, { color: "#059669" }]}>
+                                <Text numeric>{optDays}</Text> {hc.daysUnit}
+                              </Text>
+                            )}
+                          </View>
+                          <View style={styles.attribBarTrack}>
+                            <View
+                              style={[
+                                styles.attribBarFill,
+                                {
+                                  width: `${
+                                    oLoss > 0.3
+                                      ? Math.min(100, (oLoss / maxLoss) * 100)
+                                      : Math.min(100, (optDays / totalDays) * 100)
+                                  }%`,
+                                  backgroundColor: oLoss > 0.3 ? "#DC2626" : "#059669",
+                                },
+                              ]}
+                            />
+                          </View>
+                        </View>
+                      </>
+                    );
+                  })()}
                 </View>
               </View>
-            ) : null}
+            </AnimatedSubTabPane>
+          </ShimmerHost>
+        </View>
+      </Animated.ScrollView>
 
-            {/* Period Attribution Strip (ONLY for multi-day views) */}
-            <View style={styles.attributionBlock}>
-              <View style={[styles.attribHeader, { marginBottom: 10 }]}>
-                <Text style={[styles.eyebrow, { color: palette.textMuted }]}>{hc.whyTitle}</Text>
-                {attribution?.capturePct != null ? (
-                  <Text style={[styles.captureBadgeText, { color: palette.positiveColor }, TABULAR_NUMS]}>
-                    {attribution.capturePct}% {hc.targetMet}
-                  </Text>
-                ) : null}
-              </View>
-
-              <View
-                style={[
-                  styles.attribUnifiedBar,
-                  { backgroundColor: palette.cardBg, borderColor: palette.cardBorder },
-                ]}
-              >
-                <View style={styles.attribSegCell}>
-                  <Text style={[styles.attribTitle, { color: palette.isDark ? "#38BDF8" : "#0284C7" }]} numberOfLines={1}>
-                    {hc.cloudsRain}
-                  </Text>
-                  {isHydrating ? (
-                    <SkeletonBox width={54} height={17} borderRadius={5} style={{ marginTop: 4 }} />
-                  ) : (
-                    <Text style={[styles.attribVal, { color: palette.textPrimary }, TABULAR_NUMS]}>
-                      -{attribution?.weatherLossKwh?.toFixed(1) ?? "0.0"} kWh
-                    </Text>
-                  )}
-                  <Text style={[styles.attribSub, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
-                    {attribution?.cloudRainDays ?? 0} {hc.cloudyDaysShort}
-                  </Text>
-                </View>
-
-                <View style={[styles.attribSegSep, { backgroundColor: palette.hairline }]} />
-
-                <View style={styles.attribSegCell}>
-                  <Text style={[styles.attribTitle, { color: palette.solarGoldColor }]} numberOfLines={1}>
-                    {hc.dustHaze}
-                  </Text>
-                  {isHydrating ? (
-                    <SkeletonBox width={54} height={17} borderRadius={5} style={{ marginTop: 4 }} />
-                  ) : (
-                    <Text style={[styles.attribVal, { color: palette.textPrimary }, TABULAR_NUMS]}>
-                      -{attribution?.dustFogLossKwh?.toFixed(1) ?? "0.0"} kWh
-                    </Text>
-                  )}
-                  <Text style={[styles.attribSub, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
-                    {attribution?.fogHazeDays ?? 0} {hc.hazyDaysShort}
-                  </Text>
-                </View>
-
-                <View style={[styles.attribSegSep, { backgroundColor: palette.hairline }]} />
-
-                <View style={styles.attribSegCell}>
-                  <Text
-                    style={[
-                      styles.attribTitle,
-                      {
-                        color:
-                          (attribution?.outageLossKwh ?? 0) > 0.3
-                            ? palette.dangerColor
-                            : palette.positiveColor,
-                      },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {(attribution?.outageLossKwh ?? 0) > 0.3 ? hc.powerOffGap : hc.goodDays}
-                  </Text>
-                  {isHydrating ? (
-                    <SkeletonBox width={54} height={17} borderRadius={5} style={{ marginTop: 4 }} />
-                  ) : (attribution?.outageLossKwh ?? 0) > 0.3 ? (
-                    <Text style={[styles.attribVal, { color: palette.textPrimary }, TABULAR_NUMS]}>
-                      -{attribution!.outageLossKwh.toFixed(1)} kWh
-                    </Text>
-                  ) : (
-                    <Text style={[styles.attribVal, { color: palette.textPrimary }, TABULAR_NUMS]}>
-                      {attribution?.optimalDays ?? 0} {hc.daysUnit}
-                    </Text>
-                  )}
-                  <Text style={[styles.attribSub, { color: palette.textMuted }, TABULAR_NUMS]} numberOfLines={1}>
-                    {attribution?.daysCount ?? 0} {hc.auditedShort}
-                  </Text>
-                </View>
-              </View>
-            </View>
-          </AnimatedSubTabPane>
-        </ShimmerHost>
-      </ScrollView>
-    );
-});
+      {/* Bottom Dock Fade Scrim So Cards Dissolve Smoothly Behind Floating Pill Bar */}
+      <LinearGradient
+        colors={["rgba(244, 246, 250, 0)", "#F4F6FA"]}
+        locations={[0, 0.72]}
+        pointerEvents="none"
+        style={styles.bottomFadeScrim}
+      />
+    </View>
+  );
+  }
+);
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  content: { paddingHorizontal: 18, paddingBottom: 112 },
-  headerRow: {
+  screenRoot: {
+    flex: 1,
+    backgroundColor: "#F4F6FA",
+  },
+  pinnedHeader: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 40,
+    paddingHorizontal: 18,
+    paddingBottom: 8,
+  },
+  headerMistWrap: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  headerTopRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 12,
+    minHeight: UX_SPACE.headerRowHeight,
+    gap: 8,
   },
-  headerTitleWrap: {
+  plantPillWrap: {
     flex: 1,
-    marginRight: 10,
+    minWidth: 0,
+  },
+  plantLightPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    height: 36,
+    maxWidth: "100%",
+    paddingLeft: 12,
+    paddingRight: 11,
+    borderRadius: 999,
+    backgroundColor: "#FFFFFF",
+    gap: 6,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 5,
+    elevation: 1,
+  },
+  liveDot: {
+    width: 7.5,
+    height: 7.5,
+    borderRadius: 4,
+  },
+  plantPillText: {
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontWeight: "600",
+    color: "#0F172A",
+    letterSpacing: -0.15,
+    flexShrink: 1,
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
   headerActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 7,
+    flexShrink: 0,
   },
   pdfHeaderBtn: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 99,
-    borderWidth: 1,
-    minHeight: 32,
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    backgroundColor: "#FFFFFF",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 5,
+    elevation: 1,
   },
   pdfHeaderText: {
-    fontSize: 11.5,
-    fontWeight: "700",
-    letterSpacing: 0.2,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: "600",
+    color: "#0F172A",
+    includeFontPadding: false,
   },
-  title: { fontSize: 23, fontWeight: "700", letterSpacing: -0.5 },
-  subtitle: { fontSize: 12.5, marginTop: 2, fontWeight: "500" },
-  segWrap: { marginBottom: 14 },
+  scroll: {
+    flex: 1,
+    backgroundColor: "#F4F6FA",
+  },
+  scrollContent: {
+    flexGrow: 1,
+    paddingBottom: 124,
+  },
+  topControlsSection: {
+    paddingHorizontal: 18,
+    marginBottom: 12,
+  },
+  heroTitleBlock: {
+    marginBottom: 12,
+    gap: 2,
+  },
+  title: {
+    fontSize: 28,
+    lineHeight: 33,
+    fontWeight: "700",
+    color: "#0F172A",
+    letterSpacing: -0.65,
+  },
+  subtitle: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: "400",
+    color: "#64748B",
+  },
+  segWrap: {
+    marginBottom: 10,
+  },
   dateStepper: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    marginBottom: 12,
+    gap: 8,
   },
-  stepBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  stepLightBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.08)",
     alignItems: "center",
     justifyContent: "center",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 4,
+    elevation: 1,
   },
-  dateTitle: { fontSize: 14.5, fontWeight: "700", color: "#0F172A", letterSpacing: -0.2 },
+  dateCenterPill: {
+    flex: 1,
+    minHeight: 34,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    backgroundColor: "#FFFFFF",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 4,
+    elevation: 1,
+  },
+  dateTitle: {
+    fontSize: 13.5,
+    fontWeight: "600",
+    color: "#0F172A",
+    letterSpacing: -0.1,
+    includeFontPadding: false,
+  },
+  todayJumpChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+    backgroundColor: "#2563EB",
+  },
+  todayJumpText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#FFFFFF",
+    includeFontPadding: false,
+  },
+  cardsColumn: {
+    paddingHorizontal: 18,
+  },
+  lowerSheetBody: {
+    paddingHorizontal: 18,
+    paddingTop: 14,
+  },
   chartSurface: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 22,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.07)",
+    borderRadius: 16,
     paddingTop: 15,
-    paddingBottom: 12,
+    paddingBottom: 13,
     overflow: "hidden",
     shadowColor: "#0F172A",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.04,
-    shadowRadius: 14,
-    elevation: 2,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.025,
+    shadowRadius: 8,
+    elevation: 1,
   },
   chartSkeletonWrap: {
     paddingHorizontal: 16,
     paddingVertical: 14,
-  },
-  retryBox: {
-    minHeight: 182,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 20,
-  },
-  retryHintText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#64748B",
-    textAlign: "center",
-    lineHeight: 19,
   },
   sunBeaconWrap: {
     position: "absolute",
@@ -3758,82 +4158,131 @@ const styles = StyleSheet.create({
     borderColor: "#FFFFFF",
   },
   scrubRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
     paddingHorizontal: 16,
-    marginBottom: 6,
+    marginBottom: 4,
+    height: 64,
+    justifyContent: "center",
   },
-  scrubLeftCol: {
-    flex: 1,
-    marginRight: 10,
-  },
-  scrubTime: { fontSize: 11.5, fontWeight: "600", color: "#64748B" },
-  scrubModeSelected: { color: "#059669", fontWeight: "700" },
-  scrubValues: {
+  scrubTopRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
     alignItems: "center",
-    marginTop: 4,
+    justifyContent: "space-between",
     gap: 8,
+    height: 24,
   },
-  scrubActual: { fontSize: 21, fontWeight: "800", color: "#0F172A", letterSpacing: -0.5 },
-  scrubUnitInline: { fontSize: 12, fontWeight: "600", color: "#64748B" },
+  scrubTimeWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flex: 1,
+    minWidth: 0,
+  },
+  scrubTime: {
+    fontSize: 12,
+    fontWeight: "500",
+    color: "#64748B",
+  },
+  scrubModeSelected: {
+    color: "#2563EB",
+    fontWeight: "600",
+  },
+  scrubResetPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: "#EFF6FF",
+  },
+  scrubResetText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#1E40AF",
+    includeFontPadding: false,
+  },
+  scoreRightBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+    borderRadius: 999,
+    borderWidth: 0,
+    flexShrink: 0,
+  },
+  matchLabel: {
+    fontSize: 11,
+    fontWeight: "500",
+    letterSpacing: 0.1,
+    includeFontPadding: false,
+  },
+  matchPct: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    includeFontPadding: false,
+  },
+  scrubValuesRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginTop: 6,
+    height: 30,
+  },
+  scrubMainLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    flexShrink: 0,
+  },
+  scrubActual: {
+    fontSize: 23,
+    fontWeight: "700",
+    color: "#0F172A",
+    letterSpacing: -0.45,
+    flexShrink: 0,
+  },
+  scrubUnitInline: {
+    fontSize: 12.5,
+    fontWeight: "400",
+    color: "#64748B",
+  },
   expectedChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
     borderRadius: 8,
     backgroundColor: "#FFFBEB",
-    borderWidth: 1,
-    borderColor: "#FDE68A",
+    flexShrink: 1,
   },
   expectedChipText: {
     fontSize: 11.5,
-    fontWeight: "700",
+    fontWeight: "500",
     color: "#B45309",
+    includeFontPadding: false,
+  },
+  expectedChipVal: {
+    fontSize: 11.5,
+    fontWeight: "600",
+    color: "#92400E",
   },
   sourceBadgeReal: {
     paddingHorizontal: 7,
     paddingVertical: 2.5,
     borderRadius: 7,
     backgroundColor: "#ECFDF5",
-    borderWidth: 1,
-    borderColor: "#A7F3D0",
   },
   sourceBadgeEst: {
     paddingHorizontal: 7,
     paddingVertical: 2.5,
     borderRadius: 7,
     backgroundColor: "#FFFBEB",
-    borderWidth: 1,
-    borderColor: "#FDE68A",
   },
   sourceBadgeText: {
-    fontSize: 10.5,
-    fontWeight: "800",
+    fontSize: 11,
+    fontWeight: "600",
+    includeFontPadding: false,
   },
-  sumSubTag: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#B45309",
-    marginTop: 2,
-  },
-  sumSubTagReal: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#059669",
-    marginTop: 2,
-  },
-  overlayVal: {
-    fontSize: 11.5,
-    fontWeight: "700",
-  },
-  scoreRightBox: {
-    alignItems: "flex-end",
-    flexShrink: 0,
-  },
-  matchLabel: { fontSize: 9.5, fontWeight: "700", color: "#64748B", letterSpacing: 0.4 },
-  matchPct: { fontSize: 19, fontWeight: "800", marginTop: 1 },
   outageBannerRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -3843,7 +4292,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 10,
-    borderWidth: 1,
+    backgroundColor: "#FFFBEB",
     gap: 8,
   },
   outageBannerLeft: {
@@ -3856,15 +4305,18 @@ const styles = StyleSheet.create({
     width: 6.5,
     height: 6.5,
     borderRadius: 3.5,
+    backgroundColor: "#D97706",
   },
   outageBannerTitle: {
-    fontSize: 11,
-    fontWeight: "700",
+    fontSize: 11.5,
+    fontWeight: "500",
+    color: "#92400E",
     flexShrink: 1,
   },
   outageBannerMeta: {
-    fontSize: 11,
-    fontWeight: "700",
+    fontSize: 11.5,
+    fontWeight: "600",
+    color: "#B45309",
     flexShrink: 0,
   },
   legendRow: {
@@ -3875,16 +4327,69 @@ const styles = StyleSheet.create({
     marginTop: 8,
     gap: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "rgba(15, 23, 42, 0.07)",
+    borderTopColor: "rgba(15, 23, 42, 0.08)",
   },
-  legendItems: {
+  overlayToggles: {
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
-    columnGap: 12,
+    columnGap: 6,
     rowGap: 6,
+    paddingVertical: 2,
   },
-  legendEntry: { flexDirection: "row", alignItems: "center", gap: 5 },
+  togglePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8.5,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: "rgba(15, 23, 42, 0.10)",
+    backgroundColor: "#F8FAFC",
+  },
+  chipLineSolid: {
+    width: 9,
+    height: 2.5,
+    borderRadius: 2,
+  },
+  chipLineDash: {
+    width: 9,
+    height: 0,
+    borderTopWidth: 2,
+    borderStyle: "dashed",
+  },
+  togglePillEmerald: {
+    borderColor: "#059669",
+    backgroundColor: "#ECFDF5",
+  },
+  togglePillAmber: {
+    borderColor: "#D97706",
+    backgroundColor: "#FFFBEB",
+  },
+  togglePillIndigo: {
+    borderColor: "#4F46E5",
+    backgroundColor: "#EEF2FF",
+  },
+  togglePillSlate: {
+    borderColor: "#334155",
+    backgroundColor: "#F1F5F9",
+  },
+  togglePillCobalt: {
+    borderColor: "#2563EB",
+    backgroundColor: "#EFF6FF",
+  },
+  togglePillText: {
+    fontSize: 11.5,
+    fontWeight: "500",
+    color: "#64748B",
+    includeFontPadding: false,
+  },
+  bufferInlineRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
   legendHatchChip: {
     width: 14,
     height: 10,
@@ -3895,117 +4400,184 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  legendLineSolid: { width: 11, height: 2.5, borderRadius: 2 },
-  legendLineDash: {
-    width: 11,
-    height: 0,
-    borderTopWidth: 2,
-    borderStyle: "dashed",
+  bufferInlineText: {
+    fontSize: 11.5,
+    fontWeight: "500",
+    color: "#B45309",
   },
-  legendText: { fontSize: 11.5, fontWeight: "600", color: "#475569" },
-  overlayToggles: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    gap: 7,
-  },
-  togglePill: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 99,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.10)",
-    backgroundColor: "#F8FAFC",
-  },
-  togglePillIndigo: {
-    borderColor: "#6366F1",
-    backgroundColor: "#EEF2FF",
-  },
-  togglePillSlate: {
-    borderColor: "#0F172A",
-    backgroundColor: "#F1F5F9",
-  },
-  togglePillEmerald: {
-    borderColor: "#10B981",
-    backgroundColor: "#ECFDF5",
-  },
-  togglePillText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#475569",
-  },
-  openSummaryRow: {
-    flexDirection: "row",
-    alignItems: "stretch",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.06)",
-    paddingVertical: 14,
-    paddingHorizontal: 6,
-    marginTop: 12,
-  },
-  summaryCol: {
-    flex: 1,
-    paddingHorizontal: 10,
-    gap: 3,
-  },
-  sumColSep: {
-    width: StyleSheet.hairlineWidth,
-    marginVertical: 4,
-    backgroundColor: "#E2E8F0",
-  },
-  sumLabel: {
-    fontSize: 10,
-    fontWeight: "700",
-    letterSpacing: 0.4,
+  noDcHintText: {
+    fontSize: 11.5,
+    fontWeight: "400",
     color: "#64748B",
   },
-  sumVal: { fontSize: 18, fontWeight: "800", color: "#0F172A", letterSpacing: -0.4 },
-  sumUnit: { fontSize: 11, fontWeight: "600", color: "#64748B" },
+  sumGridCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 16,
+    overflow: "hidden",
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.025,
+    shadowRadius: 8,
+    elevation: 1,
+  },
+  sumGridRow: {
+    flexDirection: "row",
+    alignItems: "stretch",
+  },
+  sumGridCell: {
+    flex: 1,
+    minWidth: 0,
+    paddingHorizontal: 14,
+    paddingVertical: 15,
+    minHeight: 82,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 3,
+  },
+  sumGridVDivider: {
+    width: StyleSheet.hairlineWidth,
+    backgroundColor: "rgba(15, 23, 42, 0.08)",
+    marginVertical: 10,
+  },
+  sumGridHDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: "rgba(15, 23, 42, 0.08)",
+    marginHorizontal: 14,
+  },
+  sumLabel: {
+    fontSize: 12,
+    fontWeight: "400",
+    color: "#64748B",
+    textAlign: "center",
+    includeFontPadding: false,
+  },
+  sumVal: {
+    fontSize: 18,
+    fontWeight: "600",
+    color: "#0F172A",
+    letterSpacing: -0.35,
+    textAlign: "center",
+  },
+  sumUnit: {
+    fontSize: 11.5,
+    fontWeight: "400",
+    color: "#64748B",
+  },
+  sumSubTag: {
+    fontSize: 11.5,
+    fontWeight: "500",
+    color: "#B45309",
+    marginTop: 1,
+    textAlign: "center",
+  },
+  sumSubTagReal: {
+    fontSize: 11.5,
+    fontWeight: "500",
+    color: "#059669",
+    marginTop: 1,
+    textAlign: "center",
+  },
+  sumSubMuted: {
+    fontSize: 11.5,
+    fontWeight: "400",
+    color: "#64748B",
+    marginTop: 1,
+    textAlign: "center",
+  },
   bestLabelText: {
     marginTop: 1,
-    fontSize: 10.5,
-    fontWeight: "600",
+    fontSize: 11,
+    fontWeight: "500",
     color: "#059669",
+    textAlign: "center",
   },
   barHeaderRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     paddingHorizontal: 16,
-    marginBottom: 12,
+    marginBottom: 8,
     gap: 8,
   },
   barHeaderLeft: {
     flex: 1,
+    minWidth: 0,
   },
-  barHeaderTitle: { fontSize: 15.5, fontWeight: "700", color: "#0F172A", letterSpacing: -0.2 },
-  barHeaderSub: {
-    fontSize: 11.5,
+  barHeaderTitle: {
+    fontSize: 15.5,
     fontWeight: "600",
+    color: "#0F172A",
+    letterSpacing: -0.2,
+  },
+  barHeaderSub: {
+    fontSize: 12,
+    fontWeight: "500",
     color: "#059669",
     marginTop: 2,
   },
-  selectedBarChip: {
-    backgroundColor: "#FEFCE8",
-    borderWidth: 1,
-    borderColor: "#FDE68A",
-    borderRadius: 99,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    maxWidth: "62%",
+  barInspectorStrip: {
+    marginHorizontal: 14,
+    marginBottom: 8,
+    minHeight: 36,
+    borderRadius: 10,
+    backgroundColor: "#F8FAFC",
+    paddingHorizontal: 11,
+    justifyContent: "center",
   },
-  barInspectText: { fontSize: 11, fontWeight: "700", color: "#B45309" },
+  barInspectorStripActive: {
+    backgroundColor: "#EFF6FF",
+  },
+  barInspectTouchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 7,
+  },
+  barInspectMainBtn: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: "center",
+  },
+  barInspectText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#1E40AF",
+  },
+  barCurveJumpBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: "#2563EB",
+    flexShrink: 0,
+  },
+  barCurveJumpText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#FFFFFF",
+    includeFontPadding: false,
+  },
+  barInspectCloseBtn: {
+    paddingLeft: 2,
+    paddingVertical: 2,
+    flexShrink: 0,
+  },
+  barInspectIdleText: {
+    fontSize: 11.5,
+    fontWeight: "500",
+    color: "#64748B",
+    textAlign: "center",
+  },
   scrubFloatPill: {
     position: "absolute",
     paddingHorizontal: 9,
-    paddingVertical: 5,
+    paddingVertical: 5.5,
     borderRadius: 11,
     backgroundColor: "rgba(255, 255, 255, 0.96)",
     borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.10)",
+    borderColor: "rgba(37, 99, 235, 0.18)",
     shadowColor: "#0F172A",
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.12,
@@ -4014,14 +4586,20 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   scrubFloatTime: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: "700",
     color: "#64748B",
   },
   scrubFloatVals: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "800",
     color: "#0F172A",
+    marginTop: 1,
+  },
+  scrubFloatExtra: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#64748B",
     marginTop: 1,
   },
   barStageRow: {
@@ -4029,9 +4607,10 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     paddingLeft: 12,
     paddingRight: 10,
+    paddingTop: 22,
   },
   barYAxis: {
-    width: 32,
+    width: 34,
     height: 124,
     marginBottom: 34,
     justifyContent: "space-between",
@@ -4042,6 +4621,14 @@ const styles = StyleSheet.create({
     fontSize: 9.5,
     fontWeight: "600",
     color: "#94A3B8",
+  },
+  barYAxisUnitLabel: {
+    position: "absolute",
+    top: -19,
+    right: 6,
+    fontSize: 9.5,
+    fontWeight: "700",
+    color: "#64748B",
   },
   barPlotArea: {
     flex: 1,
@@ -4096,12 +4683,12 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   barColHighlight: {
-    backgroundColor: "rgba(254, 252, 232, 0.85)",
+    backgroundColor: "rgba(37, 99, 235, 0.04)",
   },
   barColSelected: {
-    backgroundColor: "#FEFCE8",
+    backgroundColor: "#EFF6FF",
     borderWidth: 1,
-    borderColor: "#FDE68A",
+    borderColor: "rgba(37, 99, 235, 0.28)",
   },
   barTopSlot: {
     height: 16,
@@ -4109,27 +4696,47 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginBottom: 4,
   },
-  barTopVal: { fontSize: 10, fontWeight: "700", color: "#334155" },
-  barTopValBest: { color: "#059669", fontWeight: "800" },
-  barTopValSelected: { color: "#B45309", fontWeight: "800" },
+  barTopVal: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#334155",
+  },
+  barTopValBest: {
+    color: "#059669",
+    fontWeight: "800",
+  },
+  barTopValSelected: {
+    color: "#1E40AF",
+    fontWeight: "800",
+  },
   barTrack: {
     height: 124,
     backgroundColor: "#F1F5F9",
     justifyContent: "flex-end",
     overflow: "hidden",
   },
-  barFill: {
-    width: "100%",
+  barLabel: {
+    fontSize: 10.5,
+    fontWeight: "600",
+    color: "#64748B",
+    marginTop: 6,
   },
-  barLabel: { fontSize: 10.5, fontWeight: "600", color: "#64748B", marginTop: 6 },
-  barSubDate: { fontSize: 10, fontWeight: "600", color: "#94A3B8", marginTop: 1 },
-  barLabelActive: { color: "#0F172A", fontWeight: "700" },
+  barSubDate: {
+    fontSize: 10,
+    fontWeight: "600",
+    color: "#94A3B8",
+    marginTop: 1,
+  },
+  barLabelActive: {
+    color: "#0F172A",
+    fontWeight: "700",
+  },
   barFooterRow: {
     marginTop: 10,
     paddingTop: 10,
     paddingHorizontal: 14,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: "rgba(15, 23, 42, 0.07)",
+    borderTopColor: "rgba(15, 23, 42, 0.08)",
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
@@ -4140,12 +4747,12 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
-    gap: 10,
+    gap: 11,
   },
   barLegendItem: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 5,
   },
   legendDot: {
     width: 7,
@@ -4153,15 +4760,14 @@ const styles = StyleSheet.create({
     borderRadius: 3.5,
   },
   barLegendText: {
-    fontSize: 10.5,
+    fontSize: 11,
     fontWeight: "600",
     color: "#64748B",
   },
-  barHintText: {
-    fontSize: 10.5,
-    fontWeight: "500",
-    color: "#94A3B8",
-    flexShrink: 1,
+  barLegendTextDark: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#0F172A",
   },
   attributionBlock: {
     paddingTop: 16,
@@ -4170,43 +4776,131 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
+    marginBottom: 8,
+    paddingHorizontal: 2,
   },
-  eyebrow: { fontSize: 10.5, fontWeight: "700", letterSpacing: 0.6, color: "#64748B" },
-  captureBadgeText: { fontSize: 11.5, fontWeight: "700", color: "#059669" },
-  attribUnifiedBar: {
-    flexDirection: "row",
-    alignItems: "stretch",
+  sectionTitle: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#64748B",
+    letterSpacing: -0.1,
+  },
+  captureBadgeText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#059669",
+  },
+  compareCard: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: "rgba(15, 23, 42, 0.06)",
-    paddingVertical: 12,
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 4,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.025,
+    shadowRadius: 8,
+    elevation: 1,
+  },
+  compareBarTrack: {
+    height: 8,
+    borderRadius: 99,
+    backgroundColor: "#F1F5F9",
+    flexDirection: "row",
     overflow: "hidden",
+    gap: 2,
+    padding: 1.5,
+    marginBottom: 4,
   },
-  attribSegCell: {
+  compareRowItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 12,
+    gap: 12,
+  },
+  compareLeftStripe: {
+    width: 4,
+    height: 28,
+    borderRadius: 99,
+  },
+  compareStackKwh: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: "#0F172A",
+    flexShrink: 0,
+  },
+  attribRowsCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 4,
+    shadowColor: "#0F172A",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.025,
+    shadowRadius: 8,
+    elevation: 1,
+  },
+  attribRowItem: {
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "rgba(15, 23, 42, 0.08)",
+  },
+  attribRowItemLast: {
+    paddingVertical: 12,
+  },
+  attribRowTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    marginBottom: 8,
+  },
+  attribLabelWrap: {
+    flexDirection: "row",
+    alignItems: "center",
     flex: 1,
-    paddingHorizontal: 11,
-  },
-  attribSegSep: {
-    width: StyleSheet.hairlineWidth,
-    backgroundColor: "#E2E8F0",
-    marginVertical: 2,
+    minWidth: 0,
+    gap: 7,
   },
   attribTitle: {
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  attribVal: {
-    fontSize: 14.5,
-    fontWeight: "700",
+    fontSize: 14,
+    fontWeight: "500",
     color: "#0F172A",
-    marginTop: 4,
-    letterSpacing: -0.3,
+  },
+  attribMetaInline: {
+    fontSize: 12,
+    fontWeight: "400",
+    color: "#64748B",
+    flexShrink: 0,
+  },
+  attribRowVal: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#0F172A",
+    flexShrink: 0,
   },
   attribSub: {
-    fontSize: 10.5,
-    fontWeight: "500",
+    fontSize: 12,
+    fontWeight: "400",
     color: "#64748B",
     marginTop: 2,
+  },
+  attribBarTrack: {
+    height: 6,
+    borderRadius: 99,
+    backgroundColor: "#F1F5F9",
+    overflow: "hidden",
+  },
+  attribBarFill: {
+    height: "100%",
+    borderRadius: 99,
+  },
+  bottomFadeScrim: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 92,
+    zIndex: 15,
   },
 });

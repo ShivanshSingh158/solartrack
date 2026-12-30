@@ -160,15 +160,21 @@ export const secureVault = {
   },
 };
 
-export function triggerHaptic(type: "light" | "medium" | "success" = "light"): void {
+export type HapticKind = "none" | "selection" | "light" | "medium" | "success" | "error";
+
+export function triggerHaptic(type: Exclude<HapticKind, "none"> = "light"): void {
   if (Platform.OS === "web") return;
   try {
     if (type === "success") {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } else if (type === "error") {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     } else if (type === "medium") {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    } else {
+    } else if (type === "selection") {
       Haptics.selectionAsync().catch(() => {});
+    } else {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     }
   } catch {
     // ignore

@@ -621,25 +621,19 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
         />
       )}
 
-      {/* Sunset Solar Report Banner - Triggered at dusk/standby */}
+      {/* Compact Sunset Report Pill - keeps fold open for primary charts */}
       {(isPostSunset || isNight || isPreSunrise) && effectiveTodayYield > 0.05 && (
-        <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-emerald-50/40 via-white/95 to-amber-50/20 border border-slate-200/80 shadow-xs backdrop-blur-md flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 transition-all hover:border-slate-300/90 relative overflow-hidden group">
-          <div className="flex items-center gap-3 relative z-10">
-            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0 border border-emerald-200/70 shadow-2xs">
-              <FileCheck2 className="w-4 h-4 text-emerald-600" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50/90 border border-emerald-200/70 text-emerald-800 text-[10.5px] font-bold uppercase tracking-wider">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                  Daily Solar Audit Complete
-                </span>
-                <span className="text-[11px] text-slate-400 font-medium">· {snap.clock.indianMediumLabel}</span>
-              </div>
-              <p className="text-xs text-slate-600 font-normal mt-1 leading-relaxed">
-                Today's generation (<strong className="font-semibold text-slate-900">{todayOutputKwh} kWh</strong> · <span className="font-semibold text-emerald-700">₹{Math.round(effectiveTodayYield * tariffPerKwh)} saved</span>) has concluded. Full dip analysis &amp; hardware health report is ready.
-              </p>
-            </div>
+        <div className="px-4 py-2.5 rounded-full bg-white/90 border border-slate-200/80 shadow-2xs backdrop-blur-md flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+            <FileCheck2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+            <p className="text-xs font-medium text-slate-600 truncate">
+              <strong className="font-bold text-slate-900">Daily Audit Ready</strong> · {todayOutputKwh} kWh (
+              <span className="font-semibold text-emerald-700">
+                ₹{Math.round(effectiveTodayYield * tariffPerKwh).toLocaleString('en-IN')} saved
+              </span>
+              )
+            </p>
           </div>
           <button
             type="button"
@@ -650,11 +644,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               setReportYieldKwh(effectiveTodayYield);
               setIsReportCardOpen(true);
             }}
-            className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white font-semibold text-xs tracking-tight transition duration-150 shadow-xs hover:shadow-md cursor-pointer shrink-0 inline-flex items-center justify-center gap-1.5 self-start sm:self-auto group/btn"
+            className="px-3 py-1 rounded-full bg-slate-900 hover:bg-slate-800 text-white font-semibold text-[11px] transition cursor-pointer shrink-0 inline-flex items-center gap-1 group/btn"
           >
-            <FileText className="w-3.5 h-3.5 text-slate-300 group-hover/btn:text-white transition" />
-            <span>View Daily Report</span>
-            <ArrowRight className="w-3 h-3 text-slate-400 group-hover/btn:text-white group-hover/btn:translate-x-0.5 transition" />
+            <FileText className="w-3 h-3 text-slate-300" />
+            <span>Open Report</span>
+            <ArrowRight className="w-3 h-3 text-slate-400 group-hover/btn:translate-x-0.5 transition" />
           </button>
         </div>
       )}

@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   CheckCircle2,
   Coins,
   Download,
+  MoreHorizontal,
   Printer,
   RotateCcw,
   SlidersHorizontal,
@@ -20,6 +20,7 @@ import {
   type TimescaleMode,
 } from '@solar-track/core';
 import { NumericInput } from '../../shared/ui/NumericInput';
+import { SetupGoalGradientCard } from '../../shared/components/SetupGoalGradientCard';
 import { FinancialsKpiStrip } from './FinancialsKpiStrip';
 import { FinancialsCockpitStage, type FinancialsStageView } from './FinancialsCockpitStage';
 import { FinancialsFooterLedgers } from './FinancialsFooterLedgers';
@@ -72,7 +73,27 @@ export const FinancialsTab: React.FC<FinancialsTabProps> = ({
   const persistedSystemCost = canonicalSnapshot.config.systemCost;
   const [stageView, setStageView] = useState<FinancialsStageView>('payback');
   const [showWhatIf, setShowWhatIf] = useState<boolean>(false);
+  const [isActionsMenuOpen, setIsActionsMenuOpen] = useState<boolean>(false);
   const [isStatementOpen, setIsStatementOpen] = useState<boolean>(false);
+  const actionsMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isActionsMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(e.target as Node)) {
+        setIsActionsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsActionsMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isActionsMenuOpen]);
 
   // Interactive Financial Settings Sandbox State (keeps overview numbers untampered unless saved)
   const [draftTariffOverride, setDraftTariffOverride] = useState<number | null>(null);
@@ -208,54 +229,39 @@ export const FinancialsTab: React.FC<FinancialsTabProps> = ({
         />
       )}
       {singleUnconfiguredCost && (
-        <section className="rounded-3xl bg-amber-50/90 border border-amber-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <h3 className="text-[14px] font-extrabold text-amber-950">
-                New Solar ID — System Cost & Subsidy Not Set Yet
-              </h3>
-              <p className="text-[12px] font-medium text-amber-900 mt-0.5">
-                Electricity savings are calculated from real meter kWh
-                {fleetSavings?.usingDefaultTariff ? ` (using ₹${draftTariff.toFixed(2)}/unit fleet rate)` : ''}. Enter this plant&apos;s own installation cost & subsidy to track exact payback — ID 1 numbers are never copied unknowingly.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() =>
-              onOpenSettingsForStation && activeContext
-                ? onOpenSettingsForStation(activeContext)
-                : onNavigateToSettings()
-            }
-            className="px-4 py-2 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-[12px] font-bold cursor-pointer shrink-0 transition shadow-2xs"
-          >
-            Set Cost & Rate in Settings
-          </button>
-        </section>
+        <SetupGoalGradientCard
+          plantName={canonicalSnapshot.config.plantDisplayName || 'New Solar ID'}
+          hasLocation={Boolean(canonicalSnapshot.config.locationName)}
+          hasCostAndTariff={false}
+          onJumpToLocation={() =>
+            onOpenSettingsForStation && activeContext
+              ? onOpenSettingsForStation(activeContext)
+              : onNavigateToSettings()
+          }
+          onJumpToCost={() =>
+            onOpenSettingsForStation && activeContext
+              ? onOpenSettingsForStation(activeContext)
+              : onNavigateToSettings()
+          }
+        />
       )}
-      <section className="rounded-3xl apple-glass-static overflow-hidden">
-        <div className="px-4 sm:px-6 py-4 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <section className="ux-surface-card overflow-hidden">
+        <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-[15px] font-bold text-slate-900 tracking-tight flex items-center gap-1.5">
+              <h2 className="text-[15.5px] font-bold text-slate-900 tracking-tight flex items-center gap-2">
                 <Coins className="w-4 h-4 text-emerald-600 shrink-0" />
-                Savings & Payback Engine
+                Savings &amp; Payback
               </h2>
-              <span className="px-3 py-0.5 rounded-full text-[10.5px] font-bold apple-glass-pill shadow-2xs text-emerald-800">
-                {payback.baselineSource === 'open_meteo_365d_archive'
-                  ? '365-Day Solar Weather Archive'
-                  : 'Satellite Baseline'}
-              </span>
               {isWhatIfModified && (
-                <span className="px-3 py-0.5 rounded-full text-[10.5px] font-bold apple-glass-pill shadow-2xs text-amber-900 border-amber-300">
-                  Settings Active
+                <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-amber-50 text-amber-900">
+                  Preview Active
                 </span>
               )}
             </div>
-            <p className="text-[11.5px] font-medium text-slate-500 mt-1 truncate">
-              Electricity Rate: ₹{draftTariff.toFixed(2)}/unit · Net System Cost: {formatINR(payback.netCapexInr)}
-              {payback.archiveWindowLabel ? ` · Archive ${payback.archiveWindowLabel}` : ''}
+            <p className="text-[11.5px] font-medium text-slate-400 mt-0.5 truncate">
+              ₹{draftTariff.toFixed(2)}/unit · Net Cost {formatINR(payback.netCapexInr)}
+              {payback.baselineSource === 'open_meteo_365d_archive' ? ' · 365-Day Weather Baseline' : ''}
             </p>
           </div>
 
@@ -268,13 +274,13 @@ export const FinancialsTab: React.FC<FinancialsTabProps> = ({
             >
               <TabsList
                 aria-label="Financial analysis views"
-                className="apple-glass-pill p-1 rounded-full inline-flex items-center shadow-2xs"
+                className="bg-slate-100/85 p-1 rounded-full inline-flex items-center"
               >
                 {(
                   [
-                    { id: 'payback', label: 'Investment Payback' },
+                    { id: 'payback', label: 'Payback' },
                     { id: 'cycle', label: 'Bill Credits' },
-                    { id: 'pnl', label: 'Daily Cash Flow' },
+                    { id: 'pnl', label: 'Daily P&L' },
                   ] as const
                 ).map((tab) => {
                   const active = stageView === tab.id;
@@ -282,7 +288,7 @@ export const FinancialsTab: React.FC<FinancialsTabProps> = ({
                     <TabsTab
                       key={tab.id}
                       value={tab.id}
-                      className={`px-3 py-1.5 rounded-full text-[11.5px] font-bold transition cursor-pointer whitespace-nowrap ${
+                      className={`px-3.5 py-1.5 rounded-full text-[11.5px] font-bold transition cursor-pointer whitespace-nowrap ${
                         active ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
                       }`}
                     >
@@ -297,38 +303,76 @@ export const FinancialsTab: React.FC<FinancialsTabProps> = ({
               type="button"
               onClick={() => setShowWhatIf((v) => !v)}
               aria-expanded={showWhatIf}
-              className={`px-3 py-1.5 rounded-full text-[11.5px] font-bold border inline-flex items-center gap-1.5 transition cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-full text-[11.5px] font-bold border inline-flex items-center gap-1.5 transition cursor-pointer ${
                 showWhatIf || isWhatIfModified
                   ? 'bg-amber-50 text-amber-800 border-amber-200'
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              Financial Settings
+              What-If
             </button>
 
-            <button
-              type="button"
-              onClick={handleExportFinancialCsv}
-              className="px-3 py-1.5 rounded-full text-[11.5px] font-bold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export CSV
-            </button>
+            {/* Overflow Actions Menu (modern-web-guidance: content-first-noise-reduction) */}
+            <div ref={actionsMenuRef} className="relative">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={isActionsMenuOpen}
+                aria-label="More financial actions"
+                onClick={() => setIsActionsMenuOpen((v) => !v)}
+                className="w-8 h-8 rounded-full border border-slate-200 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50 inline-flex items-center justify-center transition cursor-pointer"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setIsStatementOpen(true)}
-              className="px-3 py-1.5 rounded-full text-[11.5px] font-bold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Print Statement
-            </button>
+              {isActionsMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full mt-2 w-48 rounded-2xl bg-white border border-slate-200 shadow-xl p-1.5 z-30 space-y-0.5 animate-in fade-in zoom-in-95 duration-100"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsActionsMenuOpen(false);
+                      handleExportFinancialCsv();
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-900 flex items-center gap-2 cursor-pointer transition"
+                  >
+                    <Download className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Export CSV Report</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsActionsMenuOpen(false);
+                      setIsStatementOpen(true);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-900 flex items-center gap-2 cursor-pointer transition"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Print Statement</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
         {showWhatIf && (
-          <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200/75 bg-amber-50/35 flex flex-col xl:flex-row xl:items-end justify-between gap-3 animate-in fade-in duration-150">
+          <div className="px-5 sm:px-6 py-4 border-b border-slate-100 bg-amber-50/35 space-y-3 animate-in fade-in duration-150">
+            {/* Inline Decision Context Impact Pill (uxpeak Video #1 pattern) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-slate-700">Interactive ROI Simulator</span>
+              <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white border border-slate-200/80 text-[11.5px] font-bold text-slate-800 tabular-nums shadow-2xs">
+                <span>Est. Payback: <strong className="text-emerald-700">{payback.breakevenLabel}</strong></span>
+                <span className="text-slate-300">·</span>
+                <span>LCOE ₹{payback.lcoeAllInInrPerKwh.toFixed(2)}/u</span>
+              </span>
+            </div>
+            <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-3">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1">
               <label className="block space-y-1">
                 <span className="h-5 flex items-center text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
@@ -431,6 +475,7 @@ export const FinancialsTab: React.FC<FinancialsTabProps> = ({
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 {savedNotice ? 'Saved to Settings' : 'Save to Settings'}
               </button>
+            </div>
             </div>
           </div>
         )}

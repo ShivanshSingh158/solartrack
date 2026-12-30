@@ -294,8 +294,11 @@ export const HealthConversionCurveStage: React.FC<HealthConversionCurveStageProp
             </span>
           )}
         </div>
-        <span className="text-[10.5px] font-semibold text-slate-400 tabular-nums">
-          η bounded [45%, 98.5%] · DC &lt; 80W standby excluded
+        <span
+          title="η bounded [45%, 98.5%] · DC < 80W standby excluded"
+          className="text-[11px] font-semibold text-slate-500 tabular-nums"
+        >
+          Filtered daytime MPPT samples
         </span>
       </div>
 

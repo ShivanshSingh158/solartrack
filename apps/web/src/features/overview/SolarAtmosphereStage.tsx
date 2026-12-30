@@ -462,21 +462,21 @@ export const SolarAtmosphereStage: React.FC<SolarAtmosphereStageProps> = ({
                   isDarkTheme ? 'divide-slate-700/60' : 'divide-slate-200/80'
                 } pt-2.5 text-center`}>
                   {[
-                    { label: '💧 Humidity', value: `${stateData.humidity}%` },
-                    { label: '💨 Wind Speed', value: `${stateData.wind} km/h` },
+                    { label: 'HUMIDITY', value: `${stateData.humidity}%` },
+                    { label: 'WIND', value: `${stateData.wind} km/h` },
                     {
-                      label: '☀️ Sun Strength',
+                      label: 'SUNLIGHT',
                       value: `${isNight ? 0 : gtiReal > 0 ? gtiReal : stateData.dni} W/m²`,
                     },
                   ].map((item) => (
-                    <div key={item.label} className="px-1 xl:px-1.5 flex flex-col items-center justify-center min-w-0">
-                      <span className={`text-[11px] xl:text-[14px] 2xl:text-[14.5px] font-normal block leading-snug xl:whitespace-nowrap ${
-                        isDarkTheme ? 'text-slate-300' : 'text-slate-600'
+                    <div key={item.label} className="px-1.5 flex flex-col items-center justify-center min-w-0">
+                      <span className={`text-[10px] font-bold uppercase tracking-wider leading-snug ${
+                        isDarkTheme ? 'text-slate-400' : 'text-slate-400'
                       }`}>
                         {item.label}
                       </span>
-                      <span className={`text-[11px] xl:text-[14px] 2xl:text-[14.5px] font-normal leading-snug num block mt-1 xl:whitespace-nowrap ${
-                        isDarkTheme ? 'text-slate-200' : 'text-slate-700'
+                      <span className={`text-[13px] xl:text-[14px] font-bold leading-snug num block mt-1 whitespace-nowrap ${
+                        isDarkTheme ? 'text-white' : 'text-slate-900'
                       }`}>
                         {item.value}
                       </span>

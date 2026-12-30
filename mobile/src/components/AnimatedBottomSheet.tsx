@@ -9,14 +9,13 @@ import {
   TouchableWithoutFeedback,
   KeyboardAvoidingView,
   Platform,
-  Dimensions,
   StyleProp,
+  useWindowDimensions,
   ViewStyle,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BlurView } from "expo-blur";
 import { triggerHaptic } from "../api/secureVault";
-
-const SCREEN_H = Dimensions.get("window").height || 800;
 
 interface AnimatedBottomSheetProps {
   visible: boolean;
@@ -42,10 +41,18 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = React.mem
     sheetStyle,
     children,
   }) => {
+    const { height: winHeight } = useWindowDimensions();
+    const insets = useSafeAreaInsets();
+    const screenH = winHeight || 800;
+    const sheetBottomPad = Math.max(insets.bottom + 14, 28);
+
     const [rendered, setRendered] = useState(visible);
     const backdropAnim = useRef(new Animated.Value(visible ? 1 : 0)).current;
-    const translateY = useRef(new Animated.Value(visible ? 0 : SCREEN_H * 0.65)).current;
+    const translateY = useRef(new Animated.Value(visible ? 0 : Math.min(440, screenH * 0.55))).current;
     const closingRef = useRef(false);
+    const animModeRef = useRef<"open" | "close" | null>(visible ? "open" : null);
+    const needsFreshResetRef = useRef(!visible);
+    const activeAnimRef = useRef<Animated.CompositeAnimation | null>(null);
     const onCloseRef = useRef(onClose);
     onCloseRef.current = onClose;
     const onDismissedRef = useRef(onDismissed);
@@ -53,13 +60,24 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = React.mem
 
     useEffect(() => {
       if (visible) {
+        if (!rendered) {
+          needsFreshResetRef.current = true;
+          animModeRef.current = null;
+          closingRef.current = false;
+          setRendered(true);
+          return;
+        }
+        if (animModeRef.current === "open") return;
+        const wasClosingMidFlight = closingRef.current;
+        animModeRef.current = "open";
         closingRef.current = false;
-        setRendered(true);
-        backdropAnim.stopAnimation();
-        translateY.stopAnimation();
-        translateY.setValue(Math.min(440, SCREEN_H * 0.55));
-        backdropAnim.setValue(0);
-        Animated.parallel([
+        activeAnimRef.current?.stop();
+        if (needsFreshResetRef.current && !wasClosingMidFlight) {
+          translateY.setValue(Math.min(440, screenH * 0.55));
+          backdropAnim.setValue(0);
+        }
+        needsFreshResetRef.current = false;
+        const anim = Animated.parallel([
           Animated.timing(backdropAnim, {
             toValue: 1,
             duration: 210,
@@ -68,36 +86,63 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = React.mem
           }),
           Animated.spring(translateY, {
             toValue: 0,
-            stiffness: 340,
+            stiffness: 350,
             damping: 30,
             mass: 0.85,
             useNativeDriver: true,
           }),
-        ]).start();
-      } else if (rendered && !closingRef.current) {
-        closingRef.current = true;
-        Animated.parallel([
-          Animated.timing(backdropAnim, {
-            toValue: 0,
-            duration: 180,
-            easing: Easing.in(Easing.quad),
-            useNativeDriver: true,
-          }),
-          Animated.timing(translateY, {
-            toValue: Math.min(480, SCREEN_H * 0.6),
-            duration: 200,
-            easing: Easing.in(Easing.cubic),
-            useNativeDriver: true,
-          }),
-        ]).start(({ finished }) => {
-          if (finished) {
-            setRendered(false);
-            closingRef.current = false;
-            onDismissedRef.current?.();
-          }
+        ]);
+        activeAnimRef.current = anim;
+        anim.start(() => {
+          if (activeAnimRef.current === anim) activeAnimRef.current = null;
         });
+        return;
       }
-    }, [visible, rendered, backdropAnim, translateY]);
+
+      if (!rendered) {
+        animModeRef.current = null;
+        closingRef.current = false;
+        needsFreshResetRef.current = true;
+        return;
+      }
+      if (animModeRef.current === "close" && closingRef.current) return;
+      animModeRef.current = "close";
+      closingRef.current = true;
+      activeAnimRef.current?.stop();
+
+      const finishDismiss = () => {
+        if (!closingRef.current) return;
+        closingRef.current = false;
+        animModeRef.current = null;
+        needsFreshResetRef.current = true;
+        setRendered(false);
+        onDismissedRef.current?.();
+      };
+
+      const fallbackTimer = setTimeout(finishDismiss, 250);
+      const anim = Animated.parallel([
+        Animated.timing(backdropAnim, {
+          toValue: 0,
+          duration: 180,
+          easing: Easing.in(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(translateY, {
+          toValue: Math.min(480, screenH * 0.6),
+          duration: 200,
+          easing: Easing.in(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]);
+      activeAnimRef.current = anim;
+      anim.start(() => {
+        clearTimeout(fallbackTimer);
+        if (activeAnimRef.current === anim) activeAnimRef.current = null;
+        finishDismiss();
+      });
+
+      return () => clearTimeout(fallbackTimer);
+    }, [visible, rendered, backdropAnim, translateY, screenH]);
 
     const requestDismiss = useCallback(() => {
       if (closingRef.current) return;
@@ -166,14 +211,18 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = React.mem
         ]}
       >
         {Platform.OS === "ios" ? (
-          <BlurView intensity={85} tint={isDark ? "dark" : "light"} style={styles.sheetInner}>
+          <BlurView
+            intensity={85}
+            tint={isDark ? "dark" : "light"}
+            style={[styles.sheetInner, { paddingBottom: sheetBottomPad }]}
+          >
             <View {...panResponder.panHandlers} style={styles.grabberHitZone}>
               <View style={[styles.grabber, isDark && { backgroundColor: "rgba(255,255,255,0.22)" }]} />
             </View>
             {children}
           </BlurView>
         ) : (
-          <View style={styles.sheetInner}>
+          <View style={[styles.sheetInner, { paddingBottom: sheetBottomPad }]}>
             <View {...panResponder.panHandlers} style={styles.grabberHitZone}>
               <View style={[styles.grabber, isDark && { backgroundColor: "rgba(255,255,255,0.22)" }]} />
             </View>
@@ -184,7 +233,13 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = React.mem
     );
 
     return (
-      <Modal visible={rendered} transparent animationType="none" onRequestClose={requestDismiss}>
+      <Modal
+        visible={rendered}
+        transparent
+        statusBarTranslucent
+        animationType="none"
+        onRequestClose={requestDismiss}
+      >
         <View style={styles.modalRoot}>
           <TouchableWithoutFeedback onPress={requestDismiss}>
             <Animated.View style={[styles.backdrop, { opacity: backdropAnim }]} />
@@ -220,16 +275,16 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   sheetClip: {
-    borderTopLeftRadius: 30,
-    borderTopRightRadius: 30,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     overflow: "hidden",
-    backgroundColor: Platform.OS === "ios" ? "rgba(248, 250, 252, 0.90)" : "#F8FAFC",
-    borderTopWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.95)",
+    backgroundColor: Platform.OS === "ios" ? "rgba(244, 246, 250, 0.94)" : "#F4F6FA",
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(255, 255, 255, 0.96)",
     shadowColor: "#0F172A",
     shadowOffset: { width: 0, height: -6 },
-    shadowOpacity: 0.14,
-    shadowRadius: 20,
+    shadowOpacity: 0.12,
+    shadowRadius: 18,
     elevation: 16,
   },
   sheetClipDark: {

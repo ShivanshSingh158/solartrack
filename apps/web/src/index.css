@@ -1003,4 +1003,76 @@ dialog::backdrop {
   border-radius: 999px;
 }
 
+/* ==========================================================================
+   UXPEAK SENIOR UI OVERHAUL TOKENS & PROGRESSIVE DISCLOSURE PRIMITIVES
+   ========================================================================== */
+:root {
+  --ux-radius-outer: 24px;
+  --ux-radius-inner: 16px;
+  --ux-surface-border: rgba(15, 23, 42, 0.08);
+  --ux-surface-bg: rgba(255, 255, 255, 0.90);
+}
+
+.ux-surface-card {
+  border-radius: var(--ux-radius-outer);
+  background: var(--ux-surface-bg);
+  backdrop-filter: blur(20px) saturate(175%);
+  -webkit-backdrop-filter: blur(20px) saturate(175%);
+  border: 1px solid var(--ux-surface-border);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 12px 32px -8px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 220ms ease;
+}
+
+.ux-surface-card:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 3px 8px rgba(15, 23, 42, 0.04),
+    0 18px 42px -10px rgba(15, 23, 42, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+}
+
+.ux-dock-dark {
+  border-radius: var(--ux-radius-inner);
+  background: rgba(15, 23, 42, 0.88);
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+/* Native accessible progressive disclosure (<details>) per modern-web-guidance: accordion */
+.ux-disclosure > summary {
+  list-style: none;
+  cursor: pointer;
+}
+.ux-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.ux-disclosure > summary::marker {
+  content: "";
+}
+.ux-disclosure-chevron {
+  transition: transform 200ms ease;
+}
+.ux-disclosure[open] > summary .ux-disclosure-chevron {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ux-disclosure::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+    transition: block-size 260ms ease-in-out, content-visibility 260ms ease-in-out, display 260ms ease-in-out;
+    transition-behavior: allow-discrete;
+  }
+  .ux-disclosure:not([open])::details-content {
+    block-size: 0;
+  }
+}
+
+
 

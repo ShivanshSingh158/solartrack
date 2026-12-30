@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowUpRight, Calendar, Droplets, X } from 'lucide-react';
+import { ArrowUpRight, Calendar, ChevronDown, Droplets, X } from 'lucide-react';
 import type { IstClockParts, SolarIntelligenceReport } from '@solar-track/core';
 
 interface PanelHygieneCardProps {
@@ -59,19 +59,21 @@ export const PanelHygieneCard: React.FC<PanelHygieneCardProps> = ({
   const cleanScorePct = Math.max(0, Math.min(100, Math.round(100 - surfaceLossPct)));
 
   return (
-    <div className="p-5 sm:p-6 apple-glass-card rounded-3xl bg-white/80 border border-slate-200/70 shadow-xs flex flex-col justify-between space-y-3.5 relative">
-      {/* Header: Clean Icon Box, Title & Apple Action Button (Zero Pills) */}
-      <div className="flex items-center justify-between pb-3 border-b border-slate-100 gap-2.5">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-600 shrink-0">
+    <article className="ux-surface-card p-5 sm:p-6 flex flex-col justify-between space-y-4 relative">
+      {/* Header: Unified clean title & Log Wash button */}
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-2xl bg-sky-500/10 flex items-center justify-center text-sky-600 shrink-0">
             <Droplets className="w-4 h-4" />
           </div>
-          <div>
-            <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 tracking-tight">
+          <div className="min-w-0">
+            <h3 className="text-[14.5px] font-bold text-slate-900 tracking-tight truncate">
               Panel Cleanliness
             </h3>
-            <p className="text-[11px] text-slate-400 font-normal">
-              Radiative night dew &amp; particulate physics
+            <p className="text-[11px] text-slate-400 font-medium truncate">
+              {soiling?.lastClean
+                ? `Washed ${soiling.lastClean.shortLabel} (${soiling.lastClean.daysAgo}d ago)`
+                : 'Awaiting wash log'}
             </p>
           </div>
         </div>
@@ -81,10 +83,10 @@ export const PanelHygieneCard: React.FC<PanelHygieneCardProps> = ({
             type="button"
             onClick={() => setIsWashPopoverOpen((prev) => !prev)}
             disabled={isCleaningSaving}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 px-3.5 py-1.5 rounded-xl border border-slate-200/80 transition cursor-pointer shadow-2xs"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 px-3 py-1.5 rounded-full border border-slate-200/80 transition cursor-pointer"
           >
             <Calendar className="w-3.5 h-3.5 text-slate-500" />
-            <span>{isCleaningSaving ? 'Saving...' : 'Log Clean'}</span>
+            <span>{isCleaningSaving ? 'Saving...' : 'Log Wash'}</span>
           </button>
 
           {isWashPopoverOpen && (
@@ -170,81 +172,82 @@ export const PanelHygieneCard: React.FC<PanelHygieneCardProps> = ({
         </div>
       </div>
 
-      {/* Hero Cleanliness Score */}
-      <div className="space-y-2">
-        <div className="flex items-baseline gap-2.5">
-          <span className="text-3xl sm:text-4xl font-extrabold text-slate-900 tabular-nums tracking-tight">
-            {cleanScorePct}%
+      {/* Hero Cleanliness Score + Micro Track */}
+      <div className="space-y-2.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <span className="text-3xl sm:text-[34px] font-extrabold text-slate-900 tabular-nums tracking-tight leading-none">
+              {cleanScorePct}%
+            </span>
+            <span className="text-xs font-bold text-emerald-700">Clean</span>
+          </div>
+          <span className="text-[11.5px] font-semibold text-slate-500 tabular-nums">
+            -{surfaceLossPct.toFixed(1)}% dust loss
           </span>
-          <span className="text-xs sm:text-sm font-bold text-emerald-700">Clean Panels</span>
         </div>
-        <p className="text-xs sm:text-[13px] font-medium text-slate-500">
-          Light Dust Film · -{surfaceLossPct.toFixed(1)}% power loss (~₹40/week savings potential)
-        </p>
 
-        {/* Action Callout Bar (Clean Subtle Tile) */}
-        <div className="p-3 rounded-2xl bg-slate-50/90 border border-slate-200/70 flex items-center gap-2.5">
+        <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+          <div
+            className={`h-full rounded-full transition-all duration-500 ${
+              actionState === 'WASH_NOW' ? 'bg-amber-500' : 'bg-sky-500'
+            }`}
+            style={{ width: `${cleanScorePct}%` }}
+          />
+        </div>
+
+        <div className="flex items-center gap-2 text-[12px] font-medium text-slate-600 pt-0.5">
           <span
-            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+            className={`w-2 h-2 rounded-full shrink-0 ${
               actionState === 'WASH_NOW' ? 'bg-rose-500' : 'bg-emerald-500'
             }`}
           />
-          <span className="text-xs font-semibold text-slate-700">
-            {soiling?.actionHeadline || 'Normal dust accumulation · Wash advised in ~5 days'}
+          <span className="truncate">
+            {soiling?.actionHeadline || 'Normal dust level · Next wash in ~5 days'}
           </span>
         </div>
       </div>
 
-      {/* Clean Status Details (Apple-style spacing, zero micro-box clutter) */}
-      <div className="divide-y divide-slate-100 border-t border-slate-100 text-xs sm:text-[13px]">
-        <div className="py-2.5 flex items-center justify-between gap-3">
-          <span className="text-slate-500 font-medium">Last Clean / Rain</span>
-          <span className="font-bold text-slate-800 tabular-nums">
-            {soiling?.lastClean?.shortLabel || 'Oct 30'} ({soiling?.lastClean?.source === 'manual' ? 'Manual' : 'Rain'}) · {soiling?.lastClean ? `${soiling.lastClean.daysAgo}d ago` : '14d ago'}
-          </span>
+      {/* Progressive Disclosure for technical soiling chemistry */}
+      <details className="ux-disclosure rounded-2xl bg-slate-50/70 px-3.5 py-2.5 text-xs">
+        <summary className="flex items-center justify-between font-semibold text-slate-600 hover:text-slate-900">
+          <span>Dust &amp; Rain Details (AQI {aqiVal})</span>
+          <ChevronDown className="w-3.5 h-3.5 text-slate-400 ux-disclosure-chevron" />
+        </summary>
+        <div className="mt-2.5 pt-2.5 border-t border-slate-200/70 space-y-2 text-[11.5px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-500">Dew &amp; Grime Bond</span>
+            <span className="font-bold text-slate-800 tabular-nums">
+              {soiling?.statsSinceWash?.dewNightsCount
+                ? `${soiling.statsSinceWash.dewNightsCount} dew nights · ${soiling.stickyFilmActive ? 'Cemented film' : 'Loose layer'}`
+                : soiling?.stickyFilmActive
+                  ? 'Cemented grime film'
+                  : 'Dry loose layer'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-500">Wash Timing</span>
+            <span className="font-bold text-slate-800 tabular-nums text-right">
+              {soiling?.incomingRainHold
+                ? `Rain ${soiling.incomingRainHold.shortLabel} (~${soiling.incomingRainHold.rainMm.toFixed(1)} mm) · Hold`
+                : soiling?.estimatedNextWashLabel
+                  ? `Next ~${soiling.estimatedNextWashLabel}`
+                  : 'Rinse before 07:30 AM'}
+            </span>
+          </div>
         </div>
+      </details>
 
-        <div className="py-2.5 flex items-center justify-between gap-3">
-          <span className="text-slate-500 font-medium">Environmental Loss</span>
-          <span className="font-bold text-slate-800 tabular-nums">
-            AQI {aqiVal} · Light dust (-{surfaceLossPct.toFixed(1)}%)
-          </span>
-        </div>
-
-        <div className="py-2.5 flex items-center justify-between gap-3">
-          <span className="text-slate-500 font-medium">Dew &amp; Grime Bond</span>
-          <span className="font-bold text-slate-800 tabular-nums">
-            {soiling?.statsSinceWash?.dewNightsCount
-              ? `${soiling.statsSinceWash.dewNightsCount} dew nights · ${soiling.stickyFilmActive ? 'Cemented film' : 'Loose particle layer'}`
-              : soiling?.stickyFilmActive
-              ? 'Cemented grime film'
-              : 'Dry loose particulate layer'}
-          </span>
-        </div>
-
-        <div className="py-2.5 flex items-center justify-between gap-3">
-          <span className="text-slate-500 font-medium">Auto-Wash Outlook</span>
-          <span className="font-bold text-slate-800 tabular-nums text-right">
-            {soiling?.incomingRainHold
-              ? `Rain expected ${soiling.incomingRainHold.shortLabel} (~${soiling.incomingRainHold.rainMm.toFixed(1)} mm) · Hold wash`
-              : soiling?.estimatedNextWashLabel
-              ? `Next wash ~${soiling.estimatedNextWashLabel} (before 07:30 AM)`
-              : 'Clean water rinse recommended before 07:30 AM'}
-          </span>
-        </div>
-      </div>
-
-      {/* Bottom Modal Trigger Button */}
+      {/* Bottom Audit Link */}
       {report && (
         <button
           type="button"
           onClick={onOpenIntelligenceModal}
-          className="w-full py-2.5 px-4 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-xs font-semibold text-slate-700 hover:text-slate-900 transition flex items-center justify-between cursor-pointer group"
+          className="w-full py-2.5 px-4 rounded-2xl bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 hover:text-slate-900 transition flex items-center justify-between cursor-pointer group"
         >
-          <span>View 7-Day Performance &amp; Weather Audit</span>
+          <span>7-Day Performance &amp; Weather Audit</span>
           <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-700 transition" />
         </button>
       )}
-    </div>
+    </article>
   );
 };

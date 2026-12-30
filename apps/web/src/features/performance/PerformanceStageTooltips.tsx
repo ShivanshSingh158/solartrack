@@ -176,12 +176,12 @@ export const PerformanceStageTooltips: React.FC<PerformanceStageTooltipsProps> =
 
     return (
       <div
-        className="pointer-events-none absolute top-2 z-30 w-56 rounded-2xl bg-slate-900/95 text-white border border-slate-700/80 shadow-2xl px-3.5 py-2.5 text-[11px] backdrop-blur-xl transition-all duration-150"
+        className="pointer-events-none absolute top-2 z-30 w-[232px] rounded-2xl bg-slate-900/95 text-white border border-slate-700/80 shadow-2xl px-3.5 py-2.5 text-[11px] backdrop-blur-xl transition-[transform,opacity] duration-100 ease-out"
         style={{
           left:
             cx > svgW * 0.56
-              ? `${Math.max(8, cx - 238)}px`
-              : `${Math.min(svgW - 234, cx + 12)}px`,
+              ? `${Math.max(8, cx - 244)}px`
+              : `${Math.min(svgW - 240, cx + 12)}px`,
         }}
       >
         <div className="flex items-center justify-between border-b border-white/10 pb-1.5 mb-1.5">

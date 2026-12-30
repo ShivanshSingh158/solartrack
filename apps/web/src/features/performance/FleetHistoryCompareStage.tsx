@@ -142,30 +142,83 @@ export const FleetHistoryCompareStage: React.FC<FleetHistoryCompareStageProps> =
         </div>
       </div>
 
-      {/* Interactive Scrub / Hover Readout Strip */}
-      {(activeDayPoint || activeBarItem) && (
-        <div className="rounded-2xl bg-slate-900 text-white px-3.5 py-2 text-[12px] flex flex-wrap items-center justify-between gap-2">
-          <span className="font-bold text-slate-300">
-            {activeDayPoint ? activeDayPoint.time : activeBarItem?.label}
-          </span>
-          <div className="flex flex-wrap items-center gap-3 tabular-nums">
-            {plants.map((p, idx) => {
-              const v = activeDayPoint
-                ? Number(activeDayPoint.perPlant?.[p.stationId] ?? 0).toFixed(2) + ' kW'
-                : Number(activeBarItem?.perPlant?.[p.stationId]?.kwh ?? 0).toFixed(1) + ' kWh';
-              return (
-                <span key={p.stationId} className="inline-flex items-center gap-1.5 font-bold">
-                  <span
-                    className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: COLORS[idx % COLORS.length] }}
-                  />
-                  {p.plantName}: {v}
-                </span>
-              );
-            })}
+      {/* Inline Fleet Share Bar (uxpeak Video #1 visual proportion context) */}
+      {compareRows && compareRows.length >= 2 && (
+        <div className="space-y-1.5">
+          <div className="h-2.5 rounded-full bg-slate-100 overflow-hidden flex gap-0.5 p-0.5">
+            {compareRows.map((row, idx) => (
+              <div
+                key={row.stationId}
+                className="h-full rounded-full transition-all duration-500"
+                style={{
+                  width: `${Math.max(4, row.sharePct)}%`,
+                  backgroundColor: COLORS[idx % COLORS.length],
+                }}
+                title={`${row.plantName}: ${row.totalKwh.toFixed(1)} kWh (${row.sharePct}%)`}
+              />
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-semibold text-slate-500 tabular-nums">
+            {compareRows.map((row, idx) => (
+              <span key={row.stationId} className="inline-flex items-center gap-1.5">
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: COLORS[idx % COLORS.length] }}
+                />
+                <strong className="text-slate-800">{row.plantName}:</strong> {row.totalKwh.toFixed(1)} kWh ({row.sharePct}%)
+              </span>
+            ))}
           </div>
         </div>
       )}
+
+      {/* Fixed-Height Interactive Scrub / Hover Readout Strip (zero vertical layout jump on hover!) */}
+      {(() => {
+        const activeRow = activeDayPoint || activeBarItem;
+        return (
+          <div className="min-h-[38px] rounded-2xl bg-slate-900 text-white px-3.5 py-2 text-[12px] flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold text-slate-300">
+              {activeRow
+                ? activeDayPoint
+                  ? activeDayPoint.time
+                  : activeBarItem?.label
+                : timescale === 'day'
+                  ? 'Hover or tap any timestamp to inspect output'
+                  : 'Hover any bar to compare both systems'}
+            </span>
+            {activeRow ? (
+              <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                {plants.map((p, idx) => {
+                  const v = activeDayPoint
+                    ? `${Number(activeDayPoint.perPlant?.[p.stationId] ?? 0).toFixed(2)} kW`
+                    : `${Number(activeBarItem?.perPlant?.[p.stationId]?.kwh ?? 0).toFixed(1)} kWh`;
+                  return (
+                    <span key={p.stationId} className="inline-flex items-center gap-1.5 font-bold">
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: COLORS[idx % COLORS.length] }}
+                      />
+                      {p.plantName}: {v}
+                    </span>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex items-center gap-3 text-[11px] font-medium text-slate-400">
+                {plants.map((p, idx) => (
+                  <span key={p.stationId} className="inline-flex items-center gap-1.5">
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: COLORS[idx % COLORS.length] }}
+                    />
+                    {p.plantName}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Dual Line (Day) or Grouped Twin Bars (Week / Month / Year) */}
       <div className="w-full overflow-x-auto">
