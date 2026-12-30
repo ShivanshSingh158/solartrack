@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiService,
+  apiUrl,
   type FleetActiveIncident,
   type FleetHealthPayload,
   type FleetHistoryPayload,
@@ -117,9 +118,11 @@ export function useFleetData({
   }, [activeTab, refreshSavings, syncedAtIso]);
 
   // Subscribe to multi-station SSE events (`incident_opened`, `incident_resolved`, `fleet_updated`, `settings_updated`)
+  // Pause connection while browser tab is hidden to avoid burning idle Render bandwidth.
   useEffect(() => {
     if (!authenticated || typeof EventSource === 'undefined') return;
-    const es = new EventSource('/api/live/stream?stationID=combined');
+    let es: EventSource | null = null;
+    let disposed = false;
 
     const handleIncidentOpened = (ev: MessageEvent) => {
       try {
@@ -162,14 +165,40 @@ export function useFleetData({
       if (activeTab === 'savings') void refreshSavings();
     };
 
-    es.addEventListener('incident_opened', handleIncidentOpened as EventListener);
-    es.addEventListener('incident_resolved', handleIncidentResolved as EventListener);
-    es.addEventListener('fleet_updated', handleFleetUpdated);
-    es.addEventListener('settings_updated', handleSettingsUpdated as EventListener);
-    es.addEventListener('live_sync', handleLiveSync);
+    const closeStream = () => {
+      if (es) {
+        es.close();
+        es = null;
+      }
+    };
+
+    const openStream = () => {
+      if (disposed || es || document.visibilityState !== 'visible') return;
+      const next = new EventSource(apiUrl('/api/live/stream?stationID=combined'));
+      next.addEventListener('incident_opened', handleIncidentOpened as EventListener);
+      next.addEventListener('incident_resolved', handleIncidentResolved as EventListener);
+      next.addEventListener('fleet_updated', handleFleetUpdated);
+      next.addEventListener('settings_updated', handleSettingsUpdated as EventListener);
+      next.addEventListener('live_sync', handleLiveSync);
+      es = next;
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        openStream();
+        void refreshOverview();
+      } else {
+        closeStream();
+      }
+    };
+
+    openStream();
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
-      es.close();
+      disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      closeStream();
     };
   }, [authenticated, activeTab, refreshOverview, refreshHealth, refreshSavings, refreshHistory]);
 

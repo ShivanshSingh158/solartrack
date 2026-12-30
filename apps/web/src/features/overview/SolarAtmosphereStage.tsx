@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, lazy, Suspense } from 'react';
 import {
   Sun,
   CloudRain,
@@ -16,7 +16,9 @@ import {
   type IndianSolarPhaseInfo,
 } from '@solar-track/core';
 import { AtmosphereWeatherArtwork } from './AtmosphereWeatherArtwork';
-import { SatellitePlantMap } from './SatellitePlantMap';
+const SatellitePlantMap = lazy(() =>
+  import('./SatellitePlantMap').then((m) => ({ default: m.SatellitePlantMap })),
+);
 import { RealisticAtmosphereBackground } from './RealisticAtmosphereBackground';
 import {
   buildAtmosphereStateData,
@@ -486,7 +488,9 @@ export const SolarAtmosphereStage: React.FC<SolarAtmosphereStageProps> = ({
           </div>
         </div>
 
-        <SatellitePlantMap coords={coords} onOpenLocationEdit={onOpenLocationEdit} />
+        <Suspense fallback={<div className="h-[180px] rounded-2xl bg-slate-100/60 animate-pulse" />}>
+          <SatellitePlantMap coords={coords} onOpenLocationEdit={onOpenLocationEdit} />
+        </Suspense>
       </div>
     </div>
   );

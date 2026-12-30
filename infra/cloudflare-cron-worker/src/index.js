@@ -20,12 +20,12 @@ async function runAlertTick(env) {
     throw new Error("Missing CRON_SECRET binding in Cloudflare Worker environment.");
   }
 
-  // Hit lightweight /api/healthz first so cold Render free instances wake smoothly
+  // Hit zero-byte HEAD /api/healthz first so cold Render free instances wake smoothly
   try {
-    await fetchWithTimeout(`${origin}/api/healthz`, { method: "GET" }, 25000);
+    await fetchWithTimeout(`${origin}/api/healthz`, { method: "HEAD" }, 25000);
   } catch {
     await new Promise((r) => setTimeout(r, 2500));
-    await fetchWithTimeout(`${origin}/api/healthz`, { method: "GET" }, 25000).catch(() => {});
+    await fetchWithTimeout(`${origin}/api/healthz`, { method: "HEAD" }, 25000).catch(() => {});
   }
 
   const res = await fetchWithTimeout(

@@ -24,7 +24,7 @@ import {
   type TableRowData,
   type TimescaleMode,
 } from '@solar-track/core';
-import { ApiService } from '../../shared/api/solarApi';
+import { ApiService, apiUrl } from '../../shared/api/solarApi';
 import { fetchHistoryViewBundle, type HistoryFetchResult } from '../../shared/api/historyFetcher';
 import {
   buildDayHistoryView,
@@ -565,69 +565,129 @@ export function useLiveTelemetry(params: UseLiveTelemetryParams) {
     loadHistoryRef.current = loadHistory;
   }, [loadSummary, loadHistory]);
 
-  // SSE stream & visibility wakeup
+  // SSE stream & visibility-aware lifecycle (closes EventSource while tab is hidden to save bandwidth)
   useEffect(() => {
     if (isCombined) {
-      const interval = setInterval(() => void loadSummaryRef.current(false), 60000);
+      const interval = setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          void loadSummaryRef.current(false);
+        }
+      }, 60000);
       return () => clearInterval(interval);
     }
 
-    const evtSource = new EventSource(
-      `/api/live/stream?stationID=${encodeURIComponent(streamStationId)}`,
-    );
+    let evtSource: EventSource | null = null;
+    let disposed = false;
 
-    evtSource.onopen = () => {
-      setSyncMeta((prev) => ({ ...prev, sseConnected: true }));
+    const closeStream = () => {
+      if (evtSource) {
+        evtSource.close();
+        evtSource = null;
+        setSyncMeta((prev) => ({ ...prev, sseConnected: false }));
+      }
     };
 
-    evtSource.addEventListener('sync_snapshot', (ev) => {
-      try {
-        const snap = JSON.parse((ev as MessageEvent).data) as LiveSyncSnapshot;
+    const openStream = () => {
+      if (disposed || evtSource || document.visibilityState !== 'visible') return;
+      const es = new EventSource(
+        apiUrl(`/api/live/stream?stationID=${encodeURIComponent(streamStationId)}`),
+      );
+      evtSource = es;
+
+      es.onopen = () => {
         setSyncMeta((prev) => ({ ...prev, sseConnected: true }));
-        applyLiveSyncSnapshot(snap);
-      } catch (err) {
-        console.error('Failed to parse SSE sync_snapshot:', err);
-      }
-    });
+      };
 
-    evtSource.addEventListener('waaree_new_data', (ev) => {
-      try {
-        const pkt = JSON.parse((ev as MessageEvent).data) as NewWaareePacketEvent;
-        triggerPacketNotification(pkt);
-      } catch (err) {
-        console.error('Failed to parse SSE waaree_new_data:', err);
-      }
-    });
-
-    evtSource.addEventListener('day_rollover', () => {
-      setIstClock(getIstClockParts());
-      void loadHistoryRef.current();
-    });
-
-    evtSource.addEventListener('settings_updated', (ev) => {
-      try {
-        const parsed = JSON.parse((ev as MessageEvent).data) as {
-          settings?: PersistedAppSettings;
-          geometryOrLocationChanged?: boolean;
-        };
-        if (parsed?.settings) {
-          applyHydratedSettings(parsed.settings);
+      es.addEventListener('sync_snapshot', (ev) => {
+        try {
+          const snap = JSON.parse((ev as MessageEvent).data) as LiveSyncSnapshot;
+          setSyncMeta((prev) => ({ ...prev, sseConnected: true }));
+          applyLiveSyncSnapshot(snap);
+        } catch (err) {
+          console.error('Failed to parse SSE sync_snapshot:', err);
         }
-        if (parsed?.geometryOrLocationChanged) {
-          void loadSummaryRef.current(true);
-          void loadHistoryRef.current();
-        }
-      } catch (err) {
-        console.error('Failed to parse SSE settings_updated:', err);
-      }
-    });
+      });
 
-    evtSource.onerror = () => {
-      setSyncMeta((prev) => ({ ...prev, sseConnected: false }));
+      es.addEventListener('sync_delta', (ev) => {
+        try {
+          const delta = JSON.parse((ev as MessageEvent).data) as Partial<LiveSyncSnapshot>;
+          setSyncMeta((prev) => ({
+            ...prev,
+            sseConnected: true,
+            syncedAtIso: delta.syncedAtIso || new Date().toISOString(),
+            syncedAtIstLabel: delta.syncedAtIstLabel || prev.syncedAtIstLabel,
+            trigger: delta.trigger || prev.trigger,
+            nextPollInSec: delta.syncHealth?.nextPollInSec || prev.nextPollInSec,
+            inBackoff: Boolean(delta.waaree?.inBackoff),
+            backoffRemainingSec: delta.waaree?.backoffRemainingSec || 0,
+          }));
+          if (delta.istClock) {
+            const fresh = getIstClockParts();
+            setIstClock((prevClock) =>
+              prevClock.ymd !== fresh.ymd || prevClock.totalMinutes !== fresh.totalMinutes
+                ? fresh
+                : prevClock,
+            );
+          }
+          if (delta.waaree?.summary) {
+            setSingleSummary(delta.waaree.summary);
+            setCombinedSummary(null);
+          }
+          if (delta.waaree?.flow?.result) {
+            setLiveFlow(delta.waaree.flow.result);
+          }
+          if (delta.events?.newDataDetected && delta.events.latestNewData) {
+            triggerPacketNotification(delta.events.latestNewData);
+          } else if (delta.events?.latestNewData) {
+            setLatestNewData(delta.events.latestNewData);
+          }
+        } catch (err) {
+          console.error('Failed to parse SSE sync_delta:', err);
+        }
+      });
+
+      es.addEventListener('waaree_new_data', (ev) => {
+        try {
+          const pkt = JSON.parse((ev as MessageEvent).data) as NewWaareePacketEvent;
+          triggerPacketNotification(pkt);
+        } catch (err) {
+          console.error('Failed to parse SSE waaree_new_data:', err);
+        }
+      });
+
+      es.addEventListener('day_rollover', () => {
+        setIstClock(getIstClockParts());
+        void loadHistoryRef.current();
+      });
+
+      es.addEventListener('settings_updated', (ev) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as {
+            settings?: PersistedAppSettings;
+            geometryOrLocationChanged?: boolean;
+          };
+          if (parsed?.settings) {
+            applyHydratedSettings(parsed.settings);
+          }
+          if (parsed?.geometryOrLocationChanged) {
+            void loadSummaryRef.current(true);
+            void loadHistoryRef.current();
+          }
+        } catch (err) {
+          console.error('Failed to parse SSE settings_updated:', err);
+        }
+      });
+
+      es.onerror = () => {
+        setSyncMeta((prev) => ({ ...prev, sseConnected: false }));
+      };
     };
+
+    openStream();
 
     const fallbackTimer = setInterval(() => {
-      if (evtSource.readyState !== EventSource.OPEN) {
+      if (document.visibilityState !== 'visible') return;
+      if (!evtSource || evtSource.readyState !== EventSource.OPEN) {
         void loadSummaryRef.current(false);
       }
     }, 45000);
@@ -635,13 +695,19 @@ export function useLiveTelemetry(params: UseLiveTelemetryParams) {
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         setIstClock(getIstClockParts());
+        openStream();
         void loadSummaryRef.current(false);
+      } else {
+        closeStream();
       }
     };
 
     const handleOnline = () => {
       setIstClock(getIstClockParts());
-      void loadSummaryRef.current(true);
+      if (document.visibilityState === 'visible') {
+        openStream();
+        void loadSummaryRef.current(true);
+      }
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
@@ -649,7 +715,8 @@ export function useLiveTelemetry(params: UseLiveTelemetryParams) {
     window.addEventListener('focus', handleVisibility);
 
     return () => {
-      evtSource.close();
+      disposed = true;
+      closeStream();
       clearInterval(fallbackTimer);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnline);

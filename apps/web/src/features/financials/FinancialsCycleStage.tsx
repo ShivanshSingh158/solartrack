@@ -1,5 +1,4 @@
 import React, { useMemo } from 'react';
-import { PieChart } from '@mui/x-charts/PieChart';
 import {
   formatINR,
   type DiscomCycleBreakdown,
@@ -100,24 +99,46 @@ export const FinancialsCycleStage: React.FC<FinancialsCycleStageProps> = ({
       {/* Executive Billing & Energy Allocation Donut Hub */}
       <div className="mb-4 p-3.5 rounded-2xl bg-gradient-to-r from-slate-50/80 via-emerald-50/20 to-amber-50/20 border border-slate-200/70 shadow-2xs">
         <div className="flex flex-col lg:flex-row items-center justify-between gap-4">
-          {/* Donut Chart */}
+          {/* Donut Chart (pure SVG — replaces @mui/x-charts) */}
           <div className="flex items-center gap-3.5 shrink-0">
             <div className="relative w-[130px] h-[130px] flex items-center justify-center shrink-0">
-              <PieChart
-                series={[
-                  {
-                    data: pieSeriesData,
-                    innerRadius: 42,
-                    outerRadius: 60,
-                    paddingAngle: 3,
-                    cornerRadius: 4,
-                  },
-                ]}
-                width={130}
-                height={130}
-                margin={{ top: 0, bottom: 0, left: 0, right: 0 }}
-                hideLegend
-              />
+              {(() => {
+                const total = Math.max(
+                  0.001,
+                  pieSeriesData.reduce((acc, s) => acc + Math.max(0, s.value), 0),
+                );
+                const radius = 51;
+                const strokeWidth = 18;
+                const circumference = 2 * Math.PI * radius;
+                const gapPx = pieSeriesData.length > 1 ? 3 : 0;
+                let offset = 0;
+                return (
+                  <svg width={130} height={130} viewBox="0 0 130 130" className="-rotate-90" role="img" aria-label="DISCOM energy allocation donut">
+                    {pieSeriesData.map((seg) => {
+                      const rawLen = (Math.max(0, seg.value) / total) * circumference;
+                      const dashLen = Math.max(0, rawLen - gapPx);
+                      const dashOffset = -offset;
+                      offset += rawLen;
+                      return (
+                        <circle
+                          key={seg.id}
+                          cx={65}
+                          cy={65}
+                          r={radius}
+                          fill="none"
+                          stroke={seg.color}
+                          strokeWidth={strokeWidth}
+                          strokeDasharray={`${dashLen} ${circumference}`}
+                          strokeDashoffset={dashOffset}
+                          strokeLinecap="round"
+                        >
+                          <title>{`${seg.label}: ${seg.value.toFixed(1)} kWh`}</title>
+                        </circle>
+                      );
+                    })}
+                  </svg>
+                );
+              })()}
               <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none text-center">
                 <span className="text-[13px] font-extrabold text-slate-900 tabular-nums leading-none">
                   {formatINR(discom.projectedCycleInr)}

@@ -14,6 +14,14 @@ import type {
   StationSetupStatus,
 } from '@solar-track/core';
 
+const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+/** Prefix relative `/api/...` paths with `VITE_API_BASE_URL` when hosted separately on Vercel. */
+export function apiUrl(path: string): string {
+  if (!API_BASE_URL || /^https?:\/\//i.test(path)) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 export interface FleetActiveIncident {
   incidentId: string;
   type: string;
@@ -300,7 +308,7 @@ export const ApiService = {
   // Init & Capabilities
   async getDashboardInit(): Promise<DashboardInitResponse | null> {
     try {
-      const res = await fetch('/api/dashboard/init');
+      const res = await fetch(apiUrl('/api/dashboard/init'));
       return await res.json();
     } catch {
       return null;
@@ -309,7 +317,7 @@ export const ApiService = {
 
   // Accounts
   async getAccounts(): Promise<Account[]> {
-    const res = await fetch('/api/accounts/list');
+    const res = await fetch(apiUrl('/api/accounts/list'));
     const data = await res.json();
     return data.accounts || [];
   },
@@ -328,7 +336,7 @@ export const ApiService = {
       plantCount?: number;
     };
   }> {
-    const res = await fetch('/api/accounts/add', {
+    const res = await fetch(apiUrl('/api/accounts/add'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
@@ -337,11 +345,11 @@ export const ApiService = {
   },
 
   async removeAccount(id: string): Promise<void> {
-    await fetch(`/api/accounts/${id}`, { method: 'DELETE' });
+    await fetch(apiUrl(`/api/accounts/${id}`), { method: 'DELETE' });
   },
 
   async renamePlant(stationId: string, plantName: string): Promise<{ errno: number; stationId?: string; plantName?: string; settings?: any; error?: string }> {
-    const res = await fetch('/api/accounts/rename', {
+    const res = await fetch(apiUrl('/api/accounts/rename'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stationId, plantName }),
@@ -351,7 +359,7 @@ export const ApiService = {
 
   async testCloudConnection(): Promise<{ errno: number; success: boolean; latencyMs: number; message: string }> {
     try {
-      const res = await fetch('/api/accounts/test-connection');
+      const res = await fetch(apiUrl('/api/accounts/test-connection'));
       return await res.json();
     } catch (err: any) {
       return { errno: -1, success: false, latencyMs: 0, message: err?.message || 'Network request failed' };
@@ -360,13 +368,13 @@ export const ApiService = {
 
   // Fleet & Combined
   async getCombinedSummary(): Promise<CombinedSummary | null> {
-    const res = await fetch('/api/combined/summary');
+    const res = await fetch(apiUrl('/api/combined/summary'));
     const data = await res.json();
     return data.result || null;
   },
 
   async getCombinedRaw(beginDate: { year: number; month: number; day: number }): Promise<MergedTimePoint[]> {
-    const res = await fetch('/api/combined/raw', {
+    const res = await fetch(apiUrl('/api/combined/raw'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -380,13 +388,13 @@ export const ApiService = {
 
   // Individual Plant
   async getPlantDetail(stationId: string): Promise<SinglePlantSummary | null> {
-    const res = await fetch(`/api/plant/detail?stationID=${encodeURIComponent(stationId)}`);
+    const res = await fetch(apiUrl(`/api/plant/detail?stationID=${encodeURIComponent(stationId)}`));
     const data = await res.json();
     return data.result || null;
   },
 
   async getPlantFlow(stationId: string): Promise<LiveFlowData | null> {
-    const res = await fetch(`/api/flow?stationID=${encodeURIComponent(stationId)}`);
+    const res = await fetch(apiUrl(`/api/flow?stationID=${encodeURIComponent(stationId)}`));
     const data = await res.json();
     return data.result || null;
   },
@@ -395,7 +403,7 @@ export const ApiService = {
     stationId: string,
     beginDate: { year: number; month: number; day: number }
   ): Promise<RawSeries[]> {
-    const res = await fetch('/api/plant/raw', {
+    const res = await fetch(apiUrl('/api/plant/raw'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -414,7 +422,7 @@ export const ApiService = {
     reportType: 'month' | 'year',
     queryDate: { year: number; month?: number }
   ): Promise<HistoryReportSeries[]> {
-    const res = await fetch('/api/plant/history', {
+    const res = await fetch(apiUrl('/api/plant/history'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -432,7 +440,7 @@ export const ApiService = {
   async getSettings(stationId?: string): Promise<any | null> {
     try {
       const qs = stationId && stationId !== 'combined' ? `?stationId=${encodeURIComponent(stationId)}` : '';
-      const res = await fetch(`/api/settings${qs}`);
+      const res = await fetch(apiUrl(`/api/settings${qs}`));
       const data = await res.json();
       if (stationId && stationId !== 'combined' && data.effectiveSettings) {
         return { ...(data.settings || {}), ...data.effectiveSettings, stations: data.settings?.stations };
@@ -446,7 +454,7 @@ export const ApiService = {
   async updateSettings(partial: any, stationId?: string): Promise<any | null> {
     try {
       const payload = stationId && stationId !== 'combined' ? { ...partial, stationId } : partial;
-      const res = await fetch('/api/settings', {
+      const res = await fetch(apiUrl('/api/settings'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -460,7 +468,7 @@ export const ApiService = {
 
   async resetSettings(options?: { preserveLocation?: boolean; preserveCleaning?: boolean }): Promise<any | null> {
     try {
-      const res = await fetch('/api/settings/reset', {
+      const res = await fetch(apiUrl('/api/settings/reset'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(options || {}),
@@ -474,7 +482,7 @@ export const ApiService = {
 
   async getProxyStatus(): Promise<any | null> {
     try {
-      const res = await fetch('/api/proxy/status');
+      const res = await fetch(apiUrl('/api/proxy/status'));
       return await res.json();
     } catch {
       return null;
@@ -487,7 +495,7 @@ export const ApiService = {
       if (capacity) params.set('capacity', String(capacity));
       if (force) params.set('force', 'true');
       const q = params.toString() ? `?${params.toString()}` : '';
-      const res = await fetch(`/api/annual-solar-baseline${q}`);
+      const res = await fetch(apiUrl(`/api/annual-solar-baseline${q}`));
       return await res.json();
     } catch {
       return null;
@@ -496,7 +504,7 @@ export const ApiService = {
 
   async refreshBackendCaches(): Promise<any | null> {
     try {
-      const res = await fetch('/api/cache/refresh', { method: 'POST' });
+      const res = await fetch(apiUrl('/api/cache/refresh'), { method: 'POST' });
       return await res.json();
     } catch {
       return null;
@@ -515,7 +523,7 @@ export const ApiService = {
     cleaningEvents?: Array<{ ymd: string; timestampIso: string; type: 'manual'; note?: string }>;
   } | null> {
     try {
-      const res = await fetch('/api/settings/clean-panels', {
+      const res = await fetch(apiUrl('/api/settings/clean-panels'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dateYmd, note, action, stationId }),
@@ -538,7 +546,7 @@ export const ApiService = {
     try {
       const params = new URLSearchParams({ context });
       if (force) params.set('force', 'true');
-      const res = await fetch(`/api/fleet/overview?${params.toString()}`);
+      const res = await fetch(apiUrl(`/api/fleet/overview?${params.toString()}`));
       const data = await res.json();
       return data?.errno === 0 ? data : null;
     } catch {
@@ -561,7 +569,7 @@ export const ApiService = {
       if (params.date) qs.set('date', params.date);
       if (params.ym) qs.set('ym', params.ym);
       if (params.year) qs.set('year', String(params.year));
-      const res = await fetch(`/api/fleet/history?${qs.toString()}`);
+      const res = await fetch(apiUrl(`/api/fleet/history?${qs.toString()}`));
       const data = await res.json();
       return data?.errno === 0 ? data : null;
     } catch {
@@ -573,7 +581,7 @@ export const ApiService = {
     try {
       const qs = new URLSearchParams({ context });
       if (stationId && stationId !== 'combined') qs.set('stationId', stationId);
-      const res = await fetch(`/api/fleet/health?${qs.toString()}`);
+      const res = await fetch(apiUrl(`/api/fleet/health?${qs.toString()}`));
       const data = await res.json();
       return data?.errno === 0 ? data : null;
     } catch {
@@ -584,7 +592,7 @@ export const ApiService = {
   async getFleetSavings(context = 'combined'): Promise<FleetSavingsPayload | null> {
     try {
       const qs = new URLSearchParams({ context });
-      const res = await fetch(`/api/fleet/savings?${qs.toString()}`);
+      const res = await fetch(apiUrl(`/api/fleet/savings?${qs.toString()}`));
       const data = await res.json();
       return data?.errno === 0 ? data : null;
     } catch {
@@ -594,7 +602,7 @@ export const ApiService = {
 
   async getFleetIncidents(): Promise<FleetActiveIncident[]> {
     try {
-      const res = await fetch('/api/fleet/incidents');
+      const res = await fetch(apiUrl('/api/fleet/incidents'));
       const data = await res.json();
       return Array.isArray(data?.activeIncidents) ? data.activeIncidents : [];
     } catch {
@@ -608,7 +616,7 @@ export const ApiService = {
       if (stationID) params.set('stationID', stationID);
       if (force) params.set('force', 'true');
       const query = params.toString() ? `?${params.toString()}` : '';
-      const res = await fetch(`/api/solar-intelligence${query}`);
+      const res = await fetch(apiUrl(`/api/solar-intelligence${query}`));
       const data = await res.json();
       return data?.errno === 0 && data?.report ? data : null;
     } catch {
@@ -626,7 +634,7 @@ export const ApiService = {
       }
       if (force) params.set('force', 'true');
       const query = params.toString() ? `?${params.toString()}` : '';
-      const res = await fetch(`/api/weather/solar${query}`);
+      const res = await fetch(apiUrl(`/api/weather/solar${query}`));
       return await res.json();
     } catch {
       return null;
@@ -639,7 +647,7 @@ export const ApiService = {
       const params = new URLSearchParams();
       if (stationID) params.set('stationID', stationID);
       if (force) params.set('force', 'true');
-      const res = await fetch(`/api/live/sync?${params.toString()}`);
+      const res = await fetch(apiUrl(`/api/live/sync?${params.toString()}`));
       return await res.json();
     } catch {
       return null;
@@ -649,7 +657,7 @@ export const ApiService = {
   // Location Lookup (Auto-Reverse Geocode Coordinates or Search City)
   async lookupLocation(query: string): Promise<any | null> {
     try {
-      const res = await fetch(`/api/location/lookup?q=${encodeURIComponent(query)}`);
+      const res = await fetch(apiUrl(`/api/location/lookup?q=${encodeURIComponent(query)}`));
       const data = await res.json();
       return data.location || null;
     } catch {
@@ -659,7 +667,7 @@ export const ApiService = {
 
   async reverseGeocode(lat: number, lon: number): Promise<any | null> {
     try {
-      const res = await fetch(`/api/location/lookup?lat=${lat}&lon=${lon}`);
+      const res = await fetch(apiUrl(`/api/location/lookup?lat=${lat}&lon=${lon}`));
       const data = await res.json();
       return data.location || null;
     } catch {
@@ -680,7 +688,7 @@ export const ApiService = {
       if (options?.calendarMonth) params.set('calendarMonth', options.calendarMonth);
       if (options?.calendarOnly) params.set('calendarOnly', 'true');
       if (options?.force) params.set('force', 'true');
-      const res = await fetch(`/api/day-comparison?${params.toString()}`);
+      const res = await fetch(apiUrl(`/api/day-comparison?${params.toString()}`));
       return await res.json();
     } catch {
       return null;
@@ -691,7 +699,7 @@ export const ApiService = {
   async getDeviceRealAll(stationId?: string): Promise<DeviceRealAllData | null> {
     try {
       const url = stationId ? `/api/device/real-all?stationID=${encodeURIComponent(stationId)}` : '/api/device/real-all';
-      const res = await fetch(url);
+      const res = await fetch(apiUrl(url));
       const data = await res.json();
       return (data && data.errno === 0 && data.result) || null;
     } catch {
@@ -703,7 +711,7 @@ export const ApiService = {
   async getPlantAlarms(stationId?: string): Promise<PlantAlarmsPayload | null> {
     try {
       const url = stationId ? `/api/plant/alarms?stationID=${encodeURIComponent(stationId)}` : '/api/plant/alarms';
-      const res = await fetch(url);
+      const res = await fetch(apiUrl(url));
       const data = await res.json();
       return (data && data.errno === 0 && data.result) || null;
     } catch {
@@ -727,7 +735,7 @@ export const ApiService = {
     hasConfiguredAccount?: boolean;
   }> {
     try {
-      const res = await fetch('/api/auth/status');
+      const res = await fetch(apiUrl('/api/auth/status'));
       return await res.json();
     } catch {
       return { errno: -1, authenticated: false };
@@ -751,7 +759,7 @@ export const ApiService = {
     error?: string;
   }> {
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -778,7 +786,7 @@ export const ApiService = {
     error?: string;
   }> {
     try {
-      const res = await fetch('/api/auth/quick-signin', {
+      const res = await fetch(apiUrl('/api/auth/quick-signin'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ quickSignInToken }),
@@ -794,7 +802,7 @@ export const ApiService = {
     quickSignInToken?: string;
   }): Promise<{ errno: number; authenticated: boolean; message?: string }> {
     try {
-      const res = await fetch('/api/auth/logout', {
+      const res = await fetch(apiUrl('/api/auth/logout'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(options || {}),
