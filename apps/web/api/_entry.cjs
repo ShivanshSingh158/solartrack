@@ -9,6 +9,11 @@ if (fs.existsSync(signerDir)) {
 
 const { DATA_DIR } = require("../../server/src/config/env");
 const {
+  reloadSessionsFromDisk,
+  extractSessionToken,
+  hasSessionInMemory,
+} = require("../../server/src/auth/sessionStore");
+const {
   hydrateStateFromUpstash,
   flushPendingRemoteWrites,
 } = require("../../server/src/storage/upstashStore");
@@ -18,7 +23,7 @@ const { hydrateSnapshotsFromDisk } = require("../../server/src/sync/syncCoordina
 const { createRequestHandler } = require("../../server/src/app");
 
 const SEED_DIR = path.join(__dirname, "seed-data");
-const REHYDRATE_TTL_MS = 60 * 1000;
+const REHYDRATE_TTL_MS = 10 * 1000;
 
 let seedCopied = false;
 let lastHydrateAt = 0;
@@ -53,14 +58,17 @@ function ensureSeedFiles() {
   }
 }
 
-async function ensureReady() {
+async function ensureReady(req) {
   ensureSeedFiles();
   const now = Date.now();
-  if (!lastHydrateAt || now - lastHydrateAt > REHYDRATE_TTL_MS) {
+  const bearerToken = req ? extractSessionToken(req) : null;
+  const unknownSessionToken = Boolean(bearerToken && !hasSessionInMemory(bearerToken));
+  if (!lastHydrateAt || now - lastHydrateAt > REHYDRATE_TTL_MS || unknownSessionToken) {
     if (!hydrateInFlight) {
       hydrateInFlight = (async () => {
         try {
           await hydrateStateFromUpstash();
+          reloadSessionsFromDisk();
           ensureDefaultAccount();
           hydrateSnapshotsFromDisk();
           lastHydrateAt = Date.now();
@@ -84,7 +92,7 @@ async function ensureReady() {
 
 module.exports = async function vercelSolarTrackHandler(req, res) {
   try {
-    await ensureReady();
+    await ensureReady(req);
     await new Promise((resolve) => {
       let settled = false;
       const done = () => {

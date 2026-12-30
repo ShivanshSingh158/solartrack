@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { DATA_DIR } = require("../config/env");
 const { scheduleRemoteWrite } = require("../storage/upstashStore");
 
 /**
@@ -12,10 +13,7 @@ const MAX_HISTORY_ITEMS = 60;
 const MAX_PENDING_TICKETS = 200;
 
 function getAlertStateFile() {
-  const dataDir = process.env.SOLAR_DATA_DIR
-    ? path.resolve(process.env.SOLAR_DATA_DIR)
-    : path.resolve(__dirname, "..", "..", "..", "..", "data");
-  return path.join(dataDir, "cache", "alert_state.json");
+  return path.join(DATA_DIR, "cache", "alert_state.json");
 }
 
 function createEmptyAlertState() {

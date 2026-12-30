@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { DATA_DIR } = require("../config/env");
 const { scheduleRemoteWrite } = require("../storage/upstashStore");
 
 /**
@@ -9,10 +10,7 @@ const { scheduleRemoteWrite } = require("../storage/upstashStore");
  */
 
 function getPushDevicesFile() {
-  const dataDir = process.env.SOLAR_DATA_DIR
-    ? path.resolve(process.env.SOLAR_DATA_DIR)
-    : path.resolve(__dirname, "..", "..", "..", "..", "data");
-  return path.join(dataDir, "secrets", "push_devices.json");
+  return path.join(DATA_DIR, "secrets", "push_devices.json");
 }
 
 function isValidExpoPushToken(token) {

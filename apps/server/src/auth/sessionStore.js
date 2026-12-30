@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { DATA_DIR } = require("../config/env");
 const { scheduleRemoteWrite } = require("../storage/upstashStore");
 
 /**
@@ -18,10 +19,19 @@ const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
 
 function getSessionsFilePath() {
-  const dataDir = process.env.SOLAR_DATA_DIR
-    ? path.resolve(process.env.SOLAR_DATA_DIR)
-    : path.resolve(__dirname, "..", "..", "..", "..", "data");
-  return path.join(dataDir, "secrets", "sessions.json");
+  return path.join(DATA_DIR, "secrets", "sessions.json");
+}
+
+function reloadSessionsFromDisk() {
+  loadedForDir = null;
+  ensureLoaded();
+}
+
+function hasSessionInMemory(token) {
+  ensureLoaded();
+  if (!token || typeof token !== "string") return false;
+  const s = activeSessions.get(token);
+  return Boolean(s && s.expiresAt > Date.now());
 }
 
 function ensureLoaded() {
@@ -218,4 +228,6 @@ module.exports = {
   revokeSession,
   revokeAllSessions,
   extractSessionToken,
+  reloadSessionsFromDisk,
+  hasSessionInMemory,
 };
